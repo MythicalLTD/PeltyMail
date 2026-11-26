@@ -1,0 +1,678 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, FileButton, Group, Menu, Stack, TagsInput, Text, TextInput, UnstyledButton } from '@mantine/core';
+import { useHotkeys } from '@mantine/hooks';
+import { notifications } from '@mantine/notifications';
+import { useQueryClient } from '@tanstack/react-query';
+import { RichTextEditor } from '@mantine/tiptap';
+import { useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import Placeholder from '@tiptap/extension-placeholder';
+import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconPaperclip, IconTemplate, IconTrash, IconX } from '@tabler/icons-react';
+import { stripHtml, useTemplates } from '../pages/Automation';
+import { api, type Detail, type Identity, type SendInput } from '../lib/api';
+import { addrFull, escapeHtml, fullDate, htmlToText, humanSize } from '../lib/format';
+import { useAccounts, useContacts, useIdentities, usePrefs } from '../hooks/data';
+import { ListRow, Sheet, SuccessCheck, IdentityMark } from './ui';
+
+type Mode = 'new' | 'reply' | 'replyAll' | 'forward' | 'draft' | 'restore';
+
+export interface ComposeOptions {
+  mode: Mode;
+  accountId?: number;
+  folder?: string;
+  /** reply/forward source, or the draft being continued */
+  message?: Detail;
+  to?: string[];
+  /** 'restore': content returned by "Undo send" */
+  restore?: SendInput;
+}
+
+interface FileItem {
+  filename: string;
+  content_type: string;
+  data: string; // base64
+  size: number;
+}
+
+const Ctx = createContext<(o: ComposeOptions) => void>(() => {});
+export const useCompose = () => useContext(Ctx);
+
+export function ComposeProvider({ children }: { children: React.ReactNode }) {
+  const [opts, setOpts] = useState<ComposeOptions | null>(null);
+  const [key, setKey] = useState(0);
+  const open = useCallback((o: ComposeOptions) => {
+    setOpts(o);
+    setKey((k) => k + 1);
+  }, []);
+  return (
+    <Ctx.Provider value={open}>
+      {children}
+      {opts && <ComposeModal key={key} opts={opts} onClose={() => setOpts(null)} reopen={open} />}
+    </Ctx.Provider>
+  );
+}
+
+/** Splits pasted lists like "a@x.com, b@y.com;" into clean, unique recipients. */
+const cleanRecipients = (values: string[]) => {
+  const out: string[] = [];
+  for (const v of values) {
+    // keep "Name <addr>" together, split plain lists on , ; and whitespace
+    const parts = /<[^>]+>/.test(v) ? v.split(/[,;](?![^<]*>)/) : v.split(/[,;\s]+/);
+    for (const p of parts.map((x) => x.trim().replace(/^[,;]+|[,;]+$/g, '').trim()).filter(Boolean)) {
+      if (!out.some((o) => o.toLowerCase() === p.toLowerCase())) out.push(p);
+    }
+  }
+  return out;
+};
+
+const prefixed = (subject: string, prefix: 'Re' | 'Fwd') => {
+  const s = subject || '';
+  return new RegExp(`^${prefix}:`, 'i').test(s) ? s : `${prefix}: ${s}`;
+};
+
+const fileToBase64 = (blob: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+
+function quoteBlock(m: Detail) {
+  const who = m.from ? escapeHtml(addrFull(m.from)) : 'someone';
+  const body = m.text ?? (m.html ? htmlToText(m.html) : '');
+  const quoted = escapeHtml(body).split('\n').join('<br>');
+  return `<p></p><p>On ${escapeHtml(fullDate(m.date))}, ${who} wrote:</p><blockquote><p>${quoted}</p></blockquote>`;
+}
+
+function forwardBlock(m: Detail) {
+  const body = m.text ?? (m.html ? htmlToText(m.html) : '');
+  const header = [
+    '---------- Forwarded message ----------',
+    `From: ${m.from ? addrFull(m.from) : ''}`,
+    `Date: ${fullDate(m.date)}`,
+    `Subject: ${m.subject}`,
+    `To: ${m.to.map(addrFull).join(', ')}`,
+  ]
+    .map(escapeHtml)
+    .join('<br>');
+  return `<p></p><p>${header}</p><p>${escapeHtml(body).split('\n').join('<br>')}</p>`;
+}
+
+function htmlFromText(t: string) {
+  return t
+    .split('\n')
+    .map((l) => `<p>${escapeHtml(l) || '<br>'}</p>`)
+    .join('');
+}
+
+function base64Size(b64: string) {
+  return Math.floor((b64.length * 3) / 4);
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const toLocalInput = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+export function schedulePresets(now = new Date()) {
+  const at = (days: number, h: number) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + days);
+    d.setHours(h, 0, 0, 0);
+    return d;
+  };
+  const list: { label: string; date: Date }[] = [];
+  if (now.getHours() < 17) list.push({ label: 'Later today', date: at(0, 18) });
+  list.push({ label: 'Tomorrow morning', date: at(1, 8) });
+  const toMonday = ((8 - now.getDay()) % 7) || 7;
+  list.push({ label: 'Monday morning', date: at(toMonday, 8) });
+  return list;
+}
+
+export const whenLabel = (d: Date) =>
+  d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+function UndoToast({ seconds, onUndo }: { seconds: number; onUndo: () => void }) {
+  const [left, setLeft] = useState(seconds);
+  useEffect(() => {
+    const t = setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <Group justify="space-between" wrap="nowrap" gap="md">
+      <Text fz={15} fw={500}>
+        {left > 0 ? `Sending in ${left}s` : 'Sending…'}
+      </Text>
+      {left > 0 && (
+        <Button size="compact-md" onClick={onUndo}>
+          Undo
+        </Button>
+      )}
+    </Group>
+  );
+}
+
+function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose: () => void; reopen: (o: ComposeOptions) => void }) {
+  const qc = useQueryClient();
+  const { data: templates = [] } = useTemplates();
+  const { data: identities = [] } = useIdentities();
+  const { data: accounts = [] } = useAccounts();
+  const { data: contacts = [] } = useContacts();
+  const { data: prefs } = usePrefs();
+  const m = opts.message;
+  const r = opts.restore;
+
+  // ----- pick sender
+  const initialIdentity = useMemo<Identity | undefined>(() => {
+    if (r) return identities.find((i) => i.id === r.identity_id);
+    if (opts.mode === 'draft' && m?.from) {
+      const a = m.from.address.toLowerCase();
+      return identities.find((i) => !i.wildcard && i.email === a) || identities.find((i) => i.wildcard && a.endsWith(i.email.slice(1)));
+    }
+    if (m?.identity) return identities.find((i) => i.id === m.identity!.identity_id);
+    const sameAccount = identities.filter((i) => !opts.accountId || opts.accountId < 0 || i.account_id === opts.accountId);
+    return sameAccount.find((i) => i.is_default) || identities.find((i) => i.is_default) || sameAccount[0] || identities[0];
+  }, [identities, m, r, opts.accountId, opts.mode]);
+
+  const [identityId, setIdentityId] = useState<string | null>(null);
+  const [localPart, setLocalPart] = useState('');
+  const identity = identities.find((i) => String(i.id) === identityId);
+
+  useEffect(() => {
+    if (!identityId && initialIdentity) {
+      setIdentityId(String(initialIdentity.id));
+      if (initialIdentity.wildcard) {
+        const addr = r?.from_address || (opts.mode === 'draft' ? m?.from?.address : m?.identity?.identity_id === initialIdentity.id ? m.identity.address : '') || '';
+        setLocalPart(addr.split('@')[0] || '');
+      }
+    }
+  }, [initialIdentity, identityId, m, r, opts.mode]);
+
+  // ----- recipients
+  const ownAddresses = useMemo(() => {
+    const set = new Set(identities.filter((i) => !i.wildcard).map((i) => i.email.toLowerCase()));
+    accounts.forEach((a) => set.add(a.email.toLowerCase()));
+    if (m?.identity) set.add(m.identity.address.toLowerCase());
+    return set;
+  }, [identities, accounts, m]);
+
+  const initial = useMemo(() => {
+    if (r) return { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, html: r.html || htmlFromText(r.text) };
+    if (!m) return { to: opts.to ?? [], cc: [] as string[], bcc: [] as string[], subject: '', html: '' };
+    if (opts.mode === 'draft')
+      return { to: m.to.map(addrFull), cc: m.cc.map(addrFull), bcc: m.bcc.map(addrFull), subject: m.subject, html: m.html || htmlFromText(m.text || '') };
+    const replyTarget = (m.reply_to.length ? m.reply_to : m.from ? [m.from] : []).map(addrFull);
+    if (opts.mode === 'reply') return { to: replyTarget, cc: [], bcc: [], subject: prefixed(m.subject, 'Re'), html: quoteBlock(m) };
+    if (opts.mode === 'replyAll') {
+      const others = [...m.to, ...m.cc].filter((a) => !ownAddresses.has(a.address.toLowerCase())).map(addrFull);
+      return { to: replyTarget, cc: others.filter((o) => !replyTarget.includes(o)), bcc: [], subject: prefixed(m.subject, 'Re'), html: quoteBlock(m) };
+    }
+    return { to: [], cc: [], bcc: [], subject: prefixed(m.subject, 'Fwd'), html: forwardBlock(m) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [to, setTo] = useState<string[]>(initial.to);
+  const [cc, setCc] = useState<string[]>(initial.cc);
+  const [bcc, setBcc] = useState<string[]>(initial.bcc);
+  const [showCc, setShowCc] = useState(initial.cc.length + initial.bcc.length > 0);
+  const [subject, setSubject] = useState(initial.subject);
+  const [files, setFiles] = useState<FileItem[]>(
+    r ? r.attachments.map((a) => ({ filename: a.filename, content_type: a.content_type, data: a.data, size: base64Size(a.data) })) : [],
+  );
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState<{ scheduled?: Date } | null>(null);
+  const [picker, setPicker] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customAt, setCustomAt] = useState(() => toLocalInput(new Date(Date.now() + 3600_000)));
+  const [draftId, setDraftId] = useState<string | undefined>(r?.draft_id || (opts.mode === 'draft' ? m?.draft_id || undefined : undefined));
+  const [draftState, setDraftState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [edits, setEdits] = useState(0);
+  const savedVersion = useRef(0);
+
+  // threading headers survive undo/draft round trips
+  const threadRef = useRef<Pick<SendInput, 'in_reply_to' | 'references' | 'reply'>>(
+    r
+      ? { in_reply_to: r.in_reply_to, references: r.references, reply: r.reply }
+      : m && opts.mode !== 'forward' && opts.mode !== 'draft'
+        ? {
+            in_reply_to: m.message_id ?? undefined,
+            references: [...m.references, ...(m.message_id ? [m.message_id] : [])],
+            reply: opts.accountId && opts.accountId > 0 ? { account_id: opts.accountId, folder: opts.folder || 'INBOX', uid: m.uid } : undefined,
+          }
+        : m && opts.mode === 'draft'
+          ? { in_reply_to: m.in_reply_to ?? undefined, references: m.references }
+          : {},
+  );
+
+  const editor = useEditor({
+    extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true } }), Placeholder.configure({ placeholder: 'Write your message…' })],
+    content: initial.html,
+    shouldRerenderOnTransaction: true,
+    autofocus: opts.mode === 'new' ? false : 'start',
+    onUpdate: () => setEdits((e) => e + 1),
+  });
+
+  // forward: bring the original attachments along
+  useEffect(() => {
+    if (opts.mode !== 'forward' || !m || !opts.accountId) return;
+    let cancelled = false;
+    (async () => {
+      const items: FileItem[] = [];
+      for (const a of m.attachments.filter((x) => !x.inline)) {
+        const res = await fetch(`/api/accounts/${opts.accountId}/messages/${m.uid}/attachments/${a.index}?folder=${encodeURIComponent(opts.folder || 'INBOX')}`);
+        if (!res.ok) continue;
+        items.push({ filename: a.filename, content_type: a.content_type, data: await fileToBase64(await res.blob()), size: a.size });
+      }
+      if (!cancelled) setFiles((f) => [...items, ...f]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [opts.mode, m, opts.accountId, opts.folder]);
+
+  // every field change counts as an edit (for draft autosave)
+  const firstRender = useRef(true);
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+    setEdits((e) => e + 1);
+  }, [to, cc, bcc, subject, identityId, localPart, files]);
+
+  const addFiles = async (list: File[]) => {
+    const total = files.reduce((s, f) => s + f.size, 0) + list.reduce((s, f) => s + f.size, 0);
+    if (total > 25 * 1024 * 1024) {
+      notifications.show({ message: 'Attachments are limited to 25 MB in total.' });
+      return;
+    }
+    const items = await Promise.all(
+      list.map(async (f) => ({ filename: f.name, content_type: f.type || 'application/octet-stream', data: await fileToBase64(f), size: f.size })),
+    );
+    setFiles((cur) => [...cur, ...items]);
+  };
+
+  const fromAddress = identity?.wildcard ? `${localPart.trim()}@${identity.email.slice(2)}` : identity?.email;
+
+  const buildBody = (forDraft = false): SendInput | null => {
+    if (!identity) return null;
+    const html = editor?.getHTML() ?? '';
+    const sig = forDraft ? '' : identity.signature?.trim();
+    const fullHtml = sig ? `${html}<p>--<br>${escapeHtml(sig).split('\n').join('<br>')}</p>` : html;
+    const text = htmlToText(html) + (sig ? `\n\n-- \n${sig}` : '');
+    return {
+      identity_id: identity.id,
+      from_address: identity.wildcard && localPart.trim() ? fromAddress : undefined,
+      to,
+      cc,
+      bcc,
+      subject,
+      text,
+      html: fullHtml,
+      attachments: files.map(({ filename, content_type, data }) => ({ filename, content_type, data })),
+      draft_id: draftId,
+      ...threadRef.current,
+    };
+  };
+
+  const isEmpty = () => !subject.trim() && to.length === 0 && !(editor?.getText() ?? '').trim() && files.length === 0;
+
+  const saveDraft = async () => {
+    const body = buildBody(true);
+    if (!body || isEmpty()) return;
+    const version = edits;
+    setDraftState('saving');
+    try {
+      const res = await api.post<{ draft_id: string }>('/drafts', body);
+      setDraftId(res.draft_id);
+      savedVersion.current = version;
+      setDraftState('saved');
+    } catch {
+      setDraftState('idle');
+    }
+  };
+
+  // autosave 2.5 s after the last edit
+  useEffect(() => {
+    if (sent || edits === 0 || edits === savedVersion.current) return;
+    const t = setTimeout(saveDraft, 2500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [edits, sent]);
+
+  const close = async () => {
+    if (!sent && edits !== savedVersion.current && !isEmpty()) {
+      await saveDraft();
+      notifications.show({ message: 'Saved to Drafts' });
+    }
+    onClose();
+  };
+
+  const discard = async () => {
+    if (draftId && identity) {
+      await api.del(`/drafts/${draftId}?account_id=${identity.account_id}`).catch(() => {});
+      qc.invalidateQueries({ queryKey: ['messages'] });
+    }
+    onClose();
+  };
+
+  const send = async (at?: Date) => {
+    if (!identity) return notifications.show({ message: 'Choose who to send from.' });
+    if (identity.wildcard && !localPart.trim()) return notifications.show({ message: 'Type the address to send from.' });
+    if (to.length + cc.length + bcc.length === 0) return notifications.show({ message: 'Add at least one recipient.' });
+    if (at && at.getTime() < Date.now() + 60_000) return notifications.show({ message: 'Pick a time at least a minute from now.' });
+    const body = buildBody()!;
+    if (at) body.send_at = Math.floor(at.getTime() / 1000);
+    setSending(true);
+    try {
+      const res = await api.post<{ queued?: number; scheduled?: boolean; undo_seconds?: number }>('/send', body);
+      savedVersion.current = edits;
+      if ('vibrate' in navigator) navigator.vibrate?.(12);
+      if (res.queued && !res.scheduled) {
+        const nid = `undo-${res.queued}`;
+        onClose();
+        notifications.show({
+          id: nid,
+          withCloseButton: false,
+          autoClose: (res.undo_seconds ?? 10) * 1000 + 800,
+          message: (
+            <UndoToast
+              seconds={res.undo_seconds ?? 10}
+              onUndo={async () => {
+                notifications.hide(nid);
+                try {
+                  const back = await api.del<{ message: SendInput }>(`/outbox/${res.queued}`);
+                  reopen({ mode: 'restore', restore: back.message, accountId: opts.accountId, folder: opts.folder });
+                } catch (e) {
+                  notifications.show({ message: (e as Error).message });
+                }
+              }}
+            />
+          ),
+        });
+        setTimeout(() => qc.invalidateQueries({ queryKey: ['messages'] }), ((res.undo_seconds ?? 10) + 3) * 1000);
+        return;
+      }
+      qc.invalidateQueries({ queryKey: ['messages'] });
+      qc.invalidateQueries({ queryKey: ['outbox'] });
+      setSent({ scheduled: res.scheduled ? at : undefined });
+      setTimeout(onClose, 1500);
+    } catch (e) {
+      notifications.show({ title: 'Not sent', message: (e as Error).message, autoClose: 10000 });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  useHotkeys([['mod+Enter', () => !sending && send()]], [], true);
+
+  const suggestions = useMemo(() => contacts.map((c) => (c.name ? `${c.name} <${c.email}>` : c.email)), [contacts]);
+  const recipientProps = {
+    splitChars: [',', ';', ' '],
+    acceptValueOnBlur: true,
+    clearable: false,
+    variant: 'unstyled' as const,
+    data: suggestions,
+    limit: 6,
+    comboboxProps: { withinPortal: true, zIndex: 3000 },
+  };
+
+  const title = { new: 'New message', forward: 'Forward', draft: 'Draft', restore: 'New message', reply: 'Reply', replyAll: 'Reply all' }[opts.mode];
+  const undo = prefs?.undo_seconds ?? 10;
+
+  return (
+    <Sheet opened onClose={close} title={sent ? undefined : title} size="94%" width={680} closeOnClickOutside={false}>
+      {sent ? (
+        <Stack align="center" gap={16} py={48}>
+          <SuccessCheck />
+          <Text fw={700} fz={24} ta="center" style={{ letterSpacing: '-0.02em' }}>
+            {sent.scheduled ? 'Scheduled' : 'Sent'}
+          </Text>
+          <Text c="dimmed" fz={15} ta="center">
+            {sent.scheduled ? whenLabel(sent.scheduled) : `from ${fromAddress}`}
+          </Text>
+        </Stack>
+      ) : (
+        <div className="pm-compose">
+          <div className="pm-compose-headers">
+            <div className="pm-compose-field">
+              <label>From</label>
+              <UnstyledButton onClick={() => setPicker(true)} className="pm-compose-from" aria-label="From">
+                {identity && <IdentityMark identity={identity} address={identity.email.replace('*', 'x')} size={22} />}
+                <Text fz={15} truncate style={{ flex: 1 }}>
+                  {identity ? (identity.name ? `${identity.name} · ${identity.email}` : identity.email) : 'Choose sender'}
+                </Text>
+                <IconChevronDown size={16} color="var(--pm-text-3)" />
+              </UnstyledButton>
+            </div>
+            {identity?.wildcard && (
+              <div className="pm-compose-field">
+                <label>As</label>
+                <TextInput
+                  variant="unstyled"
+                  value={localPart}
+                  onChange={(e) => setLocalPart(e.currentTarget.value.replace(/[@\s]/g, ''))}
+                  placeholder="billing"
+                  autoCapitalize="none"
+                  style={{ flex: 1 }}
+                  aria-label="Send as"
+                  rightSectionWidth={Math.min(220, identity.email.length * 8 + 8)}
+                  rightSection={
+                    <Text fz={15} c="dimmed" pr={4}>
+                      @{identity.email.slice(2)}
+                    </Text>
+                  }
+                />
+              </div>
+            )}
+            <div className="pm-compose-field">
+              <label>To</label>
+              <TagsInput value={to} onChange={(v) => setTo(cleanRecipients(v))} style={{ flex: 1 }} aria-label="To" {...recipientProps} />
+              {!showCc && (
+                <UnstyledButton type="button" className="pm-compose-cc" onClick={() => setShowCc(true)}>
+                  Cc/Bcc
+                </UnstyledButton>
+              )}
+            </div>
+            {showCc && (
+              <>
+                <div className="pm-compose-field">
+                  <label>Cc</label>
+                  <TagsInput value={cc} onChange={(v) => setCc(cleanRecipients(v))} style={{ flex: 1 }} aria-label="Cc" {...recipientProps} />
+                </div>
+                <div className="pm-compose-field">
+                  <label>Bcc</label>
+                  <TagsInput value={bcc} onChange={(v) => setBcc(cleanRecipients(v))} style={{ flex: 1 }} aria-label="Bcc" {...recipientProps} />
+                </div>
+              </>
+            )}
+            <div className="pm-compose-field">
+              <label>Subject</label>
+              <TextInput
+                variant="unstyled"
+                value={subject}
+                onChange={(e) => setSubject(e.currentTarget.value)}
+                placeholder="Subject"
+                style={{ flex: 1 }}
+                aria-label="Subject"
+              />
+            </div>
+          </div>
+
+          <RichTextEditor editor={editor} className="pm-editor pm-compose-editor">
+            <RichTextEditor.Content />
+
+            {identity?.signature && (
+              <Text fz={13} c="dimmed" className="pm-compose-sig" style={{ whiteSpace: 'pre-wrap' }}>
+                --{'\n'}
+                {identity.signature}
+              </Text>
+            )}
+
+            {files.length > 0 && (
+              <div className="pm-compose-files">
+                {files.map((f, i) => (
+                  <span key={i} className="pm-compose-file">
+                    <IconPaperclip size={14} stroke={1.75} />
+                    <span className="pm-compose-file-name">{f.filename}</span>
+                    <span className="pm-num">{humanSize(f.size)}</span>
+                    <button
+                      type="button"
+                      className="pm-compose-file-x"
+                      onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))}
+                      aria-label="Remove attachment"
+                    >
+                      <IconX size={14} stroke={1.75} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="pm-compose-bar">
+              <RichTextEditor.Toolbar sticky={false} className="pm-compose-format">
+                <RichTextEditor.ControlsGroup>
+                  <RichTextEditor.Bold />
+                  <RichTextEditor.Italic />
+                  <RichTextEditor.BulletList />
+                  <RichTextEditor.Blockquote />
+                  <RichTextEditor.Link />
+                </RichTextEditor.ControlsGroup>
+              </RichTextEditor.Toolbar>
+
+              <div className="pm-compose-tools">
+                <FileButton onChange={(f) => f && addFiles(f)} multiple>
+                  {(props) => (
+                    <button type="button" className="pm-compose-icon" onClick={props.onClick} aria-label="Attach files" title="Attach files">
+                      <IconPaperclip size={18} stroke={1.75} />
+                    </button>
+                  )}
+                </FileButton>
+                <Menu position="top-start" width={260}>
+                  <Menu.Target>
+                    <button type="button" className="pm-compose-icon" aria-label="Templates" title="Templates">
+                      <IconTemplate size={18} stroke={1.75} />
+                    </button>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    <Menu.Label>Insert template</Menu.Label>
+                    {templates.length === 0 && <Menu.Item disabled>No templates yet</Menu.Item>}
+                    {templates.map((t) => (
+                      <Menu.Item
+                        key={t.id}
+                        onClick={() => {
+                          if (t.subject && !subject.trim()) setSubject(t.subject);
+                          editor?.chain().focus().insertContent(t.body).run();
+                        }}
+                      >
+                        {t.name}
+                      </Menu.Item>
+                    ))}
+                    <Menu.Divider />
+                    <Menu.Item
+                      onClick={async () => {
+                        const html = editor?.getHTML() ?? '';
+                        const name = subject.trim() || stripHtml(html).slice(0, 40) || 'Untitled';
+                        try {
+                          await api.post('/templates', { name, subject, body: html });
+                          qc.invalidateQueries({ queryKey: ['templates'] });
+                          notifications.show({ message: `Saved “${name}” as a template` });
+                        } catch (e) {
+                          notifications.show({ message: (e as Error).message });
+                        }
+                      }}
+                    >
+                      Save as template
+                    </Menu.Item>
+                  </Menu.Dropdown>
+                </Menu>
+                <button type="button" className="pm-compose-icon" onClick={discard} aria-label="Discard draft" title="Discard draft">
+                  <IconTrash size={18} stroke={1.75} />
+                </button>
+                {(draftState === 'saving' || draftState === 'saved') && (
+                  <Text fz={12} c="dimmed" className="pm-compose-draft" visibleFrom="sm">
+                    {draftState === 'saving' ? 'Saving…' : 'Draft saved'}
+                  </Text>
+                )}
+              </div>
+
+              <div className="pm-compose-send">
+                <Menu position="top-end" width={260}>
+                  <Menu.Target>
+                    <button type="button" className="pm-compose-icon" aria-label="Schedule send" title="Schedule send">
+                      <IconClock size={18} stroke={1.75} />
+                    </button>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    <Menu.Label>Send later</Menu.Label>
+                    {schedulePresets().map((p) => (
+                      <Menu.Item key={p.label} onClick={() => send(p.date)} rightSection={<Text fz={12} c="dimmed">{whenLabel(p.date)}</Text>}>
+                        {p.label}
+                      </Menu.Item>
+                    ))}
+                    <Menu.Item onClick={() => setCustomOpen(true)}>Pick date & time…</Menu.Item>
+                  </Menu.Dropdown>
+                </Menu>
+                <Button size="md" leftSection={<IconArrowUp size={16} />} loading={sending} onClick={() => send()} title={undo ? `You can undo for ${undo}s` : undefined}>
+                  Send
+                </Button>
+              </div>
+            </div>
+          </RichTextEditor>
+        </div>
+      )}
+      <Sheet opened={customOpen} onClose={() => setCustomOpen(false)} title="Send later" size="auto" width={420}>
+        <Stack>
+          <TextInput type="datetime-local" label="Date and time" value={customAt} onChange={(e) => setCustomAt(e.currentTarget.value)} min={toLocalInput(new Date())} />
+          <Button
+            size="lg"
+            fullWidth
+            leftSection={<IconClock size={18} />}
+            onClick={() => {
+              setCustomOpen(false);
+              send(new Date(customAt));
+            }}
+          >
+            Schedule
+          </Button>
+        </Stack>
+      </Sheet>
+      <Sheet opened={picker} onClose={() => setPicker(false)} title="Send from" size="auto">
+        <Stack gap={20}>
+          {accounts.map((a) => {
+            const list = identities.filter((i) => i.account_id === a.id);
+            if (!list.length) return null;
+            return (
+              <div key={a.id}>
+                {accounts.length > 1 && (
+                  <Text className="pm-eyebrow" px={4} mb={8}>
+                    {a.name}
+                  </Text>
+                )}
+                <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
+                  {list.map((i) => (
+                    <ListRow
+                      key={i.id}
+                      icon={
+                        <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={24} />
+                      }
+                      title={i.email}
+                      subtitle={i.name || undefined}
+                      active={String(i.id) === identityId}
+                      chevron={false}
+                      right={String(i.id) === identityId ? <IconCheck size={18} /> : undefined}
+                      onClick={() => {
+                        setIdentityId(String(i.id));
+                        setLocalPart('');
+                        setPicker(false);
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </Stack>
+      </Sheet>
+    </Sheet>
+  );
+}

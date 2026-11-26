@@ -1,0 +1,980 @@
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderValue, header},
+    response::Response,
+};
+use futures::TryStreamExt;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::accounts::owned_account;
+use crate::{
+    auth::AuthUser,
+    entities::{Identity, account, identity},
+    error::{AppError, AppResult},
+    mail::{
+        self,
+        imap::{self, ImapSession, quote},
+        parse::{self, Flags, SummaryInput},
+    },
+    state::AppState,
+};
+
+pub(crate) async fn open(state: &AppState, acc: &account::Model) -> AppResult<ImapSession> {
+    mail::connect_imap(state, acc).await
+}
+
+pub(crate) async fn account_identities(
+    state: &AppState,
+    account_id: i32,
+) -> AppResult<Vec<identity::Model>> {
+    Ok(Identity::find()
+        .filter(identity::Column::AccountId.eq(account_id))
+        .all(&state.db)
+        .await?)
+}
+
+// ------------------------------------------------------------------ folders
+
+pub async fn folders(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path(id): Path<i32>,
+) -> AppResult<Json<Value>> {
+    let acc = owned_account(&state, user.id, id).await?;
+    if mail::is_jmap(&acc) {
+        return Ok(Json(
+            json!({ "folders": crate::jmap::folders(&state, &acc).await? }),
+        ));
+    }
+    let mut sess = open(&state, &acc).await?;
+    let mut list = imap::list_folders(&mut sess).await?;
+    for f in list.iter_mut().filter(|f| f.selectable) {
+        if let Ok(st) = sess.status(&f.path, "(MESSAGES UNSEEN)").await {
+            f.unread = st.unseen;
+            f.total = Some(st.exists);
+        }
+    }
+    imap::logout(sess).await;
+    Ok(Json(json!({ "folders": list })))
+}
+
+// ----------------------------------------------------------------- messages
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    folder: Option<String>,
+    page: Option<u32>,
+    page_size: Option<u32>,
+    q: Option<String>,
+    /// Only mail sent to this address / `*@domain` pattern (identity filter).
+    to: Option<String>,
+    #[serde(default)]
+    unread: bool,
+    #[serde(default)]
+    flagged: bool,
+    /// Group messages of the same conversation into one row.
+    #[serde(default)]
+    threads: bool,
+}
+
+fn search_criteria(q: &ListQuery) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(text) = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        let t = quote(text);
+        parts.push(format!("OR OR OR FROM {t} SUBJECT {t} TO {t} BODY {t}"));
+    }
+    if let Some(to) = q.to.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        let needle = to.strip_prefix('*').unwrap_or(to);
+        let t = quote(needle);
+        parts.push(format!(
+            "OR OR OR TO {t} CC {t} HEADER Delivered-To {t} HEADER X-Original-To {t}"
+        ));
+    }
+    if q.unread {
+        parts.push("UNSEEN".into());
+    }
+    if q.flagged {
+        parts.push("FLAGGED".into());
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(" ");
+    Some(if joined.is_ascii() {
+        joined
+    } else {
+        format!("CHARSET UTF-8 {joined}")
+    })
+}
+
+pub async fn messages(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path(id): Path<i32>,
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Value>> {
+    let acc = owned_account(&state, user.id, id).await?;
+    let identities = account_identities(&state, acc.id).await?;
+    let folder = q.folder.clone().unwrap_or_else(|| "INBOX".into());
+    let page = q.page.unwrap_or(0);
+    let size = q.page_size.unwrap_or(50).clamp(10, 100);
+
+    if mail::is_jmap(&acc) {
+        let f = crate::jmap::ListFilter {
+            text: q.q.as_deref(),
+            to: q.to.as_deref(),
+            unread: q.unread,
+            flagged: q.flagged,
+        };
+        let (total, mut list) =
+            crate::jmap::list(&state, &acc, &folder, page, size, f, &identities).await?;
+        if q.threads {
+            list = group_threads(list);
+        }
+        return Ok(Json(
+            json!({"folder": folder, "total": total, "page": page, "page_size": size, "has_more": ((page + 1) * size) < total, "messages": list}),
+        ));
+    }
+
+    let mut sess = open(&state, &acc).await?;
+    let mbox = imap::select(&mut sess, &folder).await?;
+
+    let (total, fetched) = match search_criteria(&q) {
+        None => {
+            let exists = mbox.exists;
+            let end = exists.saturating_sub(page * size);
+            if end == 0 {
+                (exists, vec![])
+            } else {
+                let start = end.saturating_sub(size - 1).max(1);
+                let f: Vec<_> = sess
+                    .fetch(format!("{start}:{end}"), "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)")
+                    .await?
+                    .try_collect()
+                    .await?;
+                (exists, f)
+            }
+        }
+        Some(criteria) => {
+            let mut uids: Vec<u32> = sess.uid_search(&criteria).await?.into_iter().collect();
+            uids.sort_unstable_by(|a, b| b.cmp(a));
+            let total = uids.len() as u32;
+            let slice: Vec<String> = uids
+                .into_iter()
+                .skip((page * size) as usize)
+                .take(size as usize)
+                .map(|u| u.to_string())
+                .collect();
+            if slice.is_empty() {
+                (total, vec![])
+            } else {
+                let f: Vec<_> = sess
+                    .uid_fetch(slice.join(","), "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)")
+                    .await?
+                    .try_collect()
+                    .await?;
+                (total, f)
+            }
+        }
+    };
+    imap::logout(sess).await;
+
+    let mut list: Vec<parse::Summary> = fetched
+        .iter()
+        .filter_map(|f| {
+            Some(parse::summary(
+                SummaryInput {
+                    uid: f.uid?,
+                    raw_header: f.header().unwrap_or(b""),
+                    flags: Flags::from_imap(f.flags()),
+                    size: f.size.unwrap_or(0),
+                    internal_date: f.internal_date().map(|d| d.timestamp()),
+                    text_part: f.text(),
+                },
+                &identities,
+            ))
+        })
+        .collect();
+    list.sort_by(|a, b| b.uid.cmp(&a.uid));
+    if q.threads {
+        list = group_threads(list);
+    }
+
+    Ok(Json(json!({
+        "folder": folder,
+        "total": total,
+        "page": page,
+        "page_size": size,
+        "has_more": ((page + 1) * size) < total,
+        "messages": list,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct FolderQuery {
+    folder: Option<String>,
+    /// `false` keeps the message unread when opening it.
+    mark_seen: Option<bool>,
+}
+
+/// Raw message for any account type (IMAP folder + uid, or JMAP mapped id).
+pub(crate) async fn load_raw(
+    state: &AppState,
+    acc: &account::Model,
+    folder: &str,
+    uid: u32,
+) -> AppResult<(Vec<u8>, Flags, Option<i64>)> {
+    if mail::is_jmap(acc) {
+        return crate::jmap::raw(state, acc, uid).await;
+    }
+    let mut sess = open(state, acc).await?;
+    imap::select(&mut sess, folder).await?;
+    let r = fetch_raw(&mut sess, uid).await;
+    imap::logout(sess).await;
+    r
+}
+
+pub(crate) async fn fetch_raw(
+    sess: &mut ImapSession,
+    uid: u32,
+) -> AppResult<(Vec<u8>, Flags, Option<i64>)> {
+    let fetched: Vec<_> = sess
+        .uid_fetch(uid.to_string(), "(UID FLAGS INTERNALDATE BODY.PEEK[])")
+        .await?
+        .try_collect()
+        .await?;
+    let f = fetched
+        .into_iter()
+        .find(|f| f.uid == Some(uid))
+        .ok_or(AppError::NotFound)?;
+    let raw = f.body().ok_or(AppError::NotFound)?.to_vec();
+    Ok((
+        raw,
+        Flags::from_imap(f.flags()),
+        f.internal_date().map(|d| d.timestamp()),
+    ))
+}
+
+pub async fn message(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path((id, uid)): Path<(i32, u32)>,
+    Query(q): Query<FolderQuery>,
+) -> AppResult<Json<parse::Detail>> {
+    let acc = owned_account(&state, user.id, id).await?;
+    let identities = account_identities(&state, acc.id).await?;
+    let folder = q.folder.unwrap_or_else(|| "INBOX".into());
+    if mail::is_jmap(&acc) {
+        let (raw, flags, idate) = crate::jmap::raw(&state, &acc, uid).await?;
+        let was_seen = flags.seen;
+        let mut detail = tokio::task::spawn_blocking(move || {
+            parse::detail(uid, &raw, flags, idate, &identities)
+        })
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?
+        .ok_or_else(|| AppError::upstream("could not parse this message"))?;
+        if let Some(inv) = &detail.invite {
+            if let Some(s) = state
+                .get_setting(&super::transfer::rsvp_key(user.id, &inv.uid))
+                .await
+            {
+                detail.invite_status = Some(s);
+            }
+        }
+        if !was_seen && q.mark_seen.unwrap_or(true) {
+            crate::jmap::mark_seen(&state, &acc, uid).await?;
+            detail.summary.seen = true;
+            state.events.send(
+                user.id,
+                json!({"type": "flags_changed", "account_id": acc.id, "folder": folder}),
+            );
+        }
+        return Ok(Json(detail));
+    }
+    let mut sess = open(&state, &acc).await?;
+    imap::select(&mut sess, &folder).await?;
+    let (raw, flags, idate) = fetch_raw(&mut sess, uid).await?;
+    let was_seen = flags.seen;
+    let mut detail =
+        tokio::task::spawn_blocking(move || parse::detail(uid, &raw, flags, idate, &identities))
+            .await
+            .map_err(|e| AppError::Internal(e.into()))?
+            .ok_or_else(|| AppError::upstream("could not parse this message"))?;
+    if let Some(inv) = &detail.invite {
+        if let Some(s) = state
+            .get_setting(&super::transfer::rsvp_key(user.id, &inv.uid))
+            .await
+        {
+            detail.invite_status = Some(s);
+        }
+    }
+    if !was_seen && q.mark_seen.unwrap_or(true) {
+        let s = sess
+            .uid_store(uid.to_string(), "+FLAGS.SILENT (\\Seen)")
+            .await?;
+        let _: Vec<_> = s.try_collect().await?;
+        detail.summary.seen = true;
+        state.events.send(
+            user.id,
+            json!({"type": "flags_changed", "account_id": acc.id, "folder": folder}),
+        );
+    }
+    imap::logout(sess).await;
+    Ok(Json(detail))
+}
+
+#[derive(Deserialize)]
+pub struct AttachmentQuery {
+    folder: Option<String>,
+    #[serde(default)]
+    inline: bool,
+}
+
+pub async fn attachment(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path((id, uid, index)): Path<(i32, u32, u32)>,
+    Query(q): Query<AttachmentQuery>,
+) -> AppResult<Response> {
+    let acc = owned_account(&state, user.id, id).await?;
+    let (raw, _, _) = load_raw(&state, &acc, q.folder.as_deref().unwrap_or("INBOX"), uid).await?;
+    let (name, ct, bytes) = parse::attachment(&raw, index).ok_or(AppError::NotFound)?;
+
+    // Only render known-safe types inline; never serve HTML/SVG from our origin.
+    let safe_inline = matches!(
+        ct.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
+    );
+    let disposition = if q.inline && safe_inline {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let served_type = if safe_inline {
+        ct.clone()
+    } else {
+        "application/octet-stream".into()
+    };
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || ".-_ ".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b".-_".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+
+    let mut res = Response::new(Body::from(bytes));
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&served_type)
+            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!(
+            "{disposition}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"
+        ))
+        .unwrap_or(HeaderValue::from_static("attachment")),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    Ok(res)
+}
+
+// ------------------------------------------------------------------ actions
+
+#[derive(Deserialize)]
+pub struct ActionInput {
+    folder: String,
+    uids: Vec<u32>,
+    /// read | unread | flag | unflag | move | delete | archive | spam
+    action: String,
+    to: Option<String>,
+}
+
+pub async fn action(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path(id): Path<i32>,
+    Json(input): Json<ActionInput>,
+) -> AppResult<Json<Value>> {
+    if input.uids.is_empty() {
+        return Ok(Json(json!({"ok": true})));
+    }
+    if input.uids.len() > 1000 {
+        return Err(AppError::bad("too many messages at once"));
+    }
+    let acc = owned_account(&state, user.id, id).await?;
+    if mail::is_jmap(&acc) {
+        crate::jmap::action(
+            &state,
+            &acc,
+            &input.folder,
+            &input.uids,
+            &input.action,
+            input.to.as_deref(),
+        )
+        .await?;
+        state.events.send(
+            user.id,
+            json!({"type": "mailbox_changed", "account_id": acc.id, "folder": input.folder}),
+        );
+        return Ok(Json(json!({"ok": true})));
+    }
+    let mut sess = open(&state, &acc).await?;
+    imap::select(&mut sess, &input.folder).await?;
+    let set = input
+        .uids
+        .iter()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let store = |flag: &'static str| flag;
+    let flag_cmd = match input.action.as_str() {
+        "read" => Some(store("+FLAGS.SILENT (\\Seen)")),
+        "unread" => Some(store("-FLAGS.SILENT (\\Seen)")),
+        "flag" => Some(store("+FLAGS.SILENT (\\Flagged)")),
+        "unflag" => Some(store("-FLAGS.SILENT (\\Flagged)")),
+        _ => None,
+    };
+    if let Some(cmd) = flag_cmd {
+        let s = sess.uid_store(&set, cmd).await?;
+        let _: Vec<_> = s.try_collect().await?;
+    } else {
+        let target = match input.action.as_str() {
+            "move" => Some(
+                input
+                    .to
+                    .clone()
+                    .ok_or_else(|| AppError::bad("missing target folder"))?,
+            ),
+            "archive" => Some(match imap::find_special(&mut sess, "archive").await? {
+                Some(f) => f,
+                // Gmail has no Archive folder: archiving = moving to All Mail (drops the Inbox label)
+                None => imap::find_special(&mut sess, "all")
+                    .await?
+                    .ok_or_else(|| AppError::bad("no Archive folder found"))?,
+            }),
+            "spam" => Some(
+                imap::find_special(&mut sess, "junk")
+                    .await?
+                    .ok_or_else(|| AppError::bad("no Spam/Junk folder found"))?,
+            ),
+            "delete" => {
+                let trash = imap::find_special(&mut sess, "trash").await?;
+                match trash {
+                    Some(t) if t != input.folder => Some(t),
+                    _ => None, // already in trash (or none): delete permanently
+                }
+            }
+            other => return Err(AppError::bad(format!("unknown action '{other}'"))),
+        };
+        // list_folders re-selected nothing, but be safe: ensure source folder is selected
+        imap::select(&mut sess, &input.folder).await?;
+        let caps = sess.capabilities().await?;
+        match target {
+            Some(to) => {
+                if caps.has_str("MOVE") {
+                    sess.uid_mv(&set, &to).await?;
+                } else {
+                    sess.uid_copy(&set, &to).await?;
+                    let s = sess.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?;
+                    let _: Vec<_> = s.try_collect().await?;
+                    expunge(&mut sess, &set, caps.has_str("UIDPLUS")).await?;
+                }
+            }
+            None => {
+                let s = sess.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?;
+                let _: Vec<_> = s.try_collect().await?;
+                expunge(&mut sess, &set, caps.has_str("UIDPLUS")).await?;
+            }
+        }
+    }
+    imap::logout(sess).await;
+    state.events.send(
+        user.id,
+        json!({"type": "mailbox_changed", "account_id": acc.id, "folder": input.folder}),
+    );
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn expunge(sess: &mut ImapSession, set: &str, uidplus: bool) -> AppResult<()> {
+    if uidplus {
+        let s = sess.uid_expunge(set).await?;
+        let _: Vec<_> = s.try_collect().await?;
+    } else {
+        let s = sess.expunge().await?;
+        let _: Vec<_> = s.try_collect().await?;
+    }
+    Ok(())
+}
+
+/// Collapses a newest-first list so each conversation appears once (its newest message),
+/// with `thread_count` set to how many of its messages were in the list.
+pub fn group_threads(list: Vec<parse::Summary>) -> Vec<parse::Summary> {
+    let mut out: Vec<parse::Summary> = Vec::with_capacity(list.len());
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for m in list {
+        let key = m
+            .thread_root
+            .clone()
+            .unwrap_or_else(|| format!("uid:{}:{}", m.folder.as_deref().unwrap_or(""), m.uid));
+        match index.get(&key) {
+            Some(&i) => {
+                out[i].thread_count += 1;
+                if !m.seen {
+                    out[i].seen = false;
+                }
+            }
+            None => {
+                index.insert(key, out.len());
+                out.push(m);
+            }
+        }
+    }
+    out
+}
+
+const LIST_FETCH: &str =
+    "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)";
+
+fn summaries(
+    fetched: &[async_imap::types::Fetch],
+    identities: &[identity::Model],
+) -> Vec<parse::Summary> {
+    fetched
+        .iter()
+        .filter_map(|f| {
+            Some(parse::summary(
+                SummaryInput {
+                    uid: f.uid?,
+                    raw_header: f.header().unwrap_or(b""),
+                    flags: Flags::from_imap(f.flags()),
+                    size: f.size.unwrap_or(0),
+                    internal_date: f.internal_date().map(|d| d.timestamp()),
+                    text_part: f.text(),
+                },
+                identities,
+            ))
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------- thread
+
+fn thread_criteria(ids: &[String]) -> Option<String> {
+    let groups: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            let q = quote(id);
+            format!("OR OR HEADER Message-ID {q} HEADER References {q} HEADER In-Reply-To {q}")
+        })
+        .collect();
+    fn combine(g: &[String]) -> String {
+        if g.len() == 1 {
+            g[0].clone()
+        } else {
+            format!("OR {} {}", g[0], combine(&g[1..]))
+        }
+    }
+    (!groups.is_empty()).then(|| combine(&groups))
+}
+
+/// The whole conversation a message belongs to, from its folder and from Sent, oldest first.
+pub async fn thread(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path((id, uid)): Path<(i32, u32)>,
+    Query(q): Query<FolderQuery>,
+) -> AppResult<Json<Vec<parse::Summary>>> {
+    let acc = owned_account(&state, user.id, id).await?;
+    let identities = account_identities(&state, acc.id).await?;
+    let folder = q.folder.unwrap_or_else(|| "INBOX".into());
+    if mail::is_jmap(&acc) {
+        return Ok(Json(
+            crate::jmap::thread(&state, &acc, uid, &identities).await?,
+        ));
+    }
+    let mut sess = open(&state, &acc).await?;
+    let mut folders = vec![folder.clone()];
+    for sp in ["sent", "inbox"] {
+        if let Some(f) = imap::find_special(&mut sess, sp).await? {
+            if !folders.contains(&f) {
+                folders.push(f);
+            }
+        }
+    }
+    imap::select(&mut sess, &folder).await?;
+    let head: Vec<_> = sess
+        .uid_fetch(uid.to_string(), "(UID BODY.PEEK[HEADER])")
+        .await?
+        .try_collect()
+        .await?;
+    let raw = head
+        .iter()
+        .find(|f| f.uid == Some(uid))
+        .and_then(|f| f.header())
+        .ok_or(AppError::NotFound)?
+        .to_vec();
+    let mut ids: Vec<String> = Vec::new();
+    for h in ["Message-ID", "In-Reply-To", "References"] {
+        for v in parse::raw_header_values(&raw, h) {
+            for tok in v.split_whitespace() {
+                let t = tok.trim().to_string();
+                if t.starts_with('<') && t.ends_with('>') && !ids.contains(&t) {
+                    ids.push(t);
+                }
+            }
+        }
+    }
+    ids.truncate(12);
+    let Some(criteria) = thread_criteria(&ids) else {
+        return Ok(Json(vec![]));
+    };
+
+    let mut all: Vec<parse::Summary> = Vec::new();
+    for f in &folders {
+        if imap::select(&mut sess, f).await.is_err() {
+            continue;
+        }
+        let mut uids: Vec<u32> = sess.uid_search(&criteria).await?.into_iter().collect();
+        uids.sort_unstable();
+        let set: Vec<String> = uids.iter().rev().take(50).map(|u| u.to_string()).collect();
+        if set.is_empty() {
+            continue;
+        }
+        let fetched: Vec<_> = sess
+            .uid_fetch(set.join(","), LIST_FETCH)
+            .await?
+            .try_collect()
+            .await?;
+        for mut m in summaries(&fetched, &identities) {
+            m.folder = Some(f.clone());
+            all.push(m);
+        }
+    }
+    imap::logout(sess).await;
+    // the same message can be in two folders (e.g. sent to yourself): keep the first copy
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|m| {
+        m.message_id
+            .as_ref()
+            .map(|id| seen.insert(id.clone()))
+            .unwrap_or(true)
+    });
+    all.sort_by_key(|m| m.date);
+    Ok(Json(all))
+}
+
+// ------------------------------------------------------------ unified inbox
+
+#[derive(Deserialize)]
+pub struct UnifiedQuery {
+    page: Option<u32>,
+    page_size: Option<u32>,
+    q: Option<String>,
+    #[serde(default)]
+    unread: bool,
+    #[serde(default)]
+    flagged: bool,
+    #[serde(default)]
+    threads: bool,
+}
+
+/// Newest INBOX mail of every account, merged by date.
+pub async fn unified(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Query(q): Query<UnifiedQuery>,
+) -> AppResult<Json<Value>> {
+    let page = q.page.unwrap_or(0);
+    let size = q.page_size.unwrap_or(40).clamp(10, 100);
+    let window = ((page + 1) * size) as usize;
+    let accounts = crate::entities::Account::find()
+        .filter(account::Column::UserId.eq(user.id))
+        .all(&state.db)
+        .await?;
+    let lq = ListQuery {
+        folder: None,
+        page: None,
+        page_size: None,
+        q: q.q.clone(),
+        to: None,
+        unread: q.unread,
+        flagged: q.flagged,
+        threads: false,
+    };
+    let criteria = search_criteria(&lq).unwrap_or_else(|| "ALL".into());
+
+    let jobs = accounts.into_iter().map(|acc| {
+        let state = state.clone();
+        let criteria = criteria.clone();
+        let lq = &lq;
+        async move {
+            let r: AppResult<(usize, Vec<parse::Summary>)> = async {
+                let identities = account_identities(&state, acc.id).await?;
+                if mail::is_jmap(&acc) {
+                    let f = crate::jmap::ListFilter {
+                        text: lq.q.as_deref(),
+                        to: None,
+                        unread: lq.unread,
+                        flagged: lq.flagged,
+                    };
+                    let (total, mut list) = crate::jmap::list(
+                        &state,
+                        &acc,
+                        "INBOX",
+                        0,
+                        window.min(200) as u32,
+                        f,
+                        &identities,
+                    )
+                    .await?;
+                    for m in list.iter_mut() {
+                        m.account_id = Some(acc.id);
+                    }
+                    return Ok((total as usize, list));
+                }
+                let mut sess = open(&state, &acc).await?;
+                imap::select(&mut sess, "INBOX").await?;
+                let mut uids: Vec<u32> = sess.uid_search(&criteria).await?.into_iter().collect();
+                uids.sort_unstable_by(|a, b| b.cmp(a));
+                let total = uids.len();
+                let set: Vec<String> = uids
+                    .into_iter()
+                    .take(window)
+                    .map(|u| u.to_string())
+                    .collect();
+                let mut list = vec![];
+                if !set.is_empty() {
+                    let fetched: Vec<_> = sess
+                        .uid_fetch(set.join(","), LIST_FETCH)
+                        .await?
+                        .try_collect()
+                        .await?;
+                    list = summaries(&fetched, &identities);
+                }
+                imap::logout(sess).await;
+                for m in list.iter_mut() {
+                    m.account_id = Some(acc.id);
+                    m.folder = Some("INBOX".into());
+                }
+                Ok((total, list))
+            }
+            .await;
+            r.unwrap_or_else(|e| {
+                tracing::warn!("unified inbox: account {} failed: {e}", acc.id);
+                (0, vec![])
+            })
+        }
+    });
+    let results = futures::future::join_all(jobs).await;
+    let total: usize = results.iter().map(|r| r.0).sum();
+    let mut all: Vec<parse::Summary> = results.into_iter().flat_map(|r| r.1).collect();
+    all.sort_by(|a, b| b.date.cmp(&a.date));
+    let mut list: Vec<parse::Summary> = all
+        .into_iter()
+        .skip((page * size) as usize)
+        .take(size as usize)
+        .collect();
+    if q.threads {
+        list = group_threads(list);
+    }
+    Ok(Json(json!({
+        "folder": "INBOX",
+        "total": total,
+        "page": page,
+        "page_size": size,
+        "has_more": ((page + 1) * size) < total as u32,
+        "messages": list,
+    })))
+}
+
+// ------------------------------------------------------------------- snooze
+
+#[derive(Deserialize)]
+pub struct SnoozeInput {
+    folder: String,
+    uids: Vec<u32>,
+    /// unix seconds
+    until: i64,
+}
+
+pub async fn snooze(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path(id): Path<i32>,
+    Json(input): Json<SnoozeInput>,
+) -> AppResult<Json<Value>> {
+    if input.until <= chrono::Utc::now().timestamp() + 30 {
+        return Err(AppError::bad("pick a time in the future"));
+    }
+    if input.uids.is_empty() || input.uids.len() > 200 {
+        return Err(AppError::bad("select between 1 and 200 messages"));
+    }
+    let acc = owned_account(&state, user.id, id).await?;
+    if mail::is_jmap(&acc) {
+        let mut moved = vec![];
+        for uid in &input.uids {
+            let (raw, flags, _) = crate::jmap::raw(&state, &acc, *uid).await?;
+            let Some(mid) = parse::raw_header_values(&raw, "Message-ID")
+                .into_iter()
+                .next()
+            else {
+                continue;
+            };
+            let s = parse::summary(
+                SummaryInput {
+                    uid: *uid,
+                    raw_header: &raw,
+                    flags,
+                    size: 0,
+                    internal_date: None,
+                    text_part: None,
+                },
+                &[],
+            );
+            crate::entities::snooze::ActiveModel {
+                user_id: sea_orm::ActiveValue::Set(user.id),
+                account_id: sea_orm::ActiveValue::Set(acc.id),
+                message_id: sea_orm::ActiveValue::Set(mid.trim().to_string()),
+                folder: sea_orm::ActiveValue::Set(input.folder.clone()),
+                wake_at: sea_orm::ActiveValue::Set(input.until),
+                subject: sea_orm::ActiveValue::Set(
+                    state
+                        .cipher
+                        .seal(&s.subject.chars().take(250).collect::<String>())?,
+                ),
+                sender: sea_orm::ActiveValue::Set(state.cipher.seal(
+                    &s.from
+                        .map(|a| a.name.unwrap_or(a.address))
+                        .unwrap_or_default(),
+                )?),
+                created_at: sea_orm::ActiveValue::Set(chrono::Utc::now()),
+                ..Default::default()
+            }
+            .insert(&state.db)
+            .await?;
+            moved.push(*uid);
+        }
+        crate::jmap::snooze(&state, &acc, &moved).await?;
+        state.events.send(
+            user.id,
+            json!({"type": "mailbox_changed", "account_id": acc.id, "folder": input.folder}),
+        );
+        return Ok(Json(json!({"snoozed": moved.len()})));
+    }
+    let mut sess = open(&state, &acc).await?;
+    let folders = imap::list_folders(&mut sess).await?;
+    if !folders
+        .iter()
+        .any(|f| f.path == crate::outbox::SNOOZE_FOLDER)
+    {
+        let _ = sess.create(crate::outbox::SNOOZE_FOLDER).await;
+        let _ = sess.subscribe(crate::outbox::SNOOZE_FOLDER).await;
+    }
+    imap::select(&mut sess, &input.folder).await?;
+    let set = input
+        .uids
+        .iter()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let fetched: Vec<_> = sess
+        .uid_fetch(&set, "(UID BODY.PEEK[HEADER])")
+        .await?
+        .try_collect()
+        .await?;
+    let mut moved = vec![];
+    for f in &fetched {
+        let (Some(uid), Some(h)) = (f.uid, f.header()) else {
+            continue;
+        };
+        let Some(mid) = parse::raw_header_values(h, "Message-ID").into_iter().next() else {
+            continue;
+        };
+        let s = parse::summary(
+            SummaryInput {
+                uid,
+                raw_header: h,
+                flags: Flags::from_imap(f.flags()),
+                size: 0,
+                internal_date: None,
+                text_part: None,
+            },
+            &[],
+        );
+        crate::entities::snooze::ActiveModel {
+            user_id: sea_orm::ActiveValue::Set(user.id),
+            account_id: sea_orm::ActiveValue::Set(acc.id),
+            message_id: sea_orm::ActiveValue::Set(mid.trim().to_string()),
+            folder: sea_orm::ActiveValue::Set(input.folder.clone()),
+            wake_at: sea_orm::ActiveValue::Set(input.until),
+            subject: sea_orm::ActiveValue::Set(
+                state
+                    .cipher
+                    .seal(&s.subject.chars().take(250).collect::<String>())?,
+            ),
+            sender: sea_orm::ActiveValue::Set(state.cipher.seal(
+                &s.from
+                    .map(|a| a.name.unwrap_or(a.address))
+                    .unwrap_or_default(),
+            )?),
+            created_at: sea_orm::ActiveValue::Set(chrono::Utc::now()),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await?;
+        moved.push(uid.to_string());
+    }
+    if moved.is_empty() {
+        return Err(AppError::bad(
+            "these messages have no Message-ID and cannot be snoozed",
+        ));
+    }
+    let set = moved.join(",");
+    let caps = sess.capabilities().await?;
+    if caps.has_str("MOVE") {
+        sess.uid_mv(&set, crate::outbox::SNOOZE_FOLDER).await?;
+    } else {
+        sess.uid_copy(&set, crate::outbox::SNOOZE_FOLDER).await?;
+        let st = sess.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?;
+        let _: Vec<_> = st.try_collect().await?;
+        expunge(&mut sess, &set, caps.has_str("UIDPLUS")).await?;
+    }
+    imap::logout(sess).await;
+    state.events.send(
+        user.id,
+        json!({"type": "mailbox_changed", "account_id": acc.id, "folder": input.folder}),
+    );
+    Ok(Json(json!({"snoozed": moved.len()})))
+}

@@ -1,0 +1,196 @@
+use axum::{
+    extract::{FromRequestParts, OptionalFromRequestParts},
+    http::request::Parts,
+};
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use chrono::{Duration, Utc};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+
+use crate::{
+    crypto,
+    entities::{Session, User, session, user},
+    error::{AppError, AppResult},
+    state::AppState,
+};
+
+pub const COOKIE: &str = "peltymail_session";
+const SESSION_DAYS: i64 = 30;
+
+pub struct AuthUser {
+    pub user: user::Model,
+    pub session_id: i32,
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(key) = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+        {
+            return api_key_user(parts, state, key.trim()).await;
+        }
+        let jar = CookieJar::from_headers(&parts.headers);
+        let token = jar
+            .get(COOKIE)
+            .map(|c| c.value().to_string())
+            .ok_or(AppError::Unauthorized)?;
+        let hash = crypto::sha256_hex(&token);
+        let sess = Session::find()
+            .filter(session::Column::TokenHash.eq(hash))
+            .one(&state.db)
+            .await?
+            .ok_or(AppError::Unauthorized)?;
+        if sess.expires_at < Utc::now() {
+            let _ = Session::delete_by_id(sess.id).exec(&state.db).await;
+            return Err(AppError::Unauthorized);
+        }
+        let user = User::find_by_id(sess.user_id)
+            .one(&state.db)
+            .await?
+            .ok_or(AppError::Unauthorized)?;
+        Ok(AuthUser {
+            user,
+            session_id: sess.id,
+        })
+    }
+}
+
+impl OptionalFromRequestParts<AppState> for AuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        match <AuthUser as FromRequestParts<AppState>>::from_request_parts(parts, state).await {
+            Ok(u) => Ok(Some(u)),
+            Err(AppError::Unauthorized) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Scope a request needs when made with an API key (None = not allowed with keys).
+pub fn required_scope(method: &axum::http::Method, path: &str) -> Option<&'static str> {
+    let p = path.strip_prefix("/api/v1")?;
+    if method == axum::http::Method::GET {
+        return Some("read");
+    }
+    if method == axum::http::Method::POST && (p == "/send" || p.starts_with("/outbox/")) {
+        return Some("send");
+    }
+    if method == axum::http::Method::POST
+        && p.starts_with("/accounts/")
+        && (p.ends_with("/actions") || p.ends_with("/snooze"))
+    {
+        return Some("write");
+    }
+    None
+}
+
+async fn api_key_user(parts: &Parts, state: &AppState, key: &str) -> Result<AuthUser, AppError> {
+    use crate::entities::{ApiKey, api_key};
+    if !key.starts_with("pm_") {
+        return Err(AppError::Unauthorized);
+    }
+    let path = parts
+        .extensions
+        .get::<axum::extract::OriginalUri>()
+        .map(|u| u.0.path().to_string())
+        .unwrap_or_else(|| parts.uri.path().to_string());
+    let row = ApiKey::find()
+        .filter(api_key::Column::Hash.eq(crypto::sha256_hex(key)))
+        .one(&state.db)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let need = required_scope(&parts.method, &path).ok_or_else(|| {
+        AppError::Forbidden(
+            "API keys only work on /api/v1 (see the API docs in Settings → API keys)".into(),
+        )
+    })?;
+    if !row.scopes.split(',').any(|s| s.trim() == need) {
+        return Err(AppError::Forbidden(format!(
+            "this API key is missing the \"{need}\" scope"
+        )));
+    }
+    let user = User::find_by_id(row.user_id)
+        .one(&state.db)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let now = Utc::now().timestamp();
+    if row.last_used.is_none_or(|t| now - t > 60) {
+        let mut am = sea_orm::IntoActiveModel::into_active_model(row);
+        am.last_used = sea_orm::ActiveValue::Set(Some(now));
+        let _ = sea_orm::ActiveModelTrait::update(am, &state.db).await;
+    }
+    Ok(AuthUser {
+        user,
+        session_id: 0,
+    })
+}
+
+pub struct AdminUser(pub user::Model);
+
+impl FromRequestParts<AppState> for AdminUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let u = <AuthUser as FromRequestParts<AppState>>::from_request_parts(parts, state).await?;
+        if !u.user.is_admin {
+            return Err(AppError::Forbidden("admin only".into()));
+        }
+        Ok(AdminUser(u.user))
+    }
+}
+
+/// Creates a session row and returns the cookie to set.
+pub async fn start_session(
+    state: &AppState,
+    user_id: i32,
+    user_agent: Option<String>,
+) -> AppResult<Cookie<'static>> {
+    let token = crypto::random_token();
+    let now = Utc::now();
+    session::ActiveModel {
+        user_id: Set(user_id),
+        token_hash: Set(crypto::sha256_hex(&token)),
+        user_agent: Set(user_agent.map(|u| u.chars().take(250).collect())),
+        created_at: Set(now),
+        expires_at: Set(now + Duration::days(SESSION_DAYS)),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await?;
+
+    Ok(Cookie::build((COOKIE, token))
+        .path("/")
+        .http_only(true)
+        .secure(state.cfg.secure_cookies())
+        .same_site(SameSite::Lax)
+        .max_age(time_days(SESSION_DAYS))
+        .build())
+}
+
+pub fn clear_cookie(state: &AppState) -> Cookie<'static> {
+    Cookie::build((COOKIE, ""))
+        .path("/")
+        .http_only(true)
+        .secure(state.cfg.secure_cookies())
+        .same_site(SameSite::Lax)
+        .max_age(time_days(0))
+        .build()
+}
+
+fn time_days(d: i64) -> time::Duration {
+    time::Duration::days(d)
+}

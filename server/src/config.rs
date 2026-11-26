@@ -1,0 +1,141 @@
+use std::{env, path::PathBuf};
+
+use anyhow::{Context, Result};
+use url::Url;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub bind: String,
+    pub data_dir: PathBuf,
+    pub database_url: String,
+    pub public_url: Url,
+    pub web_dir: PathBuf,
+    pub secret_key: Option<String>,
+    pub vapid_subject: Option<String>,
+    pub app_name: String,
+    pub google: Option<OAuthClient>,
+    pub microsoft: Option<OAuthClient>,
+    pub microsoft_tenant: String,
+    pub github: Option<OAuthClient>,
+    pub oidc: Option<OidcConfig>,
+    /// Create a PeltyMail user on first SSO login when no account matches.
+    pub sso_auto_register: bool,
+    /// fetch sender pictures from Gravatar/Libravatar/DuckDuckGo icons (PELTYMAIL_REMOTE_AVATARS=false to disable)
+    pub remote_avatars: bool,
+    /// allow webhooks to private/loopback addresses (PELTYMAIL_WEBHOOK_ALLOW_PRIVATE=true)
+    pub webhook_allow_private: bool,
+    /// Test/advanced overrides for the Google provider endpoints and servers.
+    pub google_overrides: ProviderOverrides,
+}
+
+#[derive(Clone, Debug)]
+pub struct OAuthClient {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client: OAuthClient,
+    pub name: String,
+    pub scopes: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProviderOverrides {
+    pub auth_url: Option<String>,
+    pub token_url: Option<String>,
+    /// "host:port:tls|starttls|none"
+    pub imap: Option<String>,
+    pub smtp: Option<String>,
+}
+
+fn client(prefix: &str) -> Option<OAuthClient> {
+    Some(OAuthClient {
+        client_id: var(&format!("PELTYMAIL_{prefix}_CLIENT_ID"))?,
+        client_secret: var(&format!("PELTYMAIL_{prefix}_CLIENT_SECRET"))?,
+    })
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let data_dir = PathBuf::from(var("PELTYMAIL_DATA_DIR").unwrap_or_else(|| "./data".into()));
+        std::fs::create_dir_all(&data_dir)
+            .with_context(|| format!("cannot create data dir {}", data_dir.display()))?;
+
+        let database_url = var("PELTYMAIL_DATABASE_URL")
+            .unwrap_or_else(|| format!("sqlite://{}/peltymail.db?mode=rwc", data_dir.display()));
+
+        let public_url =
+            var("PELTYMAIL_PUBLIC_URL").unwrap_or_else(|| "http://localhost:8080".into());
+        let public_url = Url::parse(public_url.trim_end_matches('/'))
+            .context("PELTYMAIL_PUBLIC_URL must be a valid URL, e.g. https://mail.example.com")?;
+
+        Ok(Self {
+            bind: var("PELTYMAIL_BIND").unwrap_or_else(|| "0.0.0.0:8080".into()),
+            data_dir,
+            database_url,
+            public_url,
+            web_dir: PathBuf::from(var("PELTYMAIL_WEB_DIR").unwrap_or_else(|| "./web/dist".into())),
+            secret_key: var("PELTYMAIL_SECRET_KEY"),
+            vapid_subject: var("PELTYMAIL_VAPID_SUBJECT"),
+            app_name: var("PELTYMAIL_APP_NAME").unwrap_or_else(|| "PeltyMail".into()),
+            google: client("GOOGLE"),
+            microsoft: client("MICROSOFT"),
+            microsoft_tenant: var("PELTYMAIL_MICROSOFT_TENANT").unwrap_or_else(|| "common".into()),
+            github: client("GITHUB"),
+            oidc: match (var("PELTYMAIL_OIDC_ISSUER"), client("OIDC")) {
+                (Some(issuer), Some(client)) => Some(OidcConfig {
+                    issuer: issuer.trim_end_matches('/').to_string(),
+                    client,
+                    name: var("PELTYMAIL_OIDC_NAME").unwrap_or_else(|| "SSO".into()),
+                    scopes: var("PELTYMAIL_OIDC_SCOPES")
+                        .unwrap_or_else(|| "openid email profile".into()),
+                }),
+                _ => None,
+            },
+            webhook_allow_private: matches!(
+                var("PELTYMAIL_WEBHOOK_ALLOW_PRIVATE").as_deref(),
+                Some("true" | "1" | "yes")
+            ),
+            remote_avatars: !matches!(
+                var("PELTYMAIL_REMOTE_AVATARS").as_deref(),
+                Some("false" | "0" | "no")
+            ),
+            sso_auto_register: matches!(
+                var("PELTYMAIL_SSO_AUTO_REGISTER").as_deref(),
+                Some("true" | "1" | "yes")
+            ),
+            google_overrides: ProviderOverrides {
+                auth_url: var("PELTYMAIL_GOOGLE_AUTH_URL"),
+                token_url: var("PELTYMAIL_GOOGLE_TOKEN_URL"),
+                imap: var("PELTYMAIL_GOOGLE_IMAP"),
+                smtp: var("PELTYMAIL_GOOGLE_SMTP"),
+            },
+        })
+    }
+
+    pub fn secure_cookies(&self) -> bool {
+        self.public_url.scheme() == "https"
+    }
+
+    pub fn oauth_redirect(&self, provider: &str) -> String {
+        format!(
+            "{}/api/oauth/{provider}/callback",
+            self.public_url.as_str().trim_end_matches('/')
+        )
+    }
+
+    /// Relying party id for passkeys: the host part of the public URL.
+    pub fn rp_id(&self) -> String {
+        self.public_url
+            .host_str()
+            .unwrap_or("localhost")
+            .to_string()
+    }
+}
+
+fn var(key: &str) -> Option<String> {
+    env::var(key).ok().filter(|v| !v.trim().is_empty())
+}

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PeltyMail" />
+    <meta name="description" content="PeltyMail: your self-hosted inbox for every address." />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/icons/favicon-64.png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <title>PeltyMail</title>
+    <!-- data-cfasync: Rocket Loader must not rewrite our scripts -->
+    <script data-cfasync="false">
+      (function () {
+        // Cloudflare injects Zaraz; if zaraz already exists it logs "zaraz is loaded twice".
+        // Mute that exact noise, neuter init (so s.js never loads), leave Vite alone.
+        var noop = function () {};
+        var junkSrc = /\/cdn-cgi\/zaraz\/|rocket-loader/i;
+        var _err = console.error;
+        console.error = function () {
+          if (arguments[0] === 'zaraz is loaded twice') return;
+          return _err.apply(console, arguments);
+        };
+
+        try { delete window.zaraz; } catch (e) {}
+        var held = null;
+        Object.defineProperty(window, 'zaraz', {
+          configurable: true,
+          get: function () { return held; },
+          set: function (v) {
+            if (!v || typeof v !== 'object') return;
+            // Proxy so later `zaraz.init = realLoader` still becomes a no-op
+            held = new Proxy(v, {
+              get: function (t, p) {
+                if (p === 'init' || p === 'track' || p === 'set' || p === 'ecommerce') return noop;
+                return t[p];
+              },
+              set: function (t, p, val) {
+                if (p === 'init' || p === 'track' || p === 'set' || p === 'ecommerce') {
+                  t[p] = noop;
+                  return true;
+                }
+                t[p] = val;
+                return true;
+              },
+            });
+          },
+        });
+
+        function neutralize(el) {
+          if (!el || el.tagName !== 'SCRIPT' || el.type === 'module') return;
+          var src = el.getAttribute('src') || '';
+          if (!junkSrc.test(src)) return;
+          el.type = 'text/plain';
+          el.removeAttribute('src');
+          try { el.remove(); } catch (e) {}
+        }
+
+        new MutationObserver(function (muts) {
+          for (var i = 0; i < muts.length; i++) {
+            for (var j = 0; j < muts[i].addedNodes.length; j++) neutralize(muts[i].addedNodes[j]);
+          }
+        }).observe(document.documentElement, { childList: true, subtree: true });
+      })();
+    </script>
+    <script data-cfasync="false">
+      // avoid a white flash before React mounts
+      try {
+        var s = localStorage.getItem('mantine-color-scheme-value');
+        var dark = s ? s === 'dark' || (s === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) : true;
+        document.documentElement.style.background = dark ? '#000000' : '#f4f4f6';
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script data-cfasync="false" type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

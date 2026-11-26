@@ -1,0 +1,579 @@
+import { useRef, useState, type ReactNode } from 'react';
+import {
+  Anchor,
+  SegmentedControl,
+  Button,
+  Collapse,
+  Group,
+  Loader,
+  NumberInput,
+  PasswordInput,
+  Select,
+  SimpleGrid,
+  Stack,
+  Switch,
+  Text,
+  TextInput,
+  UnstyledButton,
+} from '@mantine/core';
+import { useForm } from '@mantine/form';
+import { notifications } from '@mantine/notifications';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  IconAlertTriangle,
+  IconAt,
+  IconBrandApple,
+  IconBrandGmail,
+  IconBrandWindows,
+  IconBrandYahoo,
+  IconCheck,
+  IconChevronDown,
+  IconExternalLink,
+  IconInfoCircle,
+  IconPlugConnected,
+} from '@tabler/icons-react';
+import { api, oauthStart, type Account, type AccountInput, type Security } from '../lib/api';
+import { keys, useOAuthProviders } from '../hooks/data';
+
+type PresetKey = 'gmail' | 'outlook' | 'icloud' | 'yahoo' | 'custom';
+
+type Preset = {
+  label: string;
+  hint: string;
+  icon: ReactNode;
+  domain: string;
+  imap: [string, number, Security];
+  smtp: [string, number, Security];
+  /** shown above the password field */
+  note?: string;
+  help?: { label: string; url: string };
+  /** provider that can link the mailbox with a sign-in instead of a password */
+  oauth?: 'google' | 'microsoft';
+};
+
+const PRESETS: Record<PresetKey, Preset> = {
+  gmail: {
+    label: 'Gmail',
+    hint: 'Gmail, Google Workspace',
+    icon: <IconBrandGmail size={20} stroke={1.75} />,
+    domain: 'gmail.com',
+    imap: ['imap.gmail.com', 993, 'tls'],
+    smtp: ['smtp.gmail.com', 465, 'tls'],
+    note: 'Gmail needs an app password here, not your normal Google password.',
+    help: { label: 'Create an app password', url: 'https://myaccount.google.com/apppasswords' },
+    oauth: 'google',
+  },
+  outlook: {
+    label: 'Outlook',
+    hint: 'Outlook.com, Hotmail, Microsoft 365',
+    icon: <IconBrandWindows size={20} stroke={1.75} />,
+    domain: 'outlook.com',
+    imap: ['outlook.office365.com', 993, 'tls'],
+    smtp: ['smtp.office365.com', 587, 'starttls'],
+    note: 'Microsoft may block password sign-in. If it fails, ask whoever runs this PeltyMail to turn on Microsoft sign-in.',
+    oauth: 'microsoft',
+  },
+  icloud: {
+    label: 'iCloud',
+    hint: 'iCloud, me.com',
+    icon: <IconBrandApple size={20} stroke={1.75} />,
+    domain: 'icloud.com',
+    imap: ['imap.mail.me.com', 993, 'tls'],
+    smtp: ['smtp.mail.me.com', 587, 'starttls'],
+    note: 'iCloud needs an app-specific password, not your Apple ID password.',
+    help: { label: 'Create one in your Apple Account', url: 'https://account.apple.com/account/manage' },
+  },
+  yahoo: {
+    label: 'Yahoo',
+    hint: 'Yahoo Mail',
+    icon: <IconBrandYahoo size={20} stroke={1.75} />,
+    domain: 'yahoo.com',
+    imap: ['imap.mail.yahoo.com', 993, 'tls'],
+    smtp: ['smtp.mail.yahoo.com', 465, 'tls'],
+    note: 'Yahoo needs an app password, not your normal Yahoo password.',
+    help: { label: 'Create an app password', url: 'https://login.yahoo.com/account/security/app-passwords' },
+  },
+  custom: {
+    label: 'Other email',
+    hint: 'Your own domain, Mailcow, Fastmail, any IMAP server',
+    icon: <IconAt size={20} stroke={1.75} />,
+    domain: 'yourdomain.com',
+    imap: ['', 993, 'tls'],
+    smtp: ['', 465, 'tls'],
+  },
+};
+
+const PRESET_KEYS = Object.keys(PRESETS) as PresetKey[];
+
+type DiscoveredServer = { host: string; port: number; security: Security };
+type Discovered = {
+  imap: DiscoveredServer | null;
+  smtp: DiscoveredServer | null;
+  username: 'email' | 'localpart' | null;
+  source: 'autoconfig' | 'ispdb' | 'dns' | 'mx' | 'probe' | null;
+  provider: string | null;
+  untrusted_cert: boolean;
+};
+
+const SOURCE_TEXT: Record<NonNullable<Discovered['source']>, string> = {
+  autoconfig: 'published by your domain',
+  ispdb: "from Thunderbird's provider list",
+  dns: "from your domain's DNS records",
+  mx: "from your domain's DNS records",
+  probe: 'checked: they answer as mail servers',
+};
+
+const SECURITY = [
+  { value: 'tls', label: 'SSL/TLS' },
+  { value: 'starttls', label: 'STARTTLS' },
+  { value: 'none', label: 'None' },
+];
+
+const defaultPort = (kind: 'imap' | 'smtp', s: Security) =>
+  kind === 'imap' ? (s === 'tls' ? 993 : 143) : s === 'tls' ? 465 : s === 'starttls' ? 587 : 25;
+
+export function AccountForm({
+  account,
+  onDone,
+  submitLabel,
+  returnTo,
+}: {
+  account?: Account;
+  onDone?: (a: Account) => void;
+  submitLabel?: string;
+  /** where to land after a Gmail/Outlook sign-in */
+  returnTo?: string;
+}) {
+  const [kind, setKind] = useState<'imap' | 'jmap'>('imap');
+  const { data: providers } = useOAuthProviders();
+  const qc = useQueryClient();
+  const editing = !!account;
+  const [preset, setPreset] = useState<PresetKey | null>(editing ? 'custom' : null);
+  const [advanced, setAdvanced] = useState(editing);
+  const autoFilled = useRef({ imap: '', smtp: '' });
+  const lookedUp = useRef('');
+  const [lookup, setLookup] = useState<{ state: 'looking' | 'done'; result?: Discovered; domain: string } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const form = useForm<AccountInput & { smtp_same: boolean }>({
+    initialValues: {
+      name: account?.name ?? '',
+      email: account?.email ?? '',
+      imap_host: account?.imap_host ?? '',
+      imap_port: account?.imap_port ?? 993,
+      imap_security: account?.imap_security ?? 'tls',
+      imap_username: account?.imap_username ?? '',
+      imap_password: '',
+      smtp_host: account?.smtp_host ?? '',
+      smtp_port: account?.smtp_port ?? 465,
+      smtp_security: account?.smtp_security ?? 'tls',
+      smtp_username: account?.smtp_username ?? '',
+      smtp_password: '',
+      accept_invalid_certs: account?.accept_invalid_certs ?? false,
+      notify: account?.notify ?? true,
+      smtp_same: true,
+    },
+    validate: {
+      email: (v) => (/^\S+@\S+\.\S+$/.test(v) ? null : 'Enter a valid email'),
+      imap_password: (v) => (editing || v ? null : 'Required'),
+      imap_host: (v) => (v.trim() ? null : 'Required'),
+      smtp_host: (v) => (v.trim() ? null : 'Required'),
+    },
+  });
+
+  const pick = (key: PresetKey) => {
+    const p = PRESETS[key];
+    if (p.oauth && providers?.link.includes(p.oauth)) {
+      oauthStart(p.oauth, 'link', returnTo);
+      return;
+    }
+    applyPreset(key);
+  };
+
+  const applyPreset = (key: PresetKey) => {
+    const p = PRESETS[key];
+    setPreset(key);
+    setError(null);
+    setAdvanced(false);
+    setLookup(null);
+    lookedUp.current = '';
+    autoFilled.current = { imap: '', smtp: '' };
+    form.setValues({
+      imap_host: p.imap[0],
+      imap_port: p.imap[1],
+      imap_security: p.imap[2],
+      smtp_host: p.smtp[0],
+      smtp_port: p.smtp[1],
+      smtp_security: p.smtp[2],
+    });
+  };
+
+  // "Other email": ask the server where this domain's mail lives (autoconfig, DNS, port probe).
+  const discover = async (email: string) => {
+    if (email === lookedUp.current) return;
+    lookedUp.current = email;
+    const domain = email.split('@')[1];
+    setLookup({ state: 'looking', domain });
+    let result: Discovered;
+    try {
+      result = await api.get<Discovered>(`/accounts/discover?email=${encodeURIComponent(email)}`);
+    } catch {
+      result = { imap: null, smtp: null, username: null, source: null, provider: null, untrusted_cert: false };
+    }
+    if (lookedUp.current !== email) return;
+
+    if (result.provider && result.provider in PRESETS) {
+      applyPreset(result.provider as PresetKey);
+      lookedUp.current = email;
+      setLookup({ state: 'done', result, domain });
+      return;
+    }
+    // only replace hosts the user hasn't typed themselves
+    const apply = (kind: 'imap' | 'smtp', s: DiscoveredServer | null) => {
+      const current = form.getValues()[`${kind}_host`];
+      if (!s || (current && current !== autoFilled.current[kind])) return;
+      form.setFieldValue(`${kind}_host`, s.host);
+      form.setFieldValue(`${kind}_port`, s.port);
+      form.setFieldValue(`${kind}_security`, s.security);
+      autoFilled.current[kind] = s.host;
+    };
+    apply('imap', result.imap);
+    apply('smtp', result.smtp);
+    if (result.username === 'localpart' && !form.getValues().imap_username) form.setFieldValue('imap_username', email.split('@')[0]);
+    if (!result.imap || !result.smtp || result.untrusted_cert) setAdvanced(true);
+    setLookup({ state: 'done', result, domain });
+  };
+
+  const onEmailBlur = () => {
+    const e = form.values.email.trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(e)) return;
+    if (!editing && preset === 'custom') discover(e);
+  };
+
+  const submit = form.onSubmit(async (v) => {
+    setLoading(true);
+    setError(null);
+    const body: AccountInput = {
+      ...v,
+      name: v.name.trim() || (preset && preset !== 'custom' ? PRESETS[preset].label : v.email.split('@')[1] || v.email),
+      imap_username: v.imap_username || v.email,
+      smtp_username: v.smtp_same ? v.imap_username || v.email : v.smtp_username,
+      smtp_password: v.smtp_same ? v.imap_password : v.smtp_password,
+    };
+    try {
+      const saved = editing ? await api.put<Account>(`/accounts/${account!.id}`, body) : await api.post<Account>('/accounts', body);
+      await qc.invalidateQueries({ queryKey: keys.accounts });
+      await qc.invalidateQueries({ queryKey: keys.identities });
+      notifications.show({ icon: <IconCheck size={16} />, message: editing ? 'Account updated' : 'Account connected' });
+      onDone?.(saved);
+    } catch (e) {
+      setError((e as Error).message);
+      if (preset === 'custom') setAdvanced(true);
+    } finally {
+      setLoading(false);
+    }
+  });
+
+  if (!preset) return <ProviderPicker onPick={pick} />;
+
+  const p = PRESETS[preset];
+  const header = !editing && (
+    <Group justify="space-between" wrap="nowrap">
+      <Group gap={12} wrap="nowrap">
+        <span className="pm-icontile">{p.icon}</span>
+        <Text fz={17} fw={600}>
+          {p.label}
+        </Text>
+      </Group>
+      <Button variant="subtle" color="gray" size="compact-md" onClick={() => setPreset(null)}>
+        Change
+      </Button>
+    </Group>
+  );
+
+  if (kind === 'jmap' && !editing) {
+    return (
+      <Stack>
+        {header}
+        <JmapForm onDone={onDone} />
+        <Anchor component="button" type="button" fz={14} c="dimmed" onClick={() => setKind('imap')}>
+          Use a regular email server (IMAP) instead
+        </Anchor>
+      </Stack>
+    );
+  }
+
+  const appPassword = !editing && !!p.help;
+  const errorHint = appPassword
+    ? `Check your email address and make sure you pasted an app password. Your normal ${p.label} password won't work here.`
+    : preset === 'custom' && !editing
+      ? 'Check your email and password. If both are right, the server names below may be wrong. Your email provider can tell you the correct ones.'
+      : 'Check your email, password and server settings, then try again.';
+
+  return (
+    <form onSubmit={submit}>
+      <Stack>
+        {header}
+        {p.note && !editing && (
+          <Group gap={12} wrap="nowrap" align="flex-start" className="pm-card" p={16} style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
+            <IconInfoCircle size={20} color="var(--pm-text-2)" style={{ flexShrink: 0 }} />
+            <Stack gap={6}>
+              <Text fz={14}>{p.note}</Text>
+              {p.help && (
+                <Anchor href={p.help.url} target="_blank" rel="noreferrer" fz={14} fw={600} c="var(--pm-text)">
+                  {p.help.label} <IconExternalLink size={14} style={{ verticalAlign: -2 }} />
+                </Anchor>
+              )}
+            </Stack>
+          </Group>
+        )}
+        <TextInput
+          label="Email address"
+          placeholder={`you@${p.domain}`}
+          inputMode="email"
+          autoComplete="email"
+          autoCapitalize="none"
+          size="md"
+          {...form.getInputProps('email')}
+          onBlur={onEmailBlur}
+        />
+        {!editing && lookup && <LookupStatus lookup={lookup} provider={p.label} />}
+        <PasswordInput
+          label={appPassword ? 'App password' : 'Password'}
+          description={editing ? undefined : 'Stored encrypted on this server and only used to fetch and send your mail.'}
+          placeholder={editing ? 'Leave empty to keep' : ''}
+          autoComplete="off"
+          size="md"
+          {...form.getInputProps('imap_password')}
+        />
+        {editing && <TextInput label="Display name" placeholder="e.g. Veyrium Labs catch-all" {...form.getInputProps('name')} />}
+
+        {(editing || preset === 'custom') && (
+          <UnstyledButton className="pm-disclosure" onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced}>
+            <Group gap={8} justify="space-between" wrap="nowrap" px={16} py={14}>
+              <div style={{ minWidth: 0 }}>
+                <Text fz={15} fw={500}>
+                  Server settings
+                </Text>
+                <Text fz={13} c="dimmed" truncate>
+                  {form.values.imap_host || form.values.smtp_host
+                    ? `${form.values.imap_host || '?'} · ${form.values.smtp_host || '?'}`
+                    : 'Found automatically from your email address'}
+                </Text>
+              </div>
+              <IconChevronDown size={18} style={{ transform: advanced ? 'rotate(180deg)' : undefined, transition: 'transform 150ms', flexShrink: 0 }} />
+            </Group>
+          </UnstyledButton>
+        )}
+
+        <Collapse expanded={advanced && (editing || preset === 'custom')}>
+          <Stack>
+            <Text className="pm-eyebrow" mt={8}>
+              Incoming (IMAP)
+            </Text>
+            <SimpleGrid cols={{ base: 1, sm: 3 }}>
+              <TextInput label="Host" placeholder="imap.example.com" autoCapitalize="none" {...form.getInputProps('imap_host')} />
+              <NumberInput label="Port" min={1} max={65535} {...form.getInputProps('imap_port')} />
+              <Select
+                label="Security"
+                data={SECURITY}
+                allowDeselect={false}
+                {...form.getInputProps('imap_security')}
+                onChange={(v) => {
+                  form.setFieldValue('imap_security', v as Security);
+                  form.setFieldValue('imap_port', defaultPort('imap', v as Security));
+                }}
+              />
+            </SimpleGrid>
+            <TextInput label="Username" placeholder="Usually your email address" autoCapitalize="none" {...form.getInputProps('imap_username')} />
+
+            <Text className="pm-eyebrow" mt="sm">
+              Outgoing (SMTP)
+            </Text>
+            <SimpleGrid cols={{ base: 1, sm: 3 }}>
+              <TextInput label="Host" placeholder="smtp.example.com" autoCapitalize="none" {...form.getInputProps('smtp_host')} />
+              <NumberInput label="Port" min={1} max={65535} {...form.getInputProps('smtp_port')} />
+              <Select
+                label="Security"
+                data={SECURITY}
+                allowDeselect={false}
+                {...form.getInputProps('smtp_security')}
+                onChange={(v) => {
+                  form.setFieldValue('smtp_security', v as Security);
+                  form.setFieldValue('smtp_port', defaultPort('smtp', v as Security));
+                }}
+              />
+            </SimpleGrid>
+            <Switch label="Use the same login for SMTP" {...form.getInputProps('smtp_same', { type: 'checkbox' })} />
+            {!form.values.smtp_same && (
+              <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                <TextInput label="SMTP username" autoCapitalize="none" {...form.getInputProps('smtp_username')} />
+                <PasswordInput label="SMTP password" placeholder={editing ? 'Leave empty to keep' : ''} {...form.getInputProps('smtp_password')} />
+              </SimpleGrid>
+            )}
+            <Switch
+              label="Accept self-signed / invalid certificates"
+              description="Only for servers you trust, e.g. a fresh Mailcow on your own network."
+              {...form.getInputProps('accept_invalid_certs', { type: 'checkbox' })}
+            />
+          </Stack>
+        </Collapse>
+
+        {editing && <Switch label="Push notifications for new mail in this account" {...form.getInputProps('notify', { type: 'checkbox' })} />}
+
+        {error && (
+          <Group gap={12} wrap="nowrap" align="flex-start" className="pm-card" p={16} style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }} role="alert">
+            <IconAlertTriangle size={20} color="var(--pm-negative)" style={{ flexShrink: 0 }} />
+            <Stack gap={4}>
+              <Text fz={15} fw={600}>
+                Couldn't sign in to your mailbox
+              </Text>
+              <Text fz={14}>{errorHint}</Text>
+              <Text fz={12} c="dimmed" style={{ wordBreak: 'break-word' }}>
+                {error}
+              </Text>
+            </Stack>
+          </Group>
+        )}
+
+        <Button
+          type="submit"
+          size="lg"
+          h={56}
+          fullWidth
+          loading={loading || lookup?.state === 'looking'}
+          leftSection={<IconPlugConnected size={18} />}
+        >
+          {submitLabel ?? (editing ? 'Test & save' : 'Connect')}
+        </Button>
+        {!editing && (
+          <Text fz={13} c="dimmed" ta="center">
+            We test the connection before saving. This can take a few seconds.
+          </Text>
+        )}
+        {!editing && preset === 'custom' && (
+          <Anchor component="button" type="button" fz={14} c="dimmed" onClick={() => setKind('jmap')}>
+            Using Fastmail or another JMAP server? Connect with JMAP
+          </Anchor>
+        )}
+      </Stack>
+    </form>
+  );
+}
+
+function LookupStatus({ lookup, provider }: { lookup: { state: 'looking' | 'done'; result?: Discovered; domain: string }; provider: string }) {
+  const r = lookup.result;
+  let icon: ReactNode;
+  let text: ReactNode;
+  if (lookup.state === 'looking') {
+    icon = <Loader size={14} color="var(--pm-text-2)" />;
+    text = `Looking up the mail servers for ${lookup.domain}…`;
+  } else if (r?.provider) {
+    icon = <IconCheck size={16} color="var(--pm-positive)" />;
+    text = `Mail for ${lookup.domain} is handled by ${provider}, so we switched to ${provider} settings.`;
+  } else if (r?.imap && r?.smtp) {
+    icon = <IconCheck size={16} color="var(--pm-positive)" />;
+    text = (
+      <>
+        Found <b>{r.imap.host}</b>
+        {r.smtp.host !== r.imap.host && (
+          <>
+            {' '}
+            and <b>{r.smtp.host}</b>
+          </>
+        )}
+        {r.source && ` (${SOURCE_TEXT[r.source]})`}.
+        {r.untrusted_cert &&
+          " Its security certificate isn't valid for that name. If it's your own server, turn on 'Accept self-signed / invalid certificates' below; otherwise ask your provider for the right server name."}
+      </>
+    );
+    if (r.untrusted_cert) icon = <IconAlertTriangle size={16} color="var(--pm-negative)" />;
+  } else {
+    icon = <IconAlertTriangle size={16} color="var(--pm-negative)" />;
+    text = `Couldn't find the mail servers for ${lookup.domain} automatically. Ask your email provider for the IMAP and SMTP server names and enter them under Server settings.`;
+  }
+  return (
+    <Group gap={8} wrap="nowrap" align="flex-start" mt={-6} aria-live="polite">
+      <span style={{ display: 'grid', placeItems: 'center', height: 20, flexShrink: 0 }}>{icon}</span>
+      <Text fz={13} c="dimmed" style={{ wordBreak: 'break-word' }}>
+        {text}
+      </Text>
+    </Group>
+  );
+}
+
+function ProviderPicker({ onPick }: { onPick: (key: PresetKey) => void }) {
+  return (
+    <div className="pm-providers">
+      {PRESET_KEYS.map((key) => {
+        const p = PRESETS[key];
+        return (
+          <UnstyledButton key={key} className="pm-provider" data-wide={key === 'custom' || undefined} onClick={() => onPick(key)}>
+            <span className="pm-icontile">{p.icon}</span>
+            <span style={{ minWidth: 0 }}>
+              <Text fz={15} fw={600}>
+                {p.label}
+              </Text>
+              <Text fz={13} c="dimmed">
+                {p.hint}
+              </Text>
+            </span>
+          </UnstyledButton>
+        );
+      })}
+    </div>
+  );
+}
+
+
+/** JMAP (Fastmail, Stalwart, Cyrus…): a URL and a password or API token. */
+function JmapForm({ onDone }: { onDone?: (a: Account) => void }) {
+  const qc = useQueryClient();
+  const [url, setUrl] = useState('https://api.fastmail.com/jmap/session');
+  const [bearer, setBearer] = useState(true);
+  const [username, setUsername] = useState('');
+  const [secret, setSecret] = useState('');
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const a = await api.post<Account>('/accounts/jmap', { url, bearer, username, secret, email: email || null, name: name || null });
+      await qc.invalidateQueries({ queryKey: keys.accounts });
+      await qc.invalidateQueries({ queryKey: keys.identities });
+      notifications.show({ message: `Connected ${a.email}` });
+      onDone?.(a);
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Stack>
+      <TextInput label="JMAP URL" value={url} onChange={(e) => setUrl(e.currentTarget.value)} description="Fastmail: https://api.fastmail.com/jmap/session · Stalwart: https://mail.yourdomain.com" />
+      <SegmentedControl
+        value={bearer ? 'token' : 'password'}
+        onChange={(v) => setBearer(v === 'token')}
+        data={[
+          { value: 'token', label: 'API token' },
+          { value: 'password', label: 'Username + password' },
+        ]}
+      />
+      {!bearer && <TextInput label="Username" value={username} onChange={(e) => setUsername(e.currentTarget.value)} autoCapitalize="none" />}
+      <PasswordInput
+        label={bearer ? 'API token' : 'Password or app password'}
+        value={secret}
+        onChange={(e) => setSecret(e.currentTarget.value)}
+        description={bearer ? 'Fastmail: Settings → Privacy & Security → API tokens (Email + Email submission)' : undefined}
+      />
+      <TextInput label="Email address (optional)" placeholder="Found automatically" value={email} onChange={(e) => setEmail(e.currentTarget.value)} autoCapitalize="none" />
+      <TextInput label="Name (optional)" placeholder="e.g. Fastmail" value={name} onChange={(e) => setName(e.currentTarget.value)} />
+      <Button size="lg" onClick={save} loading={busy}>
+        Connect
+      </Button>
+    </Stack>
+  );
+}

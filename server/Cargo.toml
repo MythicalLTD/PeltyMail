@@ -1,0 +1,52 @@
+[package]
+name = "peltymail"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+description = "Self-hosted web email client with catch-all identities and push notifications"
+edition = "2024"
+
+[dependencies]
+aes-gcm = "0.10"
+ammonia = "4.2.5"
+anyhow = "1.0.105"
+argon2 = "0.5"
+async-imap = { version = "0.10", default-features = false, features = ["runtime-tokio"] }
+axum = { version = "0.8", features = ["macros"] }
+axum-extra = { version = "0.10", features = ["cookie"] }
+base64 = "0.22"
+chrono = { version = "0.4.45", features = ["serde"] }
+dotenvy = "0.15.7"
+futures = "0.3.34"
+hex = "0.4.3"
+hmac = "0.12"
+http = "1"
+lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "tokio1", "hostname", "pool"] }
+mail-parser = "0.11.9"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+sea-orm = { version = "1", features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "with-chrono"] }
+sea-orm-migration = { version = "1", features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+thiserror = "2.0.21"
+time = "0.3"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+tower-http = { version = "0.6", features = ["fs", "trace", "compression-gzip", "set-header"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+web-push-native = "0.5.0"
+webauthn-rs = { version = "0.6.2", features = ["conditional-ui", "danger-allow-state-serialisation"] }
+webpki-roots = "1.0.12"
+hickory-resolver = "0.26.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

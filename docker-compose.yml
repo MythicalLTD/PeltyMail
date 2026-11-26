@@ -1,0 +1,25 @@
+# PeltyMail: docker compose up -d
+# Then open https://your-domain (push notifications and passkeys need HTTPS).
+services:
+  peltymail:
+    image: peltymail:latest  # or ghcr.io/<your-org>/peltymail once published
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file: .env
+    volumes:
+      - ./data:/data
+
+  # Optional: use PostgreSQL instead of the built-in SQLite.
+  # 1. uncomment this service
+  # 2. set PELTYMAIL_DATABASE_URL=postgres://peltymail:change-me@postgres/peltymail in .env
+  # postgres:
+  #   image: postgres:17-alpine
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_USER: peltymail
+  #     POSTGRES_PASSWORD: change-me
+  #     POSTGRES_DB: peltymail
+  #   volumes:
+  #     - ./postgres:/var/lib/postgresql/data

@@ -1,0 +1,4 @@
+allowBuilds:
+  esbuild: true
+# Local installs: don't block brand-new package versions.
+minimumReleaseAge: 0

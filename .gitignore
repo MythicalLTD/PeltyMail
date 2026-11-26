@@ -1,0 +1,8 @@
+/server/target
+/web/node_modules
+/web/dist
+/data
+/postgres
+.env
+*.db
+secret.key
