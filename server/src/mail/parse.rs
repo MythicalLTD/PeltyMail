@@ -11,18 +11,18 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mail_parser::{Address, HeaderValue, Message, MessageParser, MimeHeaders, PartType};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::identity::{self, IdentityMatch};
 use crate::entities::identity as identity_entity;
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Addr {
     pub name: Option<String>,
     pub address: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Summary {
     pub uid: u32,
     pub subject: String,
@@ -44,7 +44,7 @@ pub struct Summary {
     /// Message-ID of the conversation's first message (for grouping).
     pub thread_root: Option<String>,
     /// How many messages of the same conversation this row stands for (list grouping).
-    #[serde(skip_serializing_if = "is_one")]
+    #[serde(skip_serializing_if = "is_one", default = "one")]
     pub thread_count: u32,
     /// Set in the unified inbox.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,6 +56,10 @@ pub struct Summary {
 
 fn is_one(n: &u32) -> bool {
     *n == 1
+}
+
+fn one() -> u32 {
+    1
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -252,12 +256,54 @@ fn make_preview(header: &[u8], text: &[u8]) -> String {
         .body_preview(220)
         .map(|c| c.into_owned())
         .unwrap_or_default();
+    let p = decode_stray_qp(&p);
     let cleaned: String = p.split_whitespace().collect::<Vec<_>>().join(" ");
     // drop quoted-reply noise and base64-looking garbage from truncated parts
     if cleaned.len() > 40 && !cleaned.contains(' ') {
         return String::new();
     }
     cleaned.chars().take(160).collect()
+}
+
+/// The list preview only fetches the first 2 KB of the body. When that cuts a multipart
+/// message off mid-part, the parser can hand back the part still quoted-printable encoded
+/// (`zur=C3=BCck`, soft line breaks). Decode it when it clearly looks like QP.
+fn decode_stray_qp(s: &str) -> Cow<'_, str> {
+    let b = s.as_bytes();
+    let is_hex = |c: u8| c.is_ascii_digit() || (b'A'..=b'F').contains(&c);
+    let escapes = b
+        .windows(3)
+        .filter(|w| w[0] == b'=' && is_hex(w[1]) && is_hex(w[2]))
+        .count();
+    if escapes < 2 {
+        return Cow::Borrowed(s);
+    }
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'=' {
+            // soft line break
+            if b.get(i + 1) == Some(&b'\r') && b.get(i + 2) == Some(&b'\n') {
+                i += 3;
+                continue;
+            }
+            if b.get(i + 1) == Some(&b'\n') {
+                i += 2;
+                continue;
+            }
+            if let (Some(&h), Some(&l)) = (b.get(i + 1), b.get(i + 2)) {
+                if is_hex(h) && is_hex(l) {
+                    let v = (char::from(h).to_digit(16).unwrap() * 16 + char::from(l).to_digit(16).unwrap()) as u8;
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
 }
 
 pub fn summary(input: SummaryInput<'_>, identities: &[identity_entity::Model]) -> Summary {
@@ -459,7 +505,41 @@ pub fn attachment(raw: &[u8], index: u32) -> Option<(String, String, Vec<u8>)> {
 /// Sanitizes untrusted email HTML. Scripts, forms, event handlers and dangerous URLs are
 /// removed; `cid:` images are replaced by embedded data URLs. Remote content is *not*
 /// removed here; the client blocks it with a CSP until the user allows it.
+/// `<body>` is not an allowed tag, so its attributes (background colour, margins,
+/// `bgcolor`) would be lost and the email would render without its page colour.
+/// Rename it to a `<div>` first so those attributes survive sanitizing.
+fn body_to_div(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(html.len() + 16);
+    let mut last = 0;
+    let mut i = 0;
+    while let Some(off) = lower[i..].find('<') {
+        let at = i + off;
+        let (skip, close) = if lower[at..].starts_with("</body") {
+            (6, true)
+        } else if lower[at..].starts_with("<body") {
+            (5, false)
+        } else {
+            i = at + 1;
+            continue;
+        };
+        // must be the whole tag name: `<body>`, `<body ...>`, not `<bodyfoo>`
+        let next = bytes.get(at + skip).copied().unwrap_or(b'>');
+        if next == b'>' || next == b'/' || next.is_ascii_whitespace() {
+            out.push_str(&html[last..at]);
+            out.push_str(if close { "</div" } else { "<div" });
+            last = at + skip;
+        }
+        i = at + skip;
+    }
+    out.push_str(&html[last..]);
+    out
+}
+
 pub fn sanitize_html(html: &str, cid_map: HashMap<String, String>) -> (String, usize) {
+    let html = body_to_div(html);
+    let html = html.as_str();
     let remote = Arc::new(AtomicUsize::new(0));
     let counter = remote.clone();
     let cid_map = Arc::new(cid_map);
@@ -469,6 +549,8 @@ pub fn sanitize_html(html: &str, cid_map: HashMap<String, String>) -> (String, u
         "style", "center", "font", "u", "s", "strike", "small", "big", "sup", "sub",
     ])
     .rm_clean_content_tags(["style"])
+    // <title>/<head> text would otherwise leak into the body as a stray line
+    .add_clean_content_tags(["title"])
     .add_generic_attributes([
         "style",
         "class",
@@ -516,6 +598,26 @@ pub fn sanitize_html(html: &str, cid_map: HashMap<String, String>) -> (String, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stray_quoted_printable_previews_are_decoded() {
+        assert_eq!(decode_stray_qp("kehrt zur=C3=BCck =F0=9F=94=A5 heute"), "kehrt zurück 🔥 heute");
+        assert_eq!(decode_stray_qp("soft=\r\nbreak =C3=A4"), "softbreak ä");
+        // a lone "=" or an ordinary sentence is left alone
+        assert_eq!(decode_stray_qp("a = b, x=1"), "a = b, x=1");
+    }
+
+    #[test]
+    fn body_attributes_survive_and_title_is_dropped() {
+        let (h, _) = sanitize_html(
+            "<html><head><title>Hi there</title></head><BODY bgcolor=\"#f4f4f4\" style=\"margin:0\"><p>x</p></BODY><bodyguard>y</bodyguard></html>",
+            HashMap::new(),
+        );
+        assert!(!h.contains("Hi there"), "{h}");
+        assert!(h.contains("bgcolor=\"#f4f4f4\""), "{h}");
+        assert!(h.contains("<p>x</p>"), "{h}");
+        assert!(h.contains('y'), "{h}");
+    }
 
     #[test]
     fn sanitizer_strips_scripts_and_counts_remote() {

@@ -11,6 +11,7 @@ import '@mantine/core/styles.css';
 import '@mantine/notifications/styles.css';
 import '@mantine/tiptap/styles.css';
 import './styles.css';
+import './mail-ui.css';
 
 import { theme } from './theme';
 import { App } from './App';

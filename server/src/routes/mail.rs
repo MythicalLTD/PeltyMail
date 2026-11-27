@@ -140,6 +140,30 @@ pub async fn messages(
         ));
     }
 
+    // Plain listing (no text / address search): serve from the synced index, and queue a
+    // quick background pass so anything new shows up a moment later.
+    let searching = q.q.as_deref().is_some_and(|t| !t.trim().is_empty())
+        || q.to.as_deref().is_some_and(|t| !t.trim().is_empty());
+    if !searching {
+        if let Some((total, mut list)) =
+            mail::sync::list(&state, &acc, &folder, page, size, q.unread, q.flagged).await?
+        {
+            state.idle.sync.trigger(acc.id, Some(&folder));
+            if q.threads {
+                list = group_threads(list);
+            }
+            return Ok(Json(json!({
+                "folder": folder,
+                "total": total,
+                "page": page,
+                "page_size": size,
+                "has_more": ((page + 1) * size) < total,
+                "messages": list,
+                "source": "index",
+            })));
+        }
+    }
+
     let mut sess = open(&state, &acc).await?;
     let mbox = imap::select(&mut sess, &folder).await?;
 
@@ -318,6 +342,7 @@ pub async fn message(
             .await?;
         let _: Vec<_> = s.try_collect().await?;
         detail.summary.seen = true;
+        mail::sync::apply_action(&state, acc.id, &folder, &[uid], "read").await?;
         state.events.send(
             user.id,
             json!({"type": "flags_changed", "account_id": acc.id, "folder": folder}),
@@ -520,11 +545,30 @@ pub async fn action(
         }
     }
     imap::logout(sess).await;
+    mail::sync::apply_action(&state, acc.id, &input.folder, &input.uids, &input.action).await?;
+    // moved mail lands in another folder: let a full pass pick it up there
+    let moved = !matches!(input.action.as_str(), "read" | "unread" | "flag" | "unflag");
+    state.idle.sync.trigger(acc.id, if moved { None } else { Some(&input.folder) });
     state.events.send(
         user.id,
         json!({"type": "mailbox_changed", "account_id": acc.id, "folder": input.folder}),
     );
     Ok(Json(json!({"ok": true})))
+}
+
+/// Download progress of the background index sync, for the client's status bar.
+pub async fn sync_status(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+) -> AppResult<Json<Value>> {
+    let ids: Vec<i32> = crate::entities::Account::find()
+        .filter(account::Column::UserId.eq(user.id))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    Ok(Json(json!({ "progress": state.idle.sync.progress_for(&ids) })))
 }
 
 async fn expunge(sess: &mut ImapSession, set: &str, uidplus: bool) -> AppResult<()> {

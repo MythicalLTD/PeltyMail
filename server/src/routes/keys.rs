@@ -57,7 +57,11 @@ fn no_keys(session_id: i32) -> AppResult<()> {
 
 pub async fn list(
     State(state): State<AppState>,
-    AuthUser { user, session_id }: AuthUser,
+    AuthUser {
+        user,
+        session_id,
+        ..
+    }: AuthUser,
 ) -> AppResult<Json<Vec<KeyOut>>> {
     no_keys(session_id)?;
     let rows = ApiKey::find()
@@ -76,7 +80,11 @@ pub struct KeyInput {
 
 pub async fn create(
     State(state): State<AppState>,
-    AuthUser { user, session_id }: AuthUser,
+    AuthUser {
+        user,
+        session_id,
+        ..
+    }: AuthUser,
     Json(k): Json<KeyInput>,
 ) -> AppResult<Json<Value>> {
     no_keys(session_id)?;
@@ -114,7 +122,11 @@ pub async fn create(
 
 pub async fn delete(
     State(state): State<AppState>,
-    AuthUser { user, session_id }: AuthUser,
+    AuthUser {
+        user,
+        session_id,
+        ..
+    }: AuthUser,
     Path(id): Path<i32>,
 ) -> AppResult<Json<Value>> {
     no_keys(session_id)?;

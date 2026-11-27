@@ -4,6 +4,7 @@ pub mod idle;
 pub mod imap;
 pub mod parse;
 pub mod smtp;
+pub mod sync;
 
 use crate::{entities::account, error::AppResult, state::AppState};
 use imap::{Security, ServerSettings};

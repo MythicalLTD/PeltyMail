@@ -24,6 +24,8 @@ use crate::{
 #[derive(Default)]
 pub struct IdleManager {
     tasks: Mutex<HashMap<i32, AbortHandle>>,
+    /// Background message-index sync, started and stopped alongside IDLE.
+    pub sync: super::sync::SyncHub,
 }
 
 impl IdleManager {
@@ -33,12 +35,14 @@ impl IdleManager {
         if let Some(old) = self.tasks.lock().unwrap().insert(account_id, handle) {
             old.abort();
         }
+        self.sync.start(state, account_id);
     }
 
     pub fn stop(&self, account_id: i32) {
         if let Some(h) = self.tasks.lock().unwrap().remove(&account_id) {
             h.abort();
         }
+        self.sync.stop(account_id);
     }
 
     pub async fn start_all(&self, state: &AppState) {
@@ -111,6 +115,7 @@ async fn run(state: &AppState, account_id: i32) -> AppResult<Stop> {
             sess = idle.done().await?;
             match res? {
                 IdleResponse::NewData(_) => {
+                    state.idle.sync.trigger(acc.id, Some("INBOX"));
                     // flags may have changed on another device; let open tabs refresh
                     state.events.send(
                         acc.user_id,
@@ -205,6 +210,8 @@ async fn check_new(
         tracing::warn!("account {}: automation failed: {e}", acc.id);
     }
 
+    // (mail that rules moved elsewhere is picked up by the next full pass)
+    state.idle.sync.trigger(acc.id, Some("INBOX"));
     state.events.send(
         acc.user_id,
         json!({"type": "new_mail", "account_id": acc.id, "folder": "INBOX", "count": new.len()}),

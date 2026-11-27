@@ -246,7 +246,11 @@ pub struct ProfileInput {
 
 pub async fn update_profile(
     State(state): State<AppState>,
-    AuthUser { user, session_id }: AuthUser,
+    AuthUser {
+        user,
+        session_id,
+        ..
+    }: AuthUser,
     Json(input): Json<ProfileInput>,
 ) -> AppResult<Json<Me>> {
     let mut am = user.clone().into_active_model();

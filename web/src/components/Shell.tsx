@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Box, Button, Menu, Stack, Text, UnstyledButton, useMantineColorScheme, useComputedColorScheme } from '@mantine/core';
 import { useDebouncedCallback, useMediaQuery } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
@@ -20,10 +20,11 @@ import {
   IconInbox,
   IconLogout,
   IconMoon,
-  IconPencil,
+  IconPencilPlus,
   IconPlus,
   IconSearch,
   IconSend,
+  IconChevronDown,
   IconSettings,
   IconSun,
   IconTrash,
@@ -31,12 +32,51 @@ import {
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { api, type Account, type Folder } from '../lib/api';
 import { encodeFolder } from '../lib/format';
-import { useAccounts, useFolders, useIdentities, useMe, useOutbox, useSnoozed } from '../hooks/data';
+import { SyncStatus } from './SyncStatus';
+import { DISMISS, LOCAL, prefsSynced, putPrefs, writeLocal } from '../lib/userPrefs';
+import { useAccounts, useFolders, useIdentities, useMe, useOutbox, usePrefs, useSavePrefs, useSnoozed } from '../hooks/data';
 import { useCompose } from './Compose';
 import { ListRow, Logo, Sheet, IdentityMark, SelfAvatar } from './ui';
 import { PushCard, usePushState } from './PushCard';
 import { getOfflineStatus, subscribeOfflineStatus, type OfflineStatus } from '../lib/offline';
 import { enablePush } from '../lib/push';
+
+const COLLAPSED_KEY = LOCAL.collapsed;
+
+function readCollapsed(): Record<string, boolean> {
+  try {
+    return JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '{}') as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+
+function useAccountCollapsed(accountId: number, forceOpen: boolean) {
+  const { data: prefs } = usePrefs();
+  const savePrefs = useSavePrefs();
+  const [collapsed, setCollapsed] = useState(() => !!readCollapsed()[String(accountId)]);
+  // the server copy wins once this browser's old settings were uploaded
+  const serverList = prefs?.collapsed_accounts;
+  useEffect(() => {
+    if (serverList && prefsSynced()) setCollapsed(serverList.includes(accountId));
+  }, [serverList, accountId]);
+  useEffect(() => {
+    if (forceOpen && collapsed) setCollapsed(false);
+  }, [forceOpen, collapsed]);
+  const toggle = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    const map = readCollapsed();
+    if (next) map[String(accountId)] = true;
+    else delete map[String(accountId)];
+    writeLocal(COLLAPSED_KEY, JSON.stringify(map));
+    const ids = new Set(serverList ?? Object.keys(map).map(Number));
+    if (next) ids.add(accountId);
+    else ids.delete(accountId);
+    void savePrefs({ collapsed_accounts: [...ids] }).catch(() => {});
+  };
+  return { collapsed: forceOpen ? false : collapsed, toggle };
+}
 
 export const FOLDER_ICONS: Record<string, typeof IconInbox> = {
   inbox: IconInbox,
@@ -49,17 +89,22 @@ export const FOLDER_ICONS: Record<string, typeof IconInbox> = {
 
 export const folderIcon = (f: Folder) => (f.special && FOLDER_ICONS[f.special]) || IconFolder;
 
-const LAST = 'pm-last-account';
+const LAST = LOCAL.lastAccount;
 export const rememberAccount = (id: number) => {
+  let prev: string | null = null;
   try {
-    localStorage.setItem(LAST, String(id));
+    prev = localStorage.getItem(LAST);
   } catch {
     /* storage unavailable */
   }
+  if (prev === String(id)) return;
+  writeLocal(LAST, String(id));
+  void putPrefs({ last_account: id });
 };
 export function useCurrentAccountId(): number | undefined {
   const params = useParams();
   const { data: accounts } = useAccounts();
+  const { data: prefs } = usePrefs();
   const fromUrl = Number(params.accountId);
   if (fromUrl) return fromUrl;
   let stored: number | undefined;
@@ -69,6 +114,9 @@ export function useCurrentAccountId(): number | undefined {
     stored = undefined;
   }
   if (stored && accounts?.some((a) => a.id === stored)) return stored;
+  // a fresh device: start where you left off elsewhere
+  const remote = prefs?.last_account ?? undefined;
+  if (remote && accounts?.some((a) => a.id === remote)) return remote;
   return accounts?.[0]?.id;
 }
 
@@ -76,27 +124,113 @@ export const useIsDesktop = () => useMediaQuery('(min-width: 62em)', window.matc
 
 // ---------------------------------------------------------------- sidebar
 
+const SIDEBAR_WIDTH_KEY = LOCAL.sidebarWidth;
+const SIDEBAR_WIDTH_DEFAULT = 248;
+const SIDEBAR_WIDTH_MIN = 200;
+const SIDEBAR_WIDTH_MAX = 420;
+
+function readSidebarWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(n)) return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(n)));
+  } catch {
+    /* storage unavailable */
+  }
+  return SIDEBAR_WIDTH_DEFAULT;
+}
+
+function useSidebarWidth() {
+  const [width, setWidth] = useState(readSidebarWidth);
+  const dragging = useRef(false);
+  const startX = useRef(0);
+  const startW = useRef(SIDEBAR_WIDTH_DEFAULT);
+  const { data: prefs } = usePrefs();
+  const savePrefs = useSavePrefs();
+  const serverWidth = prefs?.sidebar_width;
+
+  // follow the server copy (another device may have resized it), but never mid-drag
+  useEffect(() => {
+    if (serverWidth && prefsSynced() && !dragging.current) setWidth(serverWidth);
+  }, [serverWidth]);
+
+  const persist = useDebouncedCallback((w: number) => {
+    writeLocal(SIDEBAR_WIDTH_KEY, String(w));
+    void savePrefs({ sidebar_width: w }).catch(() => {});
+  }, 400);
+
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      if (!dragging.current) return;
+      const next = Math.min(
+        SIDEBAR_WIDTH_MAX,
+        Math.max(SIDEBAR_WIDTH_MIN, Math.round(startW.current + (e.clientX - startX.current))),
+      );
+      setWidth(next);
+      persist(next);
+    };
+    const onUp = () => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      document.body.style.removeProperty('cursor');
+      document.body.style.removeProperty('user-select');
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [persist]);
+
+  const onResizePointerDown = (e: ReactPointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    dragging.current = true;
+    startX.current = e.clientX;
+    startW.current = width;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
+
+  const onResizeDoubleClick = () => {
+    setWidth(SIDEBAR_WIDTH_DEFAULT);
+    persist(SIDEBAR_WIDTH_DEFAULT);
+  };
+
+  return { width, onResizePointerDown, onResizeDoubleClick };
+}
+
 function AccountNav({ account, showName }: { account: Account; showName: boolean }) {
   const { data: folders = [], isLoading } = useFolders(account.id);
   const params = useParams();
   const [search] = useSearchParams();
   const navigate = useNavigate();
   const active = Number(params.accountId) === account.id ? (params.folder ? decodeURIComponent(params.folder) : undefined) : undefined;
+  const { collapsed, toggle } = useAccountCollapsed(account.id, active !== undefined);
+  const visible = folders.filter((f) => f.selectable && f.path !== 'Snoozed');
+  const unread = visible.reduce((n, f) => n + (f.unread || 0), 0);
   return (
     <Stack gap={2}>
       {showName && (
-        <Text className="pm-eyebrow" px={12} pt={12} pb={4} truncate>
-          {account.name}
-        </Text>
+        <div className="pm-account-head">
+          <UnstyledButton className="pm-account-toggle" onClick={toggle} aria-expanded={!collapsed} aria-label={collapsed ? 'Expand mailbox' : 'Collapse mailbox'} title={collapsed ? 'Expand' : 'Collapse'}>
+            <IconChevronDown size={14} stroke={2} style={{ transform: collapsed ? 'rotate(-90deg)' : undefined, transition: 'transform 150ms' }} />
+          </UnstyledButton>
+          <UnstyledButton className="pm-account-title" onClick={toggle} aria-expanded={!collapsed}>
+            {account.name}
+          </UnstyledButton>
+          {collapsed && unread > 0 ? <span className="pm-count">{unread}</span> : null}
+        </div>
       )}
-      {isLoading && (
+      {!collapsed && isLoading && (
         <Text fz={13} c="dimmed" px={12} py={8}>
           Loading…
         </Text>
       )}
-      {folders
-        .filter((f) => f.selectable && f.path !== 'Snoozed')
-        .map((f) => {
+      {!collapsed &&
+        visible.map((f) => {
           const Icon = folderIcon(f);
           const depth = f.delimiter ? f.path.split(f.delimiter).length - 1 : 0;
           return (
@@ -104,10 +238,10 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
               key={f.path}
               className="pm-navitem"
               data-active={active === f.path && !search.get('to')}
-              style={{ paddingLeft: 12 + depth * 16 }}
+              style={{ paddingLeft: 10 + depth * 14 }}
               onClick={() => navigate(`/mail/${account.id}/${encodeFolder(f.path)}`)}
             >
-              <Icon size={20} stroke={1.75} />
+              <Icon size={17} stroke={1.6} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.special === 'inbox' ? 'Inbox' : f.name}</span>
               {f.unread ? <span className="pm-count">{f.unread}</span> : null}
             </button>
@@ -133,13 +267,13 @@ function UserMenu() {
   return (
     <Menu position="top-start" width={232}>
       <Menu.Target>
-        <UnstyledButton className="pm-navitem" style={{ height: 56 }}>
-          <SelfAvatar name={me?.name} version={me?.avatar} size={32} plain />
+        <UnstyledButton className="pm-navitem pm-navitem-user">
+          <SelfAvatar name={me?.name} version={me?.avatar} size={28} plain />
           <span style={{ minWidth: 0 }}>
-            <Text fz={15} fw={600} c="var(--pm-text)" truncate>
+            <Text fz={13} fw={600} c="var(--pm-text)" truncate lh={1.2}>
               {me?.name}
             </Text>
-            <Text fz={11} c="dimmed" truncate>
+            <Text fz={11} c="dimmed" truncate lh={1.2}>
               {me?.email}
             </Text>
           </span>
@@ -173,46 +307,56 @@ export function Sidebar() {
   const { data: outbox = [] } = useOutbox();
   const { data: snoozed = [] } = useSnoozed();
   const addresses = identities.filter((i) => i.wildcard || !accounts.some((a) => a.email === i.email));
+  const { width, onResizePointerDown, onResizeDoubleClick } = useSidebarWidth();
 
   return (
-    <nav className="pm-sidebar" aria-label="Main">
-      <Box px={12} pb={20}>
-        <Logo size={26} />
-      </Box>
-      <Button size="md" fullWidth leftSection={<IconPencil size={18} />} onClick={() => compose({ mode: 'new', accountId })} mb={16}>
-        Compose
-      </Button>
-      <Box className="pm-scroll" style={{ flex: 1, minHeight: 0, margin: '0 -4px', padding: '0 4px' }}>
-        <Stack gap={2} mb={accounts.length > 1 ? 8 : 0}>
+    <nav className="pm-sidebar" aria-label="Main" style={{ width }}>
+      <div
+        className="pm-sidebar-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        aria-valuemin={SIDEBAR_WIDTH_MIN}
+        aria-valuemax={SIDEBAR_WIDTH_MAX}
+        aria-valuenow={width}
+        onPointerDown={onResizePointerDown}
+        onDoubleClick={onResizeDoubleClick}
+      />
+      <div className="pm-sidebar-brand">
+        <Logo size={22} />
+        <button type="button" className="pm-sidebar-compose-icon" onClick={() => compose({ mode: 'new', accountId })} aria-label="Compose" title="Compose">
+          <IconPencilPlus size={19} stroke={1.7} />
+        </button>
+      </div>
+      <Box className="pm-scroll" style={{ flex: 1, minHeight: 0, margin: '0 -2px', padding: '0 2px' }}>
+        <Stack gap={1} mb={accounts.length > 1 ? 6 : 0}>
           {accounts.length > 1 && (
             <button className="pm-navitem" data-active={location.pathname.startsWith('/mail/all')} onClick={() => navigate('/mail/all/INBOX')}>
-              <IconInbox size={20} stroke={1.75} />
+              <IconInbox size={17} stroke={1.6} />
               All inboxes
             </button>
           )}
         </Stack>
-        <Stack gap={4}>
+        <Stack gap={2}>
           {accounts.map((a) => (
             <AccountNav key={a.id} account={a} showName={accounts.length > 1} />
           ))}
         </Stack>
-        <Stack gap={2} mt={12}>
+        <Stack gap={1} mt={10}>
           <button className="pm-navitem" data-active={location.pathname === '/outbox'} onClick={() => navigate('/outbox')}>
-            <IconClock size={20} stroke={1.75} />
+            <IconClock size={17} stroke={1.6} />
             Scheduled
             {outbox.length ? <span className="pm-count">{outbox.length}</span> : null}
           </button>
           <button className="pm-navitem" data-active={location.pathname === '/snoozed'} onClick={() => navigate('/snoozed')}>
-            <IconAlarm size={20} stroke={1.75} />
+            <IconAlarm size={17} stroke={1.6} />
             Snoozed
             {snoozed.length ? <span className="pm-count">{snoozed.length}</span> : null}
           </button>
         </Stack>
         {addresses.length > 0 && (
-          <Stack gap={2} mt={20}>
-            <Text className="pm-eyebrow" px={12} pb={4}>
-              Addresses
-            </Text>
+          <Stack gap={1} mt={4}>
+            <div className="pm-sidebar-section">Addresses</div>
             {addresses.map((i) => (
               <button
                 key={i.id}
@@ -220,21 +364,22 @@ export function Sidebar() {
                 data-active={currentTo === i.email}
                 onClick={() => navigate(`/mail/${i.account_id}/INBOX?to=${encodeURIComponent(i.email)}`)}
               >
-                <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={20} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13 }}>{i.email}</span>
+                <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={18} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.email}</span>
               </button>
             ))}
             <button className="pm-navitem" onClick={() => navigate('/settings/identities')}>
-              <IconPlus size={18} stroke={1.75} />
-              <span style={{ fontSize: 13 }}>Add address</span>
+              <IconPlus size={17} stroke={1.6} />
+              Add address
             </button>
           </Stack>
         )}
       </Box>
-      <Stack gap={8} pt={12}>
+      <Stack gap={4} pt={8}>
+        <SyncStatus accounts={accounts} />
         <PushCard compact />
         <button className="pm-navitem" data-active={location.pathname.startsWith('/settings')} onClick={() => navigate('/settings')}>
-          <IconSettings size={20} stroke={1.75} />
+          <IconSettings size={17} stroke={1.6} />
           Settings
         </button>
         <UserMenu />
@@ -347,27 +492,29 @@ export function TopBar({ onFolders, searchMode }: { onFolders?: () => void; sear
   );
 }
 
-const PROMO_KEY = 'pm-promo-dismissed';
+const PROMO_KEY = LOCAL.promoDismissed;
 
 /** Dismissible card at the top of the inbox (turn on notifications / install on iPhone). */
 export function PromoCard() {
   const { state, refresh } = usePushState();
-  const [dismissed, setDismissed] = useState(() => {
+  const { data: prefs } = usePrefs();
+  const savePrefs = useSavePrefs();
+  const [localDismissed, setDismissed] = useState(() => {
     try {
       return localStorage.getItem(PROMO_KEY) === '1';
     } catch {
       return false;
     }
   });
+  const dismissed = localDismissed || !!prefs?.dismissed?.includes(DISMISS.promo);
   const [busy, setBusy] = useState(false);
   if (dismissed || !state || !['off', 'ios-needs-install'].includes(state)) return null;
   const close = () => {
     setDismissed(true);
-    try {
-      localStorage.setItem(PROMO_KEY, '1');
-    } catch {
-      /* ignore */
-    }
+    writeLocal(PROMO_KEY, '1');
+    const list = new Set(prefs?.dismissed ?? []);
+    list.add(DISMISS.promo);
+    void savePrefs({ dismissed: [...list] }).catch(() => {});
   };
   const ios = state === 'ios-needs-install';
   const turnOn = async () => {
@@ -427,11 +574,11 @@ export function AppFrame({ children }: { children: ReactNode }) {
   const desktop = useIsDesktop();
   if (desktop) {
     return (
-      <div style={{ display: 'flex', height: '100dvh' }}>
+      <div className="pm-desktop-shell">
         <Sidebar />
-        <main className="pm-scroll" style={{ flex: 1, minWidth: 0, padding: '12px 12px 12px 0' }}>
-          <div className="pm-card-xl" style={{ minHeight: '100%' }}>
-            <OfflineBanner />
+        <main className="pm-scroll pm-mail-main" style={{ flex: 1, minWidth: 0 }}>
+          <OfflineBanner />
+          <div className="pm-settings-pane" style={{ minHeight: '100%' }}>
             {children}
           </div>
         </main>
@@ -481,17 +628,25 @@ function FolderGroup({ account, showName, onPick }: { account: Account; showName
   const navigate = useNavigate();
   const params = useParams();
   const active = Number(params.accountId) === account.id ? decodeURIComponent(params.folder || '') : '';
+  const { collapsed, toggle } = useAccountCollapsed(account.id, !!active);
+  const visible = folders.filter((f) => f.selectable && f.path !== 'Snoozed');
+  const unread = visible.reduce((n, f) => n + (f.unread || 0), 0);
   return (
     <div>
       {showName && (
-        <Text className="pm-eyebrow" px={4} mb={8}>
-          {account.name}
-        </Text>
+        <div className="pm-account-head" style={{ paddingInline: 4, marginBottom: 8 }}>
+          <UnstyledButton className="pm-account-toggle" onClick={toggle} aria-expanded={!collapsed} aria-label={collapsed ? 'Expand mailbox' : 'Collapse mailbox'}>
+            <IconChevronDown size={14} stroke={2} style={{ transform: collapsed ? 'rotate(-90deg)' : undefined, transition: 'transform 150ms' }} />
+          </UnstyledButton>
+          <UnstyledButton className="pm-account-title" onClick={toggle} aria-expanded={!collapsed}>
+            {account.name}
+          </UnstyledButton>
+          {collapsed && unread > 0 ? <span className="pm-count">{unread}</span> : null}
+        </div>
       )}
-      <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
-        {folders
-          .filter((f) => f.selectable && f.path !== 'Snoozed')
-          .map((f) => {
+      {!collapsed && (
+        <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
+          {visible.map((f) => {
             const Icon = folderIcon(f);
             return (
               <ListRow
@@ -508,17 +663,58 @@ function FolderGroup({ account, showName, onPick }: { account: Account; showName
               />
             );
           })}
-      </div>
+        </div>
+      )}
     </div>
   );
+}
+
+/** True when the installed PWA is using Window Controls Overlay (custom title bar). */
+export function useWindowControlsOverlay() {
+  const [visible, setVisible] = useState(() => {
+    try {
+      return !!(navigator as Navigator & { windowControlsOverlay?: { visible?: boolean } }).windowControlsOverlay?.visible;
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    const wco = (navigator as Navigator & { windowControlsOverlay?: EventTarget & { visible?: boolean } }).windowControlsOverlay;
+    if (!wco) return;
+    const sync = () => {
+      const on = !!wco.visible;
+      setVisible(on);
+      document.documentElement.classList.toggle('pm-wco', on);
+    };
+    sync();
+    wco.addEventListener('geometrychange', sync);
+    return () => {
+      wco.removeEventListener('geometrychange', sync);
+      document.documentElement.classList.remove('pm-wco');
+    };
+  }, []);
+  return visible;
+}
+
+/**
+ * Drag hit-target for Window Controls Overlay.
+ * Brand/chrome live in the sidebar/panes (painted into the title-bar band) so the window
+ * doesn't get a dead separate strip.
+ */
+export function TitleBar() {
+  const visible = useWindowControlsOverlay();
+  if (!visible) return null;
+  return <div className="pm-titlebar" aria-hidden />;
 }
 
 /** Keeps the browser's theme-color in sync with the canvas so the phone status bar matches. */
 export function ThemeColorSync() {
   const scheme = useComputedColorScheme('dark');
+  const wco = useWindowControlsOverlay();
   useEffect(() => {
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', scheme === 'dark' ? '#000000' : '#f4f4f6');
-    document.documentElement.style.background = scheme === 'dark' ? '#000000' : '#f4f4f6';
-  }, [scheme]);
+    const color = scheme === 'dark' ? '#1c1c1e' : '#f2f2f7';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
+    document.documentElement.style.background = color;
+  }, [scheme, wco]);
   return null;
 }

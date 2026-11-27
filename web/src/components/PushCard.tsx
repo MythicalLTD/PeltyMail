@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
+import { DISMISS, LOCAL, writeLocal } from '../lib/userPrefs';
+import { usePrefs, useSavePrefs } from '../hooks/data';
 import { Button, Group, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconBell, IconBellOff, IconShare2, IconSquarePlus, IconX } from '@tabler/icons-react';
 import { enablePush, getPushState, type PushState } from '../lib/push';
 
-const SIDEBAR_DISMISS = 'pm-push-sidebar-dismissed';
+const SIDEBAR_DISMISS = LOCAL.pushSidebarDismissed;
 
 export function usePushState() {
   const [state, setState] = useState<PushState | null>(null);
@@ -46,7 +48,9 @@ export function IosInstallSteps() {
 export function PushCard({ compact = false, onEnabled }: { compact?: boolean; onEnabled?: () => void }) {
   const { state, refresh } = usePushState();
   const [loading, setLoading] = useState(false);
-  const [dismissed, setDismissed] = useState(() => {
+  const { data: prefs } = usePrefs();
+  const savePrefs = useSavePrefs();
+  const [localDismissed, setDismissed] = useState(() => {
     if (!compact) return false;
     try {
       return localStorage.getItem(SIDEBAR_DISMISS) === '1';
@@ -54,17 +58,17 @@ export function PushCard({ compact = false, onEnabled }: { compact?: boolean; on
       return false;
     }
   });
+  const dismissed = compact && (localDismissed || !!prefs?.dismissed?.includes(DISMISS.pushSidebar));
 
   if (state === null || state === 'on') return null;
   if (compact && (dismissed || state === 'unsupported' || state === 'insecure' || state === 'denied')) return null;
 
   const dismiss = () => {
     setDismissed(true);
-    try {
-      localStorage.setItem(SIDEBAR_DISMISS, '1');
-    } catch {
-      /* ignore */
-    }
+    writeLocal(SIDEBAR_DISMISS, '1');
+    const list = new Set(prefs?.dismissed ?? []);
+    list.add(DISMISS.pushSidebar);
+    void savePrefs({ dismissed: [...list] }).catch(() => {});
   };
 
   const enable = async () => {

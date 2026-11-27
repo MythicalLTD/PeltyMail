@@ -10,6 +10,8 @@ impl MigratorTrait for Migrator {
             Box::new(M0002OAuth),
             Box::new(M0003Features),
             Box::new(M0004Jmap),
+            Box::new(M0005AccountPosition),
+            Box::new(M0006MessageIndex),
         ]
     }
 }
@@ -746,5 +748,130 @@ impl MigrationTrait for M0004Jmap {
                 .to_owned(),
         )
         .await
+    }
+}
+
+struct M0005AccountPosition;
+
+impl MigrationName for M0005AccountPosition {
+    fn name(&self) -> &str {
+        "m0005_account_position"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0005AccountPosition {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("accounts"))
+                .add_column(
+                    ColumnDef::new(Alias::new("position"))
+                        .integer()
+                        .not_null()
+                        .default(0)
+                        .to_owned(),
+                )
+                .to_owned(),
+        )
+        .await?;
+        // keep the previous id order until the user reorders
+        m.get_connection()
+            .execute_unprepared("UPDATE accounts SET position = id")
+            .await?;
+        Ok(())
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("accounts"))
+                .drop_column(Alias::new("position"))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+struct M0006MessageIndex;
+
+impl MigrationName for M0006MessageIndex {
+    fn name(&self) -> &str {
+        "m0006_message_index"
+    }
+}
+
+/// Server-side list of every message (sealed summary + flags), so mailbox lists
+/// load from the database instead of a live IMAP round trip.
+#[async_trait]
+impl MigrationTrait for M0006MessageIndex {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table(Alias::new("message_index"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("account_id").integer().not_null().to_owned())
+                .col(&mut c("folder").string_len(512).not_null().to_owned())
+                .col(&mut c("uid").big_integer().not_null().to_owned())
+                .col(&mut c("seen").boolean().not_null().default(false).to_owned())
+                .col(&mut c("flagged").boolean().not_null().default(false).to_owned())
+                .col(&mut c("data").text().not_null().to_owned())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("message_index"), Alias::new("account_id"))
+                        .to(Alias::new("accounts"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_message_index_unique")
+                .table(Alias::new("message_index"))
+                .col(Alias::new("account_id"))
+                .col(Alias::new("folder"))
+                .col(Alias::new("uid"))
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table(Alias::new("folder_sync"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("account_id").integer().not_null().to_owned())
+                .col(&mut c("folder").string_len(512).not_null().to_owned())
+                .col(&mut c("uid_validity").big_integer().not_null().default(0).to_owned())
+                .col(&mut c("ready").boolean().not_null().default(false).to_owned())
+                .col(&mut c("synced_at").big_integer().not_null().default(0).to_owned())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("folder_sync"), Alias::new("account_id"))
+                        .to(Alias::new("accounts"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_folder_sync_unique")
+                .table(Alias::new("folder_sync"))
+                .col(Alias::new("account_id"))
+                .col(Alias::new("folder"))
+                .unique()
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("folder_sync")).to_owned()).await?;
+        m.drop_table(Table::drop().table(Alias::new("message_index")).to_owned()).await
     }
 }

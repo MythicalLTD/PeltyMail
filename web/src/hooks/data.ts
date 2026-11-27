@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
+import { loadServerSync, onSyncEvent } from '../lib/syncProgress';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { useNavigate } from 'react-router';
@@ -104,6 +105,26 @@ export const useOutbox = () => useQuery({ queryKey: ['outbox'], queryFn: () => a
 export const useSnoozed = () => useQuery({ queryKey: ['snoozed'], queryFn: () => api.get<SnoozedItem[]>('/snoozed') });
 export const useContacts = () => useQuery({ queryKey: ['contacts'], queryFn: () => api.get<ContactInfo[]>('/contacts'), staleTime: 5 * 60_000 });
 export const usePrefs = () => useQuery({ queryKey: ['prefs'], queryFn: () => api.get<Prefs>('/prefs') });
+
+/** Optimistically updates the cached prefs, saves them, and rolls back on failure. */
+export function useSavePrefs() {
+  const qc = useQueryClient();
+  return useCallback(
+    async (patch: Partial<Prefs>) => {
+      const prev = qc.getQueryData<Prefs>(['prefs']);
+      if (prev) qc.setQueryData(['prefs'], { ...prev, ...patch });
+      try {
+        const next = await api.put<Prefs>('/prefs', patch);
+        qc.setQueryData(['prefs'], next);
+        return next;
+      } catch (e) {
+        if (prev) qc.setQueryData(['prefs'], prev);
+        throw e;
+      }
+    },
+    [qc],
+  );
+}
 
 export const useThread = (accountId: number, folder: string, uid: number | undefined) =>
   useQuery({
@@ -237,6 +258,7 @@ export function useLiveEvents(enabled: boolean) {
     let retry: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
     const connect = () => {
+      void loadServerSync();
       es = new EventSource('/api/events', { withCredentials: true });
       es.onmessage = (ev) => {
         let data: any;
@@ -253,6 +275,10 @@ export function useLiveEvents(enabled: boolean) {
           if (data.type === 'new_mail' && typeof data.account_id === 'number') {
             void autoPrefetchAccounts([data.account_id], { force: true, pages: 1 });
           }
+        }
+        if (data.type === 'sync_progress') {
+          onSyncEvent(data);
+          return;
         }
         if (data.type === 'outbox_changed') {
           qc.invalidateQueries({ queryKey: ['outbox'] });

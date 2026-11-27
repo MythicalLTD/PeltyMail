@@ -68,33 +68,37 @@ export function MailLayout() {
   // ---------------------------------------------------------------- desktop
   if (desktop) {
     return (
-      <div style={{ display: 'flex', height: '100dvh' }}>
+      <div className="pm-mail-shell">
         <Sidebar />
-        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', padding: '12px 12px 12px 0', gap: 8 }}>
+        <div className="pm-mail-main">
           <OfflineBanner />
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 12 }}>
-            <section className="pm-card-xl" style={{ width: 420, flexShrink: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <div className="pm-mail-split" data-reader={uid ? 'open' : 'closed'}>
+            <section className="pm-mail-pane pm-mail-pane-list">
               <MessageList
                 accountId={accountId}
                 folder={folder}
                 folderInfo={folderInfo}
                 selectedUid={unified ? undefined : uid}
                 header={({ total, loading }) => (
-                  <Stack gap={14}>
-                    <div>
-                      <Text fz={24} fw={700} lh="30px" truncate style={{ letterSpacing: '-0.02em' }}>
-                        {title}
-                      </Text>
-                      <Text fz={13} c="dimmed" className="pm-num">
-                        {subtitle(total, loading)}
-                      </Text>
+                  <Stack gap={10} className="pm-list-head">
+                    <Group justify="space-between" align="flex-start" wrap="nowrap" gap="md">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <Text className="pm-mail-title" truncate>
+                          {title}
+                        </Text>
+                        <Text fz={13} c="dimmed" className="pm-num" mt={2}>
+                          {subtitle(total, loading)}
+                        </Text>
+                      </div>
+                    </Group>
+                    <div className="pm-mail-search">
+                      <SearchField />
                     </div>
-                    <SearchField />
                   </Stack>
                 )}
               />
             </section>
-            <section className="pm-card-xl" style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
+            <section className="pm-mail-pane pm-mail-pane-reader" aria-hidden={!uid || undefined}>
               {uid ? (
                 <Reader key={`${readerAccount}-${folder}-${uid}`} accountId={readerAccount} folder={folder} uid={uid} folders={folders} mobile={false} onBack={backToList} onGone={backToList} />
               ) : (

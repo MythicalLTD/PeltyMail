@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Box, Button, Group, PasswordInput, SegmentedControl, Stack, Switch, Text, TextInput, Title, useMantineColorScheme } from '@mantine/core';
+import { ActionIcon, Box, Button, Group, PasswordInput, SegmentedControl, Stack, Switch, Text, TextInput, Title, useMantineColorScheme } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  IconArrowDown,
   IconArrowLeft,
+  IconArrowUp,
   IconAsterisk,
   IconAt,
   IconBell,
@@ -28,6 +30,9 @@ import {
   IconShieldLock,
   IconTrash,
   IconUserPlus,
+  IconSearch,
+  IconSettings,
+  type Icon,
 } from '@tabler/icons-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { api, oauthStart, type Account, type ConnectedLogin, type Device, type Identity, type PasskeyInfo } from '../lib/api';
@@ -37,35 +42,148 @@ import { clearOffline, countCached, ensureOfflineUser, getStats, prefetchInbox }
 import { currentEndpoint, disablePush } from '../lib/push';
 import { friendlyPasskeyError, passkeysSupported, registerPasskey } from '../lib/webauthn';
 import { keys, useAccounts, useIdentities, useMe, useOAuthProviders, usePrefs } from '../hooks/data';
-import { AccountForm } from '../components/AccountForm';
+import { AccountForm, CatchAllSwitch } from '../components/AccountForm';
 import { IdentityForm } from '../components/IdentityForm';
 import { PushCard, usePushState } from '../components/PushCard';
-import { AppFrame, useCurrentAccountId } from '../components/Shell';
+import { AppFrame, useCurrentAccountId, useIsDesktop } from '../components/Shell';
 import { Circle, Group as RowGroup, ListRow, Sheet, IdentityMark } from '../components/ui';
 import { AvatarEditor } from '../components/AvatarEditor';
-import { AppearancePage, BG_NAMES } from './Appearance';
+import { AppearancePage } from './Appearance';
 import { ApiKeysPage, ContactsPage, DataPage, RulesPage, TemplatesPage, WebhooksPage, useRules, useTemplates, useWebhooks } from './Automation';
+
+interface NavItem {
+  /** URL segment after /settings ('' = General) */
+  key: string;
+  title: string;
+  tint: string;
+  icon: Icon;
+  group: string;
+  admin?: boolean;
+  /** extra words the search should match */
+  terms?: string;
+}
+
+const NAV: NavItem[] = [
+  { key: '', title: 'General', tint: '#8e8e93', icon: IconSettings, group: 'You', terms: 'undo send delete confirm profile avatar' },
+  { key: 'appearance', title: 'Appearance', tint: '#bf5af2', icon: IconPalette, group: 'You', terms: 'theme dark light floating background' },
+  { key: 'notifications', title: 'Notifications', tint: '#ff9f0a', icon: IconBell, group: 'You', terms: 'push devices' },
+  { key: 'security', title: 'Passkeys & password', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in' },
+  { key: 'accounts', title: 'Accounts', tint: '#0a84ff', icon: IconInbox, group: 'Mail', terms: 'mailbox imap gmail connect' },
+  { key: 'identities', title: 'Addresses', tint: '#32ade6', icon: IconAt, group: 'Mail', terms: 'identities alias catch-all signature' },
+  { key: 'offline', title: 'Offline mail', tint: '#5ac8fa', icon: IconCloudDownload, group: 'Mail', terms: 'cache download' },
+  { key: 'rules', title: 'Rules', tint: '#af52de', icon: IconFilter, group: 'Automation', terms: 'filters sort' },
+  { key: 'templates', title: 'Templates', tint: '#34c759', icon: IconTemplate, group: 'Automation', terms: 'replies' },
+  { key: 'webhooks', title: 'Webhooks', tint: '#5e5ce6', icon: IconWebhook, group: 'Automation', terms: 'discord' },
+  { key: 'contacts', title: 'Contacts', tint: '#ac8e68', icon: IconAddressBook, group: 'Automation', terms: 'people' },
+  { key: 'data', title: 'Import & export', tint: '#636366', icon: IconTransfer, group: 'Automation', terms: 'eml mbox backup' },
+  { key: 'api', title: 'API keys', tint: '#ff453a', icon: IconApi, group: 'Automation', terms: 'rest mcp cursor token' },
+  { key: 'server', title: 'Server', tint: '#8e8e93', icon: IconServer, group: 'Admin', admin: true, terms: 'users registration' },
+];
+
+/** macOS System Settings-style section list (desktop). */
+function SettingsNav() {
+  const { tab = '' } = useParams();
+  const navigate = useNavigate();
+  const { data: me } = useMe();
+  const [q, setQ] = useState('');
+  const needle = q.trim().toLowerCase();
+  const items = NAV.filter((n) => (!n.admin || me?.is_admin) && (!needle || `${n.title} ${n.terms ?? ''}`.toLowerCase().includes(needle)));
+  const groups = [...new Set(items.map((n) => n.group))];
+  const go = (key: string) => navigate(`/settings${key ? `/${key}` : ''}`);
+
+  return (
+    <nav className="pm-prefs-nav" aria-label="Settings sections">
+      <TextInput
+        className="pm-prefs-search"
+        size="sm"
+        placeholder="Search"
+        leftSection={<IconSearch size={15} stroke={1.75} />}
+        value={q}
+        onChange={(e) => setQ(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && items[0]) go(items[0].key);
+          if (e.key === 'Escape') setQ('');
+        }}
+        aria-label="Search settings"
+      />
+      <button type="button" className="pm-prefs-me" onClick={() => go('')}>
+        <span className="pm-prefs-me-avatar">
+          {me?.avatar ? <img src={`/api/me/avatar?v=${me.avatar}`} alt="" /> : (me?.name?.slice(0, 1).toUpperCase() ?? '?')}
+        </span>
+        <span className="pm-prefs-me-text">
+          <span className="pm-prefs-me-name">{me?.name}</span>
+          <span className="pm-prefs-me-mail">{me?.email}</span>
+        </span>
+      </button>
+      {groups.map((g) => (
+        <div key={g} className="pm-prefs-group">
+          <div className="pm-prefs-group-title">{g}</div>
+          {items
+            .filter((n) => n.group === g)
+            .map((n) => {
+              const I = n.icon;
+              return (
+                <button
+                  key={n.key}
+                  type="button"
+                  className="pm-prefs-item"
+                  data-active={tab === n.key || undefined}
+                  aria-current={tab === n.key ? 'page' : undefined}
+                  onClick={() => go(n.key)}
+                >
+                  <span className="pm-prefs-icon" style={{ background: n.tint }}>
+                    <I size={14} stroke={2} color="#fff" />
+                  </span>
+                  {n.title}
+                </button>
+              );
+            })}
+        </div>
+      ))}
+      {items.length === 0 && <div className="pm-prefs-none">No settings match this search</div>}
+    </nav>
+  );
+}
 
 function Page({ title, back, action, children }: { title: string; back?: boolean; action?: ReactNode; children: ReactNode }) {
   const navigate = useNavigate();
+  const desktop = useIsDesktop();
+  if (desktop) {
+    return (
+      <AppFrame>
+        <div className="pm-prefs">
+          <SettingsNav />
+          <div className="pm-prefs-content pm-scroll">
+            <div className="pm-settings-page pm-prefs-page" key={title}>
+              <header className="pm-prefs-head">
+                <h1 className="pm-prefs-title">{title}</h1>
+                {action ? <div className="pm-settings-head-action">{action}</div> : null}
+              </header>
+              <div className="pm-settings-stack">{children}</div>
+            </div>
+          </div>
+        </div>
+      </AppFrame>
+    );
+  }
   return (
     <AppFrame>
-      <Box maw={720} mx="auto" px={{ base: 16, md: 32 }} pt={{ base: 12, md: 32 }} pb={32} className="pm-rise">
-        <Group justify="space-between" wrap="nowrap" mb={24} mih={44}>
-          <Group gap={12} wrap="nowrap">
-            {back && (
-              <Circle label="Back" onClick={() => navigate('/settings')}>
+      <div className="pm-settings-page pm-rise">
+        <header className={`pm-settings-head${back ? ' pm-settings-head-back' : ''}`}>
+          {back ? (
+            <div className="pm-settings-head-row">
+              <button type="button" className="pm-settings-back" onClick={() => navigate('/settings')} aria-label="Back">
                 <IconArrowLeft size={20} stroke={1.75} />
-              </Circle>
-            )}
-            <Title order={1} fz={back ? 24 : 28} style={{ letterSpacing: '-0.03em' }}>
-              {title}
-            </Title>
-          </Group>
-          {action}
-        </Group>
-        <Stack gap={24}>{children}</Stack>
-      </Box>
+                <span>Settings</span>
+              </button>
+              <div className="pm-settings-head-action">{action}</div>
+            </div>
+          ) : null}
+          <h1 className={back ? 'pm-settings-title pm-settings-title-sub' : 'pm-settings-title pm-settings-title-large'}>{title}</h1>
+          {!back && action ? <div className="pm-settings-head-action pm-settings-head-action-root">{action}</div> : null}
+        </header>
+        <div className="pm-settings-stack">{children}</div>
+      </div>
     </AppFrame>
   );
 }
@@ -84,6 +202,7 @@ function Overview() {
   const { data: rules = [] } = useRules();
   const { data: templates = [] } = useTemplates();
   const { data: hooks = [] } = useWebhooks();
+  const desktop = useIsDesktop();
 
   const logout = async () => {
     await api.post('/auth/logout').catch(() => {});
@@ -94,34 +213,32 @@ function Overview() {
   };
 
   return (
-    <Page title="Profile">
-      <div className="pm-card-xl" style={{ padding: 24 }}>
-        <Group gap={16} wrap="nowrap">
-          <AvatarEditor
-            compact
-            size={64}
-            path="/me/avatar"
-            version={me?.avatar}
-            fallback={me?.name?.slice(0, 1).toUpperCase() || '?'}
-            onChange={() => qc.invalidateQueries({ queryKey: ['me'] })}
-          />
-          <div style={{ minWidth: 0 }}>
-            <Text fz={24} fw={700} lh="30px" truncate style={{ letterSpacing: '-0.02em' }}>
-              {me?.name}
-            </Text>
-            <Text fz={13} c="dimmed" truncate>
-              {me?.email}
-              {me?.is_admin ? ' · Admin' : ''}
-            </Text>
-          </div>
-        </Group>
+    <Page title={desktop ? 'General' : 'Settings'}>
+      <div className="pm-settings-profile">
+        <AvatarEditor
+          compact
+          size={72}
+          path="/me/avatar"
+          version={me?.avatar}
+          fallback={me?.name?.slice(0, 1).toUpperCase() || '?'}
+          onChange={() => qc.invalidateQueries({ queryKey: ['me'] })}
+        />
+        <Text className="pm-settings-profile-name" truncate>
+          {me?.name}
+        </Text>
+        <Text className="pm-settings-profile-mail" truncate>
+          {me?.email}
+          {me?.is_admin ? ' · Admin' : ''}
+        </Text>
       </div>
 
+      {!desktop && (<>
       <RowGroup title="Mail">
-        <ListRow icon={<IconInbox size={18} stroke={1.75} />} title="Accounts" subtitle={`${accounts.length} connected`} onClick={() => navigate('/settings/accounts')} />
-        <ListRow icon={<IconAt size={18} stroke={1.75} />} title="Addresses" subtitle={`${identities.length} sender identities`} onClick={() => navigate('/settings/identities')} />
+        <ListRow tint="#0a84ff" icon={<IconInbox size={17} stroke={1.75} color="#fff" />} title="Accounts" subtitle={`${accounts.length} connected`} onClick={() => navigate('/settings/accounts')} />
+        <ListRow tint="#64d2ff" icon={<IconAt size={17} stroke={1.75} color="#fff" />} title="Addresses" subtitle={`${identities.length} sender identities`} onClick={() => navigate('/settings/identities')} />
         <ListRow
-          icon={<IconBell size={18} stroke={1.75} />}
+          tint="#ff9f0a"
+          icon={<IconBell size={17} stroke={1.75} color="#fff" />}
           title="Notifications"
           subtitle={pushState === 'on' ? 'On for this device' : 'Off for this device'}
           onClick={() => navigate('/settings/notifications')}
@@ -129,14 +246,15 @@ function Overview() {
       </RowGroup>
 
       <RowGroup title="Automation">
-        <ListRow icon={<IconFilter size={18} stroke={1.75} />} title="Rules" subtitle={rules.length ? `${rules.length} rule${rules.length === 1 ? '' : 's'}` : 'Sort new mail automatically'} onClick={() => navigate('/settings/rules')} />
-        <ListRow icon={<IconTemplate size={18} stroke={1.75} />} title="Templates" subtitle={templates.length ? `${templates.length} saved` : 'Reusable replies'} onClick={() => navigate('/settings/templates')} />
-        <ListRow icon={<IconWebhook size={18} stroke={1.75} />} title="Webhooks" subtitle={hooks.length ? `${hooks.length} connected` : 'Discord or your own service'} onClick={() => navigate('/settings/webhooks')} />
-        <ListRow icon={<IconAddressBook size={18} stroke={1.75} />} title="Contacts" onClick={() => navigate('/settings/contacts')} />
-        <ListRow icon={<IconTransfer size={18} stroke={1.75} />} title="Import & export" subtitle=".eml and .mbox" onClick={() => navigate('/settings/data')} />
-        <ListRow icon={<IconCloudDownload size={18} stroke={1.75} />} title="Offline mail" subtitle="Auto-downloads encrypted Inbox cache" onClick={() => navigate('/settings/offline')} />
-        <ListRow icon={<IconApi size={18} stroke={1.75} />} title="API keys" subtitle="For scripts and integrations" onClick={() => navigate('/settings/api')} />
+        <ListRow tint="#bf5af2" icon={<IconFilter size={17} stroke={1.75} color="#fff" />} title="Rules" subtitle={rules.length ? `${rules.length} rule${rules.length === 1 ? '' : 's'}` : 'Sort new mail automatically'} onClick={() => navigate('/settings/rules')} />
+        <ListRow tint="#30d158" icon={<IconTemplate size={17} stroke={1.75} color="#fff" />} title="Templates" subtitle={templates.length ? `${templates.length} saved` : 'Reusable replies'} onClick={() => navigate('/settings/templates')} />
+        <ListRow tint="#5e5ce6" icon={<IconWebhook size={17} stroke={1.75} color="#fff" />} title="Webhooks" subtitle={hooks.length ? `${hooks.length} connected` : 'Discord or your own service'} onClick={() => navigate('/settings/webhooks')} />
+        <ListRow tint="#ac8e68" icon={<IconAddressBook size={17} stroke={1.75} color="#fff" />} title="Contacts" onClick={() => navigate('/settings/contacts')} />
+        <ListRow tint="#636366" icon={<IconTransfer size={17} stroke={1.75} color="#fff" />} title="Import & export" subtitle=".eml and .mbox" onClick={() => navigate('/settings/data')} />
+        <ListRow tint="#64d2ff" icon={<IconCloudDownload size={17} stroke={1.75} color="#fff" />} title="Offline mail" subtitle="Encrypted Inbox cache on this device" onClick={() => navigate('/settings/offline')} />
+        <ListRow tint="#ff453a" icon={<IconApi size={17} stroke={1.75} color="#fff" />} title="API keys" subtitle="REST + MCP for Cursor" onClick={() => navigate('/settings/api')} />
       </RowGroup>
+      </>)}
 
       <RowGroup title="Sending" footer="Time to press Undo after Send. Off sends immediately.">
         <Box p={12}>
@@ -159,7 +277,7 @@ function Overview() {
       </RowGroup>
 
       <RowGroup title="Deleting" footer="Ask before moving mail to Trash, or deleting forever from Trash.">
-        <Box p={16}>
+        <Box className="pm-settings-switch">
           <Switch
             size="md"
             label="Confirm before deleting"
@@ -172,27 +290,33 @@ function Overview() {
         </Box>
       </RowGroup>
 
+      {!desktop && (<>
       <RowGroup title="Security">
         <ListRow
-          icon={<IconFingerprint size={18} stroke={1.75} />}
+          tint="#30d158"
+          icon={<IconFingerprint size={17} stroke={1.75} color="#fff" />}
           title="Passkeys & password"
           subtitle={me?.passkeys ? `${me.passkeys} passkey${me.passkeys === 1 ? '' : 's'}` : 'No passkeys yet'}
           onClick={() => navigate('/settings/security')}
         />
-        {me?.is_admin && <ListRow icon={<IconServer size={18} stroke={1.75} />} title="Server" subtitle="Users and registration" onClick={() => navigate('/settings/server')} />}
+        {me?.is_admin && (
+          <ListRow tint="#8e8e93" icon={<IconServer size={17} stroke={1.75} color="#fff" />} title="Server" subtitle="Users and registration" onClick={() => navigate('/settings/server')} />
+        )}
       </RowGroup>
 
       <RowGroup title="Appearance">
         <ListRow
-          icon={<IconPalette size={18} stroke={1.75} />}
-          title="Theme & background"
-          subtitle={`${colorScheme === 'auto' ? 'System' : colorScheme === 'dark' ? 'Dark' : 'Light'} · ${prefs?.style === 'simple' ? '' : `${BG_NAMES[prefs?.background ?? 'mesh']} · `}${prefs?.style === 'simple' ? 'Simple' : prefs?.style === 'solid' ? 'Solid' : `Glass ${prefs?.glass_amount ?? 55}`}`}
+          tint="#bf5af2"
+          icon={<IconPalette size={17} stroke={1.75} color="#fff" />}
+          title="Appearance"
+          subtitle={`${prefs?.style === 'float' ? 'Floating' : 'Mail'} · ${colorScheme === 'auto' ? 'System' : colorScheme === 'dark' ? 'Dark' : 'Light'}`}
           onClick={() => navigate('/settings/appearance')}
         />
       </RowGroup>
+      </>)}
 
       <RowGroup>
-        <ListRow icon={<IconLogout size={18} stroke={1.75} />} title="Sign out" danger chevron={false} onClick={logout} />
+        <ListRow tint="#ff453a" icon={<IconLogout size={17} stroke={1.75} color="#fff" />} title="Sign out" danger chevron={false} onClick={logout} />
       </RowGroup>
     </Page>
   );
@@ -203,7 +327,20 @@ function Overview() {
 function AccountsPage() {
   const { data: accounts = [] } = useAccounts();
   const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const editId = Number(params.get('edit') || 0) || null;
   const [editing, setEditing] = useState<Account | 'new' | null>(null);
+
+  useEffect(() => {
+    if (!editId || !accounts.length) return;
+    const match = accounts.find((a) => a.id === editId);
+    if (match) setEditing(match);
+  }, [editId, accounts]);
+
+  const closeEdit = () => {
+    setEditing(null);
+    if (params.get('edit')) setParams({}, { replace: true });
+  };
 
   const remove = (a: Account) =>
     modals.openConfirmModal({
@@ -216,11 +353,20 @@ function AccountsPage() {
       labels: { confirm: 'Remove', cancel: 'Cancel' },
       onConfirm: async () => {
         await api.del(`/accounts/${a.id}`);
-        setEditing(null);
+        closeEdit();
         qc.invalidateQueries({ queryKey: keys.accounts });
         qc.invalidateQueries({ queryKey: keys.identities });
       },
     });
+
+  const move = async (index: number, delta: number) => {
+    const next = index + delta;
+    if (next < 0 || next >= accounts.length) return;
+    const ids = accounts.map((a) => a.id);
+    [ids[index], ids[next]] = [ids[next], ids[index]];
+    await api.put('/accounts/order', { ids });
+    qc.invalidateQueries({ queryKey: keys.accounts });
+  };
 
   return (
     <Page
@@ -232,25 +378,38 @@ function AccountsPage() {
         </Circle>
       }
     >
-      <RowGroup footer="Usually one catch-all mailbox per server is enough. Add addresses to send as anyone on your domains.">
-        {accounts.map((a) => (
+      <RowGroup footer="Use the arrows to set sidebar order. Flip Catch-all on an account, or add addresses to send as anyone on your domains.">
+        {accounts.map((a, i) => (
           <ListRow
             key={a.id}
             icon={a.auth_type === 'password' ? <IconInbox size={18} stroke={1.75} /> : <ProviderIcon id={a.auth_type} size={18} />}
             title={a.name}
             subtitle={`${a.auth_type === 'password' ? `${a.email} · ${a.imap_host}` : `${PROVIDER_NAMES[a.auth_type]} · ${a.email}`}${a.notify ? '' : ' · muted'}`}
             onClick={() => setEditing(a)}
+            chevron={false}
+            right={
+              accounts.length > 1 ? (
+                <Group gap={2} wrap="nowrap" onClick={(e) => e.stopPropagation()}>
+                  <ActionIcon variant="subtle" color="gray" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">
+                    <IconArrowUp size={16} />
+                  </ActionIcon>
+                  <ActionIcon variant="subtle" color="gray" disabled={i === accounts.length - 1} onClick={() => move(i, 1)} aria-label="Move down">
+                    <IconArrowDown size={16} />
+                  </ActionIcon>
+                </Group>
+              ) : undefined
+            }
           />
         ))}
         {accounts.length === 0 && <ListRow icon={<IconPlus size={18} />} title="Connect a mailbox" onClick={() => setEditing('new')} />}
       </RowGroup>
-      <Sheet opened={!!editing} onClose={() => setEditing(null)} title={editing === 'new' ? 'Connect mailbox' : 'Edit account'} size="94%">
+      <Sheet opened={!!editing} onClose={closeEdit} title={editing === 'new' ? 'Connect mailbox' : 'Edit account'} size="94%">
         {editing && (
           <Stack>
             {editing !== 'new' && editing.auth_type !== 'password' ? (
-              <OAuthAccountForm account={editing} onDone={() => setEditing(null)} />
+              <OAuthAccountForm account={editing} onDone={closeEdit} />
             ) : (
-              <AccountForm account={editing === 'new' ? undefined : editing} onDone={() => setEditing(null)} returnTo="/settings/accounts" />
+              <AccountForm account={editing === 'new' ? undefined : editing} onDone={closeEdit} returnTo="/settings/accounts" />
             )}
             {editing !== 'new' && (
               <Button variant="default" leftSection={<IconTrash size={18} />} onClick={() => remove(editing)} fullWidth size="lg">
@@ -286,7 +445,13 @@ function OAuthAccountForm({ account, onDone }: { account: Account; onDone: () =>
       <RowGroup>
         <ListRow icon={<ProviderIcon id={account.auth_type} size={18} />} title={account.email} subtitle={`Connected with ${PROVIDER_NAMES[account.auth_type]}`} chevron={false} />
       </RowGroup>
-      <TextInput label="Display name" value={name} onChange={(e) => setName(e.currentTarget.value)} />
+      <TextInput
+        label="Title in sidebar"
+        description="Shown above this mailbox’s folders."
+        value={name}
+        onChange={(e) => setName(e.currentTarget.value)}
+      />
+      <CatchAllSwitch account={account} />
       <Switch label="Push notifications for new mail in this account" checked={notify} onChange={(e) => setNotify(e.currentTarget.checked)} />
       <Button size="lg" fullWidth loading={saving} onClick={save}>
         Save

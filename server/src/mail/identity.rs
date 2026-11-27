@@ -1,10 +1,10 @@
 //! Matching incoming mail (usually delivered through a catch-all) to sender identities.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::entities::identity;
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct IdentityMatch {
     pub identity_id: i32,
     /// The exact address to send replies from (for wildcard identities this is
@@ -48,14 +48,17 @@ pub fn matches(pattern: &str, address: &str) -> bool {
 
 /// Picks the best identity for a message. `candidates` should be ordered by how
 /// reliable they are (To/Cc first, then envelope headers).
-/// Exact identities win over wildcard identities.
+///
+/// For each candidate, exact identities win over wildcards — but a later
+/// envelope header (e.g. `Delivered-To: support@…` on a catch-all mailbox)
+/// must not steal an earlier To/Cc address that already matched a wildcard.
 pub fn find(identities: &[identity::Model], candidates: &[String]) -> Option<IdentityMatch> {
-    for exact_pass in [true, false] {
-        for cand in candidates {
-            let cand = normalize(cand);
-            if cand.is_empty() {
-                continue;
-            }
+    for cand in candidates {
+        let cand = normalize(cand);
+        if cand.is_empty() {
+            continue;
+        }
+        for exact_pass in [true, false] {
             for id in identities
                 .iter()
                 .filter(|i| is_wildcard(&i.email) != exact_pass)
@@ -119,5 +122,26 @@ mod tests {
             }
         );
         assert!(find(&ids, &["a@y.com".into()]).is_none());
+    }
+
+    #[test]
+    fn to_beats_catchall_delivered_to() {
+        // To: sexpebune@… then Delivered-To: support@… (mailbox) must keep sexpebune@.
+        let ids = vec![ident(1, "*@mythical.systems"), ident(2, "support@mythical.systems")];
+        let m = find(
+            &ids,
+            &[
+                "sexpebune@mythical.systems".into(),
+                "support@mythical.systems".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            m,
+            IdentityMatch {
+                identity_id: 1,
+                address: "sexpebune@mythical.systems".into()
+            }
+        );
     }
 }

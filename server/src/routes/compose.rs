@@ -29,7 +29,7 @@ pub struct Prefs {
     pub background: String,
     /// frosted-glass surfaces over the background (same as style == "glass")
     pub glass: bool,
-    /// "glass" | "solid" | "simple"
+    /// "glass" | "solid" | "simple" | "float"
     pub style: String,
     /// how strong the glass frost is, 0 (tint only) … 100 (heavy blur). only used when style == "glass"
     pub glass_amount: i32,
@@ -39,6 +39,16 @@ pub struct Prefs {
     pub remote_avatars: bool,
     /// ask before deleting mail (can be turned off from the confirm dialog)
     pub confirm_delete: bool,
+    /// "dark" | "light" | "auto" (follow the device)
+    pub theme: String,
+    /// desktop sidebar width in px
+    pub sidebar_width: i32,
+    /// accounts folded shut in the sidebar
+    pub collapsed_accounts: Vec<i32>,
+    /// mailbox opened last, so a new device starts there too
+    pub last_account: Option<i32>,
+    /// hints and prompts the user closed ("promo", "push-sidebar", …)
+    pub dismissed: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +61,26 @@ pub struct PrefsInput {
     bg_dim: Option<i32>,
     remote_avatars: Option<bool>,
     confirm_delete: Option<bool>,
+    theme: Option<String>,
+    sidebar_width: Option<i32>,
+    collapsed_accounts: Option<Vec<i32>>,
+    last_account: Option<i32>,
+    dismissed: Option<Vec<String>>,
+}
+
+const THEMES: &[&str] = &["dark", "light", "auto"];
+pub const SIDEBAR_MIN: i32 = 200;
+pub const SIDEBAR_MAX: i32 = 420;
+
+/// Comma-separated list stored in one settings row.
+fn split_list(v: Option<String>) -> Vec<String> {
+    v.map(|s| s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// Short lowercase slugs only (`promo`, `push-sidebar`), so the list can't grow into junk.
+fn valid_slug(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 const BACKGROUNDS: &[&str] = &["none", "mesh", "aurora", "grain", "dots", "custom"];
@@ -78,17 +108,21 @@ async fn user_prefs_raw(state: &AppState, user_id: i32) -> Prefs {
         background: get("background")
             .await
             .filter(|b| BACKGROUNDS.contains(&b.as_str()))
-            .unwrap_or_else(|| "mesh".into()),
+            .unwrap_or_else(|| "none".into()),
         glass: false,
         style: match get("style").await {
-            Some(s) if ["glass", "solid", "simple"].contains(&s.as_str()) => s,
-            // older setting
-            _ => if get("glass").await.map(|v| v == "1").unwrap_or(true) { "glass".into() } else { "solid".into() },
+            Some(s) if ["glass", "solid", "simple", "float"].contains(&s.as_str()) => s,
+            // older setting / unset — default floating cards, not liquid glass
+            _ => if get("glass").await.map(|v| v == "1").unwrap_or(false) {
+                "glass".into()
+            } else {
+                "float".into()
+            },
         },
         glass_amount: get("glass_amount")
             .await
             .and_then(|v| v.parse().ok())
-            .unwrap_or(55)
+            .unwrap_or(0)
             .clamp(0, 100),
         bg_dim: get("bg_dim")
             .await
@@ -103,6 +137,21 @@ async fn user_prefs_raw(state: &AppState, user_id: i32) -> Prefs {
             .await
             .map(|v| v != "0")
             .unwrap_or(true),
+        theme: get("theme")
+            .await
+            .filter(|t| THEMES.contains(&t.as_str()))
+            .unwrap_or_else(|| "dark".into()),
+        sidebar_width: get("sidebar_width")
+            .await
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(248)
+            .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+        collapsed_accounts: split_list(get("collapsed_accounts").await)
+            .iter()
+            .filter_map(|v| v.parse().ok())
+            .collect(),
+        last_account: get("last_account").await.and_then(|v| v.parse().ok()),
+        dismissed: split_list(get("dismissed").await),
     }
 }
 
@@ -134,7 +183,7 @@ pub async fn put_prefs(
         state.set_setting(&key(user.id, "background"), &b).await?;
     }
     if let Some(s) = p.style {
-        if !["glass", "solid", "simple"].contains(&s.as_str()) {
+        if !["glass", "solid", "simple", "float"].contains(&s.as_str()) {
             return Err(AppError::BadRequest("unknown style".into()));
         }
         state.set_setting(&key(user.id, "style"), &s).await?;
@@ -161,6 +210,48 @@ pub async fn put_prefs(
             .set_setting(&key(user.id, "confirm_delete"), &flag(c))
             .await?;
     }
+    if let Some(t) = p.theme {
+        if !THEMES.contains(&t.as_str()) {
+            return Err(AppError::BadRequest("unknown theme".into()));
+        }
+        state.set_setting(&key(user.id, "theme"), &t).await?;
+    }
+    if let Some(w) = p.sidebar_width {
+        state
+            .set_setting(&key(user.id, "sidebar_width"), &w.clamp(SIDEBAR_MIN, SIDEBAR_MAX).to_string())
+            .await?;
+    }
+    if let Some(ids) = p.collapsed_accounts {
+        // only the user's own accounts
+        let own: std::collections::HashSet<i32> = crate::entities::Account::find()
+            .filter(crate::entities::account::Column::UserId.eq(user.id))
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        let mut keep: Vec<i32> = ids.into_iter().filter(|i| own.contains(i)).collect();
+        keep.sort_unstable();
+        keep.dedup();
+        let joined = keep.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        state.set_setting(&key(user.id, "collapsed_accounts"), &joined).await?;
+    }
+    if let Some(id) = p.last_account {
+        let owned = crate::entities::Account::find_by_id(id)
+            .one(&state.db)
+            .await?
+            .is_some_and(|a| a.user_id == user.id);
+        if owned {
+            state.set_setting(&key(user.id, "last_account"), &id.to_string()).await?;
+        }
+    }
+    if let Some(list) = p.dismissed {
+        let mut keep: Vec<String> = list.into_iter().map(|s| s.trim().to_lowercase()).filter(|s| valid_slug(s)).collect();
+        keep.sort();
+        keep.dedup();
+        keep.truncate(50);
+        state.set_setting(&key(user.id, "dismissed"), &keep.join(",")).await?;
+    }
     Ok(Json(user_prefs(&state, user.id).await))
 }
 
@@ -170,7 +261,11 @@ pub async fn put_prefs(
 /// and can be cancelled from the outbox until it goes out.
 pub async fn send(
     State(state): State<AppState>,
-    AuthUser { user, session_id }: AuthUser,
+    AuthUser {
+        user,
+        session_id,
+        ..
+    }: AuthUser,
     Json(input): Json<SendInput>,
 ) -> AppResult<Json<Value>> {
     let now = Utc::now().timestamp();

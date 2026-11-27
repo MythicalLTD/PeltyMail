@@ -282,6 +282,12 @@ async fn link_mailbox(
                 imap::Security::None => "none",
             };
             let empty = state.cipher.encrypt("")?;
+            let last = Account::find()
+                .filter(account::Column::UserId.eq(user_id))
+                .order_by_desc(account::Column::Position)
+                .one(&state.db)
+                .await?;
+            let position = last.map(|a| a.position + 1).unwrap_or(0);
             let acc = account::ActiveModel {
                 user_id: Set(user_id),
                 name: Set(email.clone()),
@@ -306,6 +312,7 @@ async fn link_mailbox(
                 oauth_refresh: Set(None),
                 oauth_access: Set(None),
                 oauth_expires: Set(None),
+                position: Set(position),
                 ..Default::default()
             }
             .insert(&state.db)

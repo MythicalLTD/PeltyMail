@@ -9,6 +9,8 @@ import { AddressesPage, SettingsPage } from './pages/Settings';
 import { Onboarding } from './pages/Onboarding';
 import { FullLoader } from './pages/Reader';
 import { Backdrop } from './components/Backdrop';
+import { TitleBar } from './components/Shell';
+import { PrefsSync } from './components/PrefsSync';
 
 function Home() {
   const { data: accounts, isLoading } = useAccounts();
@@ -24,6 +26,7 @@ function Authed() {
   useServiceWorkerNavigation();
   return (
     <ComposeProvider>
+      <PrefsSync />
       <OAuthResult />
       <Routes>
         <Route path="/" element={<Home />} />
@@ -54,6 +57,7 @@ export function App() {
   return (
     <>
       <Backdrop />
+      <TitleBar />
       <div className="pm-app">
         <Screens />
       </div>

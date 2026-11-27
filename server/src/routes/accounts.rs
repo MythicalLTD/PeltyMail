@@ -39,6 +39,7 @@ pub struct AccountOut {
     notify: bool,
     /// "password" | "google" | "microsoft"
     auth_type: String,
+    position: i32,
 }
 
 impl From<account::Model> for AccountOut {
@@ -59,8 +60,18 @@ impl From<account::Model> for AccountOut {
             accept_invalid_certs: a.accept_invalid_certs,
             notify: a.notify,
             auth_type: a.auth_type,
+            position: a.position,
         }
     }
+}
+
+async fn next_position(state: &AppState, user_id: i32) -> AppResult<i32> {
+    let last = Account::find()
+        .filter(account::Column::UserId.eq(user_id))
+        .order_by_desc(account::Column::Position)
+        .one(&state.db)
+        .await?;
+    Ok(last.map(|a| a.position + 1).unwrap_or(0))
 }
 
 #[derive(Deserialize, Clone)]
@@ -156,10 +167,31 @@ pub async fn list(
 ) -> AppResult<Json<Vec<AccountOut>>> {
     let rows = Account::find()
         .filter(account::Column::UserId.eq(user.id))
+        .order_by_asc(account::Column::Position)
         .order_by_asc(account::Column::Id)
         .all(&state.db)
         .await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct Order {
+    ids: Vec<i32>,
+}
+
+pub async fn reorder(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Json(o): Json<Order>,
+) -> AppResult<Json<Value>> {
+    for (pos, id) in o.ids.iter().enumerate() {
+        if let Ok(a) = owned_account(&state, user.id, *id).await {
+            let mut am = a.into_active_model();
+            am.position = Set(pos as i32);
+            am.update(&state.db).await?;
+        }
+    }
+    Ok(Json(json!({"ok": true})))
 }
 
 pub async fn test(
@@ -200,6 +232,7 @@ pub async fn create(
         test_settings(&imap_s, &smtp_s).await?;
     }
     let now = Utc::now();
+    let position = next_position(&state, user.id).await?;
     let acc = account::ActiveModel {
         user_id: Set(user.id),
         name: Set(if input.name.trim().is_empty() {
@@ -228,6 +261,7 @@ pub async fn create(
         oauth_refresh: Set(None),
         oauth_access: Set(None),
         oauth_expires: Set(None),
+        position: Set(position),
         ..Default::default()
     }
     .insert(&state.db)
@@ -392,6 +426,7 @@ pub async fn create_jmap(
             )?
         }
     };
+    let position = next_position(&state, user.id).await?;
     let acc = account::ActiveModel {
         user_id: Set(user.id),
         name: Set(input
@@ -422,6 +457,7 @@ pub async fn create_jmap(
         oauth_refresh: Set(None),
         oauth_access: Set(None),
         oauth_expires: Set(None),
+        position: Set(position),
         ..Default::default()
     }
     .insert(&state.db)

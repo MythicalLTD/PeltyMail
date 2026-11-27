@@ -13,21 +13,35 @@ interface Look {
   bgVersion: number | null;
 }
 
+// Storage keys of one-time look migrations. The values are kept as-is: changing them
+// would re-run the migrations and reset everyone's chosen look.
+const FLAT_MIGRATE = 'pm-look-icloud-v1';
+const FLAT_PREFS = 'pm-look-icloud-prefs';
+// One-time: 'simple' was the auto-applied default before Floating became the default.
+const FLOAT_PREFS = 'pm-look-float-v1';
+
 function cached(): Look {
   try {
+    // One-time: move off the old liquid-glass default to flat materials.
+    if (!localStorage.getItem(FLAT_MIGRATE)) {
+      localStorage.setItem(FLAT_MIGRATE, '1');
+      const flat: Look = { background: 'none', style: 'float', glassAmount: 0, bgDim: 55, bgVersion: null };
+      localStorage.setItem(CACHE, JSON.stringify(flat));
+      return flat;
+    }
     const v = JSON.parse(localStorage.getItem(CACHE) || 'null');
     if (v && typeof v.background === 'string') {
       return {
         ...v,
-        style: v.style ?? (v.glass === false ? 'solid' : 'glass'),
-        glassAmount: typeof v.glassAmount === 'number' ? v.glassAmount : 55,
+        style: v.style ?? (v.glass === false ? 'solid' : 'float'),
+        glassAmount: typeof v.glassAmount === 'number' ? v.glassAmount : 0,
         bgDim: typeof v.bgDim === 'number' ? v.bgDim : 55,
       };
     }
   } catch {
     /* ignore */
   }
-  return { background: 'mesh', style: 'glass', glassAmount: 55, bgDim: 55, bgVersion: null };
+  return { background: 'none', style: 'float', glassAmount: 0, bgDim: 55, bgVersion: null };
 }
 
 /** Applies a look immediately (used by Settings for instant preview). */
@@ -41,9 +55,10 @@ export function applyLook(look: Partial<Look>) {
     /* private mode */
   }
   const root = document.documentElement;
+  // Floating is opaque cards — never liquid glass.
   root.dataset.glass = next.style === 'glass' ? 'on' : 'off';
-  root.dataset.style = next.style;
-  root.dataset.bg = next.background;
+  root.dataset.style = next.style === 'float' ? 'float' : next.style === 'simple' ? 'simple' : next.style;
+  root.dataset.bg = next.style === 'float' || next.style === 'simple' ? 'none' : next.background;
   const t = next.style === 'glass' ? next.glassAmount / 100 : 0;
   const d = next.bgDim / 100;
   root.style.setProperty('--pm-frost', String(t));
@@ -70,15 +85,35 @@ export function Backdrop() {
   const { data: prefs } = useQuery({ queryKey: ['prefs'], queryFn: () => api.get<Prefs>('/prefs'), enabled: !!me, staleTime: 60_000 });
 
   useEffect(() => {
-    if (prefs) {
+    if (!prefs) return;
+    const needsPrefsMigrate =
+      prefs.style === 'glass' && typeof localStorage !== 'undefined' && !localStorage.getItem(FLAT_PREFS);
+    if (needsPrefsMigrate) {
+      localStorage.setItem(FLAT_PREFS, '1');
+      api.put('/prefs', { style: 'float', background: 'none', glass_amount: 0 }).catch(() => {});
       applyLook({
-        background: prefs.background,
-        style: prefs.style,
-        glassAmount: prefs.glass_amount ?? 55,
+        background: 'none',
+        style: 'float',
+        glassAmount: 0,
         bgDim: prefs.bg_dim ?? 55,
         bgVersion: me?.background ?? null,
       });
+      return;
     }
+    if (prefs.style === 'simple' && typeof localStorage !== 'undefined' && !localStorage.getItem(FLOAT_PREFS)) {
+      localStorage.setItem(FLOAT_PREFS, '1');
+      api.put('/prefs', { style: 'float' }).catch(() => {});
+      applyLook({ background: 'none', style: 'float', glassAmount: 0, bgDim: prefs.bg_dim ?? 55, bgVersion: me?.background ?? null });
+      return;
+    }
+    if (typeof localStorage !== 'undefined') localStorage.setItem(FLOAT_PREFS, '1');
+    applyLook({
+      background: prefs.background,
+      style: prefs.style,
+      glassAmount: prefs.glass_amount ?? 0,
+      bgDim: prefs.bg_dim ?? 55,
+      bgVersion: me?.background ?? null,
+    });
   }, [prefs, me?.background]);
 
   const look = prefs

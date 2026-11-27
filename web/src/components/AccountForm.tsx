@@ -33,7 +33,55 @@ import {
   IconPlugConnected,
 } from '@tabler/icons-react';
 import { api, oauthStart, type Account, type AccountInput, type Security } from '../lib/api';
-import { keys, useOAuthProviders } from '../hooks/data';
+import { keys, useIdentities, useOAuthProviders } from '../hooks/data';
+
+/** Flip catch-all on/off by creating or removing the `*@domain` identity for this mailbox. */
+export function CatchAllSwitch({ account }: { account: Account }) {
+  const { data: identities = [] } = useIdentities();
+  const qc = useQueryClient();
+  const domain = account.email.split('@')[1]?.toLowerCase() ?? '';
+  const pattern = domain ? `*@${domain}` : '';
+  const existing = identities.find((i) => i.account_id === account.id && i.email.toLowerCase() === pattern);
+  const [busy, setBusy] = useState(false);
+
+  if (!domain) return null;
+
+  const toggle = async (on: boolean) => {
+    setBusy(true);
+    try {
+      if (on && !existing) {
+        await api.post('/identities', {
+          account_id: account.id,
+          name: account.name,
+          email: pattern,
+          reply_to: '',
+          signature: '',
+          is_default: false,
+          notify: true,
+        });
+        notifications.show({ message: `Catch-all on for ${domain}` });
+      } else if (!on && existing) {
+        await api.del(`/identities/${existing.id}`);
+        notifications.show({ message: `Catch-all off for ${domain}` });
+      }
+      await qc.invalidateQueries({ queryKey: keys.identities });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Switch
+      label="Catch-all for this domain"
+      description={`Tag mail to any @${domain} address and reply from the exact address it was sent to. SMTP must allow sending as those addresses.`}
+      checked={!!existing}
+      disabled={busy}
+      onChange={(e) => toggle(e.currentTarget.checked)}
+    />
+  );
+}
 
 type PresetKey = 'gmail' | 'outlook' | 'icloud' | 'yahoo' | 'custom';
 
@@ -328,6 +376,15 @@ export function AccountForm({
             </Stack>
           </Group>
         )}
+        {editing && (
+          <TextInput
+            label="Title in sidebar"
+            description="Shown above this mailbox’s folders (e.g. Work, Mythical)."
+            placeholder="e.g. Mythical"
+            size="md"
+            {...form.getInputProps('name')}
+          />
+        )}
         <TextInput
           label="Email address"
           placeholder={`you@${p.domain}`}
@@ -347,7 +404,7 @@ export function AccountForm({
           size="md"
           {...form.getInputProps('imap_password')}
         />
-        {editing && <TextInput label="Display name" placeholder="e.g. Veyrium Labs catch-all" {...form.getInputProps('name')} />}
+        {editing && account && <CatchAllSwitch account={account} />}
 
         {(editing || preset === 'custom') && (
           <UnstyledButton className="pm-disclosure" onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced}>

@@ -79,6 +79,7 @@ export interface Account {
   accept_invalid_certs: boolean;
   notify: boolean;
   auth_type: 'password' | 'google' | 'microsoft' | 'jmap';
+  position: number;
 }
 
 export interface OAuthProviders {
@@ -254,7 +255,7 @@ export interface ContactInfo {
   times: number;
 }
 
-export type LookStyle = 'glass' | 'solid' | 'simple';
+export type LookStyle = 'glass' | 'solid' | 'simple' | 'float';
 
 export type Background = 'none' | 'mesh' | 'aurora' | 'grain' | 'dots' | 'custom';
 
@@ -270,6 +271,15 @@ export interface Prefs {
   remote_avatars: boolean;
   /** ask before deleting mail */
   confirm_delete: boolean;
+  theme: 'dark' | 'light' | 'auto';
+  /** desktop sidebar width in px */
+  sidebar_width: number;
+  /** accounts folded shut in the sidebar */
+  collapsed_accounts: number[];
+  /** mailbox opened last */
+  last_account: number | null;
+  /** hints the user closed ("promo", "push-sidebar") */
+  dismissed: string[];
 }
 
 export interface PasskeyInfo {

@@ -105,6 +105,8 @@ pub mod account {
         pub oauth_access: Option<String>,
         /// Unix seconds when the access token expires.
         pub oauth_expires: Option<i64>,
+        /// Sidebar / settings order (lower = higher up).
+        pub position: i32,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -387,11 +389,57 @@ pub mod api_key {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod message_index {
+    use sea_orm::entity::prelude::*;
+
+    /// One row per message per folder; `data` is the sealed JSON summary.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "message_index")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub folder: String,
+        pub uid: i64,
+        pub seen: bool,
+        pub flagged: bool,
+        #[sea_orm(column_type = "Text")]
+        pub data: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod folder_sync {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "folder_sync")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub folder: String,
+        pub uid_validity: i64,
+        /// A full pass finished: lists for this folder can be served from the index.
+        pub ready: bool,
+        pub synced_at: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub use account::Entity as Account;
 pub use api_key::Entity as ApiKey;
 pub use contact::Entity as Contact;
+pub use folder_sync::Entity as FolderSync;
 pub use identity::Entity as Identity;
 pub use jmap_id::Entity as JmapId;
+pub use message_index::Entity as MessageIndex;
 pub use outbox::Entity as Outbox;
 pub use passkey::Entity as Passkey;
 pub use push_subscription::Entity as PushSubscription;

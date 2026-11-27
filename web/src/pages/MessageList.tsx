@@ -24,7 +24,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { SnoozeSheet } from '../components/Snooze';
 import { whenLabel } from '../components/Compose';
-import { Avatar, Chip, Circle, EmptyState, IdentityPill, monogram } from '../components/ui';
+import { Avatar, Chip, Circle, EmptyState, monogram } from '../components/ui';
 
 const SWIPE_ACTION = 88;
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl';
@@ -64,7 +64,7 @@ export function SearchField({ autoFocus }: { autoFocus?: boolean }) {
         setValue(e.currentTarget.value);
         apply(e.currentTarget.value);
       }}
-      placeholder="Search mail"
+      placeholder="Search"
       leftSection={<IconSearch size={18} stroke={1.75} />}
       rightSection={
         value ? (
@@ -278,7 +278,7 @@ export function MessageList({
 
   return (
     <Stack gap={0} h="100%" style={{ minHeight: 0 }}>
-      <Box px={{ base: 16, md: 20 }} pt={{ base: 4, md: 20 }} pb={12}>
+      <Box px={{ base: 16, md: 12 }} pt={{ base: 4, md: 12 }} pb={8}>
         {selected.size > 0 ? (
           <Group justify="space-between" wrap="nowrap" h={48} className="pm-rise">
             <Group gap={8} wrap="nowrap">
@@ -311,7 +311,7 @@ export function MessageList({
           header({ total, loading: isLoading, selecting: false })
         )}
         {(!sections || filters.to) && (
-        <div className="pm-hscroll" style={{ marginTop: 12 }}>
+        <div className="pm-hscroll" style={{ marginTop: 8 }}>
           {!sections && (<>
           <Chip active={!filters.unread && !filters.flagged} onClick={() => setFilter(null)}>
             All
@@ -339,7 +339,7 @@ export function MessageList({
         )}
       </Box>
 
-      <Box className="pm-scroll" px={{ base: 4, md: 8 }} style={{ flex: 1, minHeight: 0 }}>
+      <Box className="pm-scroll" px={{ base: 4, md: 0 }} style={{ flex: 1, minHeight: 0 }}>
         {isLoading &&
           Array.from({ length: 8 }).map((_, i) => (
             <Group key={i} wrap="nowrap" gap={12} px={16} py={14} align="center">
@@ -351,7 +351,17 @@ export function MessageList({
             </Group>
           ))}
 
-        {isError && (
+        {isError && messages.length > 0 && (
+          <div className="pm-list-error" role="alert">
+            <IconAlertCircle size={15} stroke={1.8} />
+            <span>Couldn't refresh · {(error as Error).message}</span>
+            <button type="button" onClick={() => refetch()}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {isError && messages.length === 0 && (
           <EmptyState
             icon={<IconAlertCircle size={28} stroke={1.75} />}
             title="Couldn't load mail"
@@ -372,16 +382,16 @@ export function MessageList({
           />
         )}
 
-        {sections && messages.length > 0 && (
-          <Stack gap={20} px={8}>
+        {messages.length > 0 && (
+          <div className={sections ? 'pm-mail-groups pm-mail-groups-mobile' : 'pm-mail-groups'}>
             {groupByDay(messages).map(([label, list]) => (
-              <div key={label}>
+              <div key={label} className="pm-mail-group">
                 <div className="pm-day">{label}</div>
-                <div className="pm-section">
+                <div className={sections ? 'pm-section' : 'pm-mail-rows'}>
                   {list.map((m) => (
                     <Row
                       key={m.uid}
-                      big
+                      big={sections}
                       m={m}
                       active={m.uid === selectedUid}
                       selected={selected.has(m.uid)}
@@ -399,26 +409,8 @@ export function MessageList({
                 </div>
               </div>
             ))}
-          </Stack>
+          </div>
         )}
-
-        {!sections && messages.map((m) => (
-          <Row
-            key={m.uid}
-            m={m}
-            active={m.uid === selectedUid}
-            selected={selected.has(m.uid)}
-            identities={identities}
-            isTrash={isTrash}
-            onClick={(e) => onRowClick(m, e)}
-            onToggle={() => {
-              toggle(m.uid);
-              anchor.current = m.uid;
-            }}
-            onAction={(a) => doAction([m.uid], a)}
-            onContext={(e) => openCtx(m, e)}
-          />
-        ))}
         <div ref={sentinel} />
         {isFetchingNextPage && (
           <Group justify="center" p="md">
@@ -497,20 +489,32 @@ export function MessageList({
   );
 }
 
+/** Apple Mail-style buckets: Today → Yesterday → This Week → Last Week → This Month → month name. */
 function groupByDay(list: Summary[]): [string, Summary[]][] {
   const out = new Map<string, Summary[]>();
   const now = new Date();
   const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const today = startOf(now);
+  const dayMs = 86400000;
+  const dow = now.getDay(); // 0 Sun
+  const weekStart = today - ((dow + 6) % 7) * dayMs; // Monday-start week
+  const lastWeekStart = weekStart - 7 * dayMs;
+  const monthStart = startOf(new Date(now.getFullYear(), now.getMonth(), 1));
   for (const m of list) {
     const d = new Date(m.date * 1000);
     const day = startOf(d);
-    const label =
-      day === today
-        ? 'Today'
-        : day === today - 86400000
-          ? 'Yesterday'
-          : d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+    let label: string;
+    if (day === today) label = 'Today';
+    else if (day === today - dayMs) label = 'Yesterday';
+    else if (day >= weekStart) label = 'This Week';
+    else if (day >= lastWeekStart) label = 'Last Week';
+    else if (day >= monthStart) label = 'This Month';
+    else {
+      label = d.toLocaleDateString(undefined, {
+        month: 'long',
+        ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+      });
+    }
     if (!out.has(label)) out.set(label, []);
     out.get(label)!.push(m);
   }
@@ -560,6 +564,8 @@ function Row({
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
+    // Swipe actions are for touch; mouse drag steals clicks on desktop.
+    if (e.pointerType === 'mouse') return;
     drag.current = { x: e.clientX, y: e.clientY, dx: 0, axis: null };
   };
 
@@ -644,42 +650,76 @@ function Row({
         tabIndex={0}
         aria-label={`${m.seen ? '' : 'Unread. '}${addrLabel(m.from)}: ${m.subject}`}
       >
-        <span onClick={stop(onToggle)} role="checkbox" aria-checked={selected} aria-label="Select" className="pm-avatar-wrap">
-          <Avatar addr={m.from} selected={selected} size={big ? 56 : 40} />
-          {big && m.identity && (
-            <BadgeMark identity={identities?.find((i) => i.id === m.identity!.identity_id)} address={m.identity.address} />
-          )}
-        </span>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <Group justify="space-between" wrap="nowrap" gap={8}>
-            <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
-              <Text fz={big ? 17 : 15} fw={m.seen ? 550 : 700} truncate c={m.seen ? 'var(--pm-text)' : undefined} style={m.seen ? { opacity: 0.88 } : undefined}>
-                {addrLabel(m.from)}
+        {!m.seen && <span className="pm-unread-dot" aria-hidden />}
+        {m.seen && <span className="pm-unread-spacer" aria-hidden />}
+        {big ? (
+          <>
+            <span onClick={stop(onToggle)} role="checkbox" aria-checked={selected} aria-label="Select" className="pm-avatar-wrap">
+              <Avatar addr={m.from} selected={selected} size={56} />
+              {m.identity && <BadgeMark identity={identities?.find((i) => i.id === m.identity!.identity_id)} address={m.identity.address} />}
+            </span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <Group justify="space-between" wrap="nowrap" gap={8}>
+                <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                  <Text className="pm-row-from" fz={17} fw={m.seen ? 500 : 700} truncate c="var(--pm-text)">
+                    {addrLabel(m.from)}
+                  </Text>
+                  {(m.thread_count ?? 1) > 1 && (
+                    <Text span fz={12} fw={600} c="var(--pm-text-3)" className="pm-num" style={{ flexShrink: 0 }}>
+                      {m.thread_count}
+                    </Text>
+                  )}
+                </Group>
+                <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }} className="pm-row-meta">
+                  {m.has_attachments && <IconPaperclip size={13} color="var(--pm-text-3)" />}
+                  {m.flagged && <IconStarFilled size={13} color="var(--pm-nav-icon)" />}
+                  <Text fz={14} fw={500} c="var(--pm-text-3)" className="pm-num">
+                    {listDate(m.date)}
+                  </Text>
+                </Group>
+              </Group>
+              <Text className="pm-row-snippet" fz={15} truncate mt={2} c="var(--pm-text-3)">
+                <span className="pm-row-subject" data-unread={!m.seen || undefined}>{m.subject || '(no subject)'}</span>
+                {m.preview ? <span className="pm-row-preview"> {m.preview}</span> : null}
               </Text>
-              {(m.thread_count ?? 1) > 1 && (
-                <Text span fz={13} fw={600} c="var(--pm-text-2)" className="pm-num" style={{ flexShrink: 0 }}>
-                  {m.thread_count}
-                </Text>
+            </div>
+          </>
+        ) : (
+          // Desktop: three-line row — sender/date, subject, two-line preview.
+          <>
+          <span onClick={stop(onToggle)} role="checkbox" aria-checked={selected} aria-label="Select" className="pm-avatar-wrap pm-crow-avatar">
+            <Avatar addr={m.from} selected={selected} size={38} />
+          </span>
+          <div className="pm-crow">
+            <div className="pm-crow-top">
+              <span className="pm-crow-from" data-unread={!m.seen || undefined}>{addrLabel(m.from)}</span>
+              {(m.thread_count ?? 1) > 1 && <span className="pm-crow-count pm-num">{m.thread_count}</span>}
+              <span className="pm-crow-meta">
+                {m.has_attachments && <IconPaperclip size={13} stroke={1.8} />}
+                {m.flagged && <IconStarFilled size={12} className="pm-crow-flag" />}
+                <span className="pm-num">{listDate(m.date)}</span>
+              </span>
+            </div>
+            <div className="pm-crow-mid">
+              <span className="pm-crow-subject" data-unread={!m.seen || undefined}>{m.subject || '(no subject)'}</span>
+              {m.identity && isAlias(identities?.find((i) => i.id === m.identity!.identity_id), m.identity.address) && (
+                <span className="pm-crow-to">{m.identity.address}</span>
               )}
-              {!big && m.identity && <IdentityPill match={m.identity} identities={identities} />}
-            </Group>
-            <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }} className="pm-row-meta">
-              {m.has_attachments && <IconPaperclip size={14} color="var(--pm-text-2)" />}
-              {m.flagged && <IconStarFilled size={14} color="var(--pm-text)" />}
-              <Text fz={big ? 14 : 13} fw={m.seen ? 500 : 600} c="var(--pm-text-2)" className="pm-num">
-                {listDate(m.date)}
-              </Text>
-              {!m.seen && <span className="pm-unread-dot" aria-hidden />}
-            </Group>
-          </Group>
-          <Text fz={big ? 15 : 13} truncate mt={big ? 2 : 3} c="var(--pm-text-2)">
-            <span style={{ color: 'var(--pm-text)', fontWeight: m.seen ? 450 : 600, opacity: m.seen ? 0.9 : 1 }}>{m.subject || '(no subject)'}</span>
-            {m.preview ? ` · ${m.preview}` : ''}
-          </Text>
-        </div>
+            </div>
+            {m.preview ? <div className="pm-crow-preview">{m.preview}</div> : null}
+          </div>
+          </>
+        )}
       </div>
     </div>
   );
+}
+
+/** Only worth a label when mail arrived via an alias or catch-all, not the mailbox's own address. */
+function isAlias(identity: Identity | undefined, address: string): boolean {
+  // unknown identity (list not loaded yet): stay quiet rather than label every row
+  if (!identity) return false;
+  return identity.wildcard || identity.email.toLowerCase() !== address.toLowerCase();
 }
 
 function BadgeMark({ identity, address }: { identity: Identity | undefined; address: string }) {

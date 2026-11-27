@@ -20,7 +20,9 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn init(data_dir: &Path) {
     let d = data_dir.join("media");
-    let _ = std::fs::create_dir_all(d.join("senders"));
+    let _ = std::fs::create_dir_all(d.join("senders-v2"));
+    // v1 cache (before ICO support) is no longer read
+    let _ = std::fs::remove_dir_all(d.join("senders"));
     let _ = DIR.set(d);
 }
 
@@ -88,6 +90,28 @@ pub fn square_png(bytes: &[u8], size: u32) -> AppResult<Vec<u8>> {
         .resize_exact(size, size, FilterType::Lanczos3);
     let mut out = Vec::new();
     img.to_rgba8()
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(|e| AppError::Internal(e.into()))?;
+    Ok(out)
+}
+
+/// Brand icon tile: the logo centred on white with some padding. Favicons are often a
+/// dark glyph on transparency (GitHub's octocat), which would vanish on a dark avatar.
+pub fn logo_png(bytes: &[u8], size: u32) -> AppResult<Vec<u8>> {
+    let img = decode(bytes)?;
+    let side = img.width().min(img.height());
+    let x = (img.width() - side) / 2;
+    let y = (img.height() - side) / 2;
+    let inner = (size as f32 * 0.72).round() as u32;
+    let logo = img
+        .crop_imm(x, y, side, side)
+        .resize_exact(inner, inner, FilterType::Lanczos3)
+        .to_rgba8();
+    let mut canvas = image::RgbaImage::from_pixel(size, size, image::Rgba([255, 255, 255, 255]));
+    let off = ((size - inner) / 2) as i64;
+    image::imageops::overlay(&mut canvas, &logo, off, off);
+    let mut out = Vec::new();
+    canvas
         .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
         .map_err(|e| AppError::Internal(e.into()))?;
     Ok(out)
@@ -173,12 +197,27 @@ pub(crate) fn valid_domain(d: &str) -> bool {
         })
 }
 
+/// The organisation's own domain: `mail.github.com` -> `github.com`,
+/// `email.bbc.co.uk` -> `bbc.co.uk` (two-letter country TLD with a generic second level).
+fn org_domain(domain: &str) -> String {
+    let parts: Vec<&str> = domain.split('.').collect();
+    if parts.len() <= 2 {
+        return domain.to_string();
+    }
+    let tld = parts[parts.len() - 1];
+    let sld = parts[parts.len() - 2];
+    let generic = ["co", "com", "net", "org", "ac", "gov", "edu", "or", "ne", "go"];
+    let take = if tld.len() == 2 && generic.contains(&sld) { 3 } else { 2 };
+    parts[parts.len() - take.min(parts.len())..].join(".")
+}
+
 pub fn sender_key(email: &str) -> String {
     hex::encode(Sha256::digest(email.trim().to_lowercase().as_bytes()))
 }
 
 fn cache_paths(key: &str) -> (PathBuf, PathBuf) {
-    let base = dir().join("senders");
+    // v2: ICO support + more icon sources; a new folder retries everything v1 missed
+    let base = dir().join("senders-v2");
     (
         base.join(format!("{key}.png")),
         base.join(format!("{key}.miss")),
@@ -204,6 +243,39 @@ async fn get(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
     (b.len() <= 2 * 1024 * 1024).then(|| b.to_vec())
 }
 
+/// GET from an address chosen by whoever sent the mail: every hop is resolved and refused
+/// if it points into a private network, and redirects are followed by hand (max 3).
+async fn get_untrusted(url: &str) -> Option<Vec<u8>> {
+    let mut url = url.to_string();
+    for _ in 0..4 {
+        if !url.starts_with("https://") {
+            return None;
+        }
+        let client = crate::automation::safe_client(&url, false).await.ok()?;
+        let res = client.get(&url).timeout(Duration::from_secs(5)).send().await.ok()?;
+        if res.status().is_redirection() {
+            let next = res.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+            url = url::Url::parse(&url).ok()?.join(next).ok()?.to_string();
+            continue;
+        }
+        if !res.status().is_success() || res.content_length().is_some_and(|l| l > 2 * 1024 * 1024) {
+            return None;
+        }
+        let b = res.bytes().await.ok()?;
+        return (b.len() <= 2 * 1024 * 1024).then(|| b.to_vec());
+    }
+    None
+}
+
+enum Source {
+    /// a picture of the person (Gravatar / Libravatar): fill the circle
+    Photo(String),
+    /// a brand icon from a fixed, trusted service
+    Logo(String),
+    /// a brand icon from the sender's own website
+    SiteLogo(String),
+}
+
 /// Returns a cached / freshly fetched avatar for a sender, or None.
 pub async fn sender_avatar(email: &str) -> Option<Vec<u8>> {
     let email = email.trim().to_lowercase();
@@ -226,34 +298,44 @@ pub async fn sender_avatar(email: &str) -> Option<Vec<u8>> {
         .user_agent(concat!("PeltyMail/", env!("CARGO_PKG_VERSION")))
         .build()
         .ok()?;
-    let mut urls = vec![
-        format!("https://gravatar.com/avatar/{key}?s=160&d=404"),
-        format!("https://seccdn.libravatar.org/avatar/{key}?s=160&d=404"),
+    let mut sources = vec![
+        Source::Photo(format!("https://gravatar.com/avatar/{key}?s=160&d=404")),
+        Source::Photo(format!("https://seccdn.libravatar.org/avatar/{key}?s=160&d=404")),
     ];
     if !FREEMAIL.contains(&domain) {
-        // the organisational domain: mail.github.com -> github.com
-        let parts: Vec<&str> = domain.split('.').collect();
-        let org = if parts.len() > 2 {
-            parts[parts.len() - 2..].join(".")
-        } else {
-            domain.to_string()
-        };
-        urls.push(format!("https://icons.duckduckgo.com/ip3/{org}.ico"));
+        let org = org_domain(domain);
+        // sharpest first: the site's own touch icon (usually 180 px), then favicon services
+        sources.push(Source::SiteLogo(format!("https://{org}/apple-touch-icon.png")));
+        sources.push(Source::Logo(format!("https://www.google.com/s2/favicons?domain={org}&sz=128")));
+        sources.push(Source::Logo(format!("https://icons.duckduckgo.com/ip3/{org}.ico")));
     }
+    // A sharp icon wins straight away; a small one (32–63 px) is kept as a fallback in case
+    // nothing better turns up. Below 32 px it looks too blurry scaled up.
     let mut out = None;
-    for u in urls {
-        if let Some(bytes) = get(&client, &u).await {
-            // tiny favicons look bad scaled up
-            if let Ok(img) = decode(&bytes) {
-                if img.width() >= 32 {
-                    if let Ok(png) = square_png(&bytes, 160) {
-                        out = Some(png);
-                        break;
-                    }
-                }
-            }
+    let mut fallback = None;
+    for src in sources {
+        let (bytes, logo) = match &src {
+            Source::Photo(u) => (get(&client, u).await, false),
+            Source::Logo(u) => (get(&client, u).await, true),
+            Source::SiteLogo(u) => (get_untrusted(u).await, true),
+        };
+        let Some(bytes) = bytes else { continue };
+        let Ok(img) = decode(&bytes) else { continue };
+        let side = img.width().min(img.height());
+        if side < 32 {
+            continue;
+        }
+        let png = if logo { logo_png(&bytes, 160) } else { square_png(&bytes, 160) };
+        let Ok(png) = png else { continue };
+        if side >= 64 || !logo {
+            out = Some(png);
+            break;
+        }
+        if fallback.is_none() {
+            fallback = Some(png);
         }
     }
+    let out = out.or(fallback);
     match &out {
         Some(png) => {
             let _ = save(&hit, png).await;
@@ -276,6 +358,42 @@ mod tests {
         assert!(!valid_domain("evil.com/../x"));
         assert!(!valid_domain("localhost"));
         assert!(!valid_domain("a..b"));
+    }
+
+    /// Hits the network: `cargo test live_sender_icons -- --ignored`
+    #[tokio::test]
+    #[ignore]
+    async fn live_sender_icons() {
+        let tmp = std::env::temp_dir().join(format!("pm-avatar-test-{}", std::process::id()));
+        init(&tmp);
+        for email in ["notifications@github.com", "no-reply@accounts.google.com", "noreply@jetbrains.com"] {
+            let png = sender_avatar(email).await;
+            println!("{email}: {}", png.as_ref().map(|b| format!("{} bytes", b.len())).unwrap_or("none".into()));
+            assert!(png.is_some(), "{email} has no icon");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn org_domains() {
+        assert_eq!(org_domain("github.com"), "github.com");
+        assert_eq!(org_domain("mail.github.com"), "github.com");
+        assert_eq!(org_domain("email.bbc.co.uk"), "bbc.co.uk");
+        assert_eq!(org_domain("noreply.example.de"), "example.de");
+    }
+
+    #[test]
+    fn logo_tile_is_white_padded_and_decodes_ico() {
+        // a 64x64 fully transparent icon, written as ICO
+        let img = DynamicImage::new_rgba8(64, 64);
+        let mut ico = Vec::new();
+        img.write_to(&mut Cursor::new(&mut ico), ImageFormat::Ico).unwrap();
+        let out = logo_png(&ico, 160).unwrap();
+        let back = image::load_from_memory(&out).unwrap().to_rgba8();
+        assert_eq!(back.dimensions(), (160, 160));
+        // corners are the white tile, the transparent logo shows white through it too
+        assert_eq!(back.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        assert_eq!(back.get_pixel(80, 80).0, [255, 255, 255, 255]);
     }
 
     #[test]

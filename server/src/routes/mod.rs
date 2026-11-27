@@ -7,6 +7,7 @@ pub mod events;
 pub mod identities;
 pub mod keys;
 pub mod mail;
+pub mod mcp;
 pub mod media;
 pub mod oauth;
 pub mod passkeys;
@@ -16,7 +17,7 @@ pub mod transfer;
 use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
-    http::{HeaderValue, header},
+    http::{HeaderValue, StatusCode, header},
     routing::{delete, get, post, put},
 };
 use serde_json::json;
@@ -57,6 +58,7 @@ pub fn router(state: AppState) -> Router {
         .route("/accounts/test", post(accounts::test))
         .route("/accounts/discover", get(accounts::discover))
         .route("/accounts/jmap", post(accounts::create_jmap))
+        .route("/accounts/order", put(accounts::reorder))
         .route(
             "/accounts/{id}",
             put(accounts::update).delete(accounts::delete),
@@ -81,6 +83,7 @@ pub fn router(state: AppState) -> Router {
         .route("/accounts/{id}/messages/{uid}/thread", get(mail::thread))
         .route("/accounts/{id}/snooze", post(mail::snooze))
         .route("/unified", get(mail::unified))
+        .route("/sync", get(mail::sync_status))
         .route(
             "/send",
             post(compose::send).layer(DefaultBodyLimit::max(40 * 1024 * 1024)),
@@ -241,4 +244,8 @@ fn v1() -> Router<AppState> {
         )
         .route("/outbox", get(compose::list_outbox))
         .route("/contacts", get(compose::contacts))
+        .route(
+            "/mcp",
+            post(mcp::handle).get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
 }

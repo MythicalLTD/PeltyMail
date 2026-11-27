@@ -139,12 +139,8 @@ export function SelfAvatar({ name, version, size = 40, src, plain }: { name?: st
 
 export function Group({ children, title, footer }: { children: ReactNode; title?: string; footer?: ReactNode }) {
   return (
-    <div>
-      {title && (
-        <Text className="pm-eyebrow" px={4} mb={8}>
-          {title}
-        </Text>
-      )}
+    <div className="pm-settings-group">
+      {title && <div className="pm-settings-group-title">{title}</div>}
       <div className="pm-card pm-group">{children}</div>
       {footer && (
         <Text size="sm" c="dimmed" px={4} mt={8}>
@@ -157,6 +153,7 @@ export function Group({ children, title, footer }: { children: ReactNode; title?
 
 export function ListRow({
   icon,
+  tint,
   title,
   subtitle,
   right,
@@ -166,6 +163,8 @@ export function ListRow({
   active,
 }: {
   icon?: ReactNode;
+  /** iOS Settings-style colored icon tile */
+  tint?: string;
   title: ReactNode;
   subtitle?: ReactNode;
   right?: ReactNode;
@@ -176,20 +175,24 @@ export function ListRow({
 }) {
   const Comp = onClick ? 'button' : 'div';
   return (
-    <Comp className="pm-listrow" onClick={onClick} data-active={active} type={onClick ? 'button' : undefined} style={{ cursor: onClick ? 'pointer' : 'default' }}>
-      {icon && <span className="pm-icontile">{icon}</span>}
-      <span style={{ flex: 1, minWidth: 0 }}>
-        <Text fz={15} truncate fw={danger ? 600 : 500}>
+    <Comp className="pm-listrow" onClick={onClick} data-active={active} data-danger={danger || undefined} type={onClick ? 'button' : undefined} style={{ cursor: onClick ? 'pointer' : 'default' }}>
+      {icon && (
+        <span className={tint ? 'pm-settings-icon' : 'pm-icontile'} style={tint ? { background: tint } : undefined}>
+          {icon}
+        </span>
+      )}
+      <span className="pm-listrow-text">
+        <Text className="pm-listrow-title" truncate fw={danger ? 600 : 400}>
           {title}
         </Text>
         {subtitle && (
-          <Text fz={13} c="dimmed" truncate>
+          <Text className="pm-listrow-sub" truncate>
             {subtitle}
           </Text>
         )}
       </span>
       {right}
-      {chevron && <IconChevronRight size={18} color="var(--pm-text-3)" style={{ flexShrink: 0 }} />}
+      {chevron && <IconChevronRight size={16} stroke={2} color="var(--pm-text-3)" style={{ flexShrink: 0, opacity: 0.55 }} />}
     </Comp>
   );
 }
@@ -248,30 +251,12 @@ export function Sheet({
 
 export function EmptyState({ icon, title, text, action }: { icon: ReactNode; title: string; text?: string; action?: ReactNode }) {
   return (
-    <Stack align="center" gap={12} py={56} px="lg" className="pm-rise">
-      <span
-        style={{
-          width: 64,
-          height: 64,
-          borderRadius: 999,
-          display: 'grid',
-          placeItems: 'center',
-          background: 'var(--pm-sunken)',
-          color: 'var(--pm-text-2)',
-        }}
-      >
-        {icon}
-      </span>
-      <Text fw={600} fz={17} ta="center">
-        {title}
-      </Text>
-      {text && (
-        <Text fz={15} c="dimmed" ta="center" maw={280}>
-          {text}
-        </Text>
-      )}
-      {action}
-    </Stack>
+    <div className="pm-empty pm-rise">
+      <span className="pm-empty-icon">{icon}</span>
+      <Text className="pm-empty-title">{title}</Text>
+      {text && <Text className="pm-empty-text">{text}</Text>}
+      {action ? <div className="pm-empty-action">{action}</div> : null}
+    </div>
   );
 }
 

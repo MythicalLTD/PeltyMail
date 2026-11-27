@@ -19,6 +19,27 @@ const SESSION_DAYS: i64 = 30;
 pub struct AuthUser {
     pub user: user::Model,
     pub session_id: i32,
+    /// `None` = browser session (full access). `Some` = API key scopes.
+    pub scopes: Option<Vec<String>>,
+}
+
+impl AuthUser {
+    pub fn has_scope(&self, need: &str) -> bool {
+        match &self.scopes {
+            None => true,
+            Some(s) => s.iter().any(|x| x == need),
+        }
+    }
+
+    pub fn require_scope(&self, need: &str) -> AppResult<()> {
+        if self.has_scope(need) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(format!(
+                "this API key is missing the \"{need}\" scope"
+            )))
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -58,6 +79,7 @@ impl FromRequestParts<AppState> for AuthUser {
         Ok(AuthUser {
             user,
             session_id: sess.id,
+            scopes: None,
         })
     }
 }
@@ -78,8 +100,12 @@ impl OptionalFromRequestParts<AppState> for AuthUser {
 }
 
 /// Scope a request needs when made with an API key (None = not allowed with keys).
+/// `"mcp"` means any valid key may hit the endpoint; tools enforce scopes themselves.
 pub fn required_scope(method: &axum::http::Method, path: &str) -> Option<&'static str> {
     let p = path.strip_prefix("/api/v1")?;
+    if method == axum::http::Method::POST && p == "/mcp" {
+        return Some("mcp");
+    }
     if method == axum::http::Method::GET {
         return Some("read");
     }
@@ -115,7 +141,14 @@ async fn api_key_user(parts: &Parts, state: &AppState, key: &str) -> Result<Auth
             "API keys only work on /api/v1 (see the API docs in Settings → API keys)".into(),
         )
     })?;
-    if !row.scopes.split(',').any(|s| s.trim() == need) {
+    let scopes: Vec<String> = row
+        .scopes
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if need != "mcp" && !scopes.iter().any(|s| s == need) {
         return Err(AppError::Forbidden(format!(
             "this API key is missing the \"{need}\" scope"
         )));
@@ -133,6 +166,7 @@ async fn api_key_user(parts: &Parts, state: &AppState, key: &str) -> Result<Auth
     Ok(AuthUser {
         user,
         session_id: 0,
+        scopes: Some(scopes),
     })
 }
 

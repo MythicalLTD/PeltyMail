@@ -408,50 +408,85 @@ export interface PrefetchProgress {
   total: number;
 }
 
+/** App-wide view of the download in progress (status bar), or null when idle. */
+export interface SyncActivity extends PrefetchProgress {
+  accountId: number;
+}
+
+let syncActivity: SyncActivity | null = null;
+const syncListeners = new Set<() => void>();
+
+function setSyncActivity(a: SyncActivity | null) {
+  syncActivity = a;
+  syncListeners.forEach((fn) => fn());
+}
+
+export function getSyncActivity(): SyncActivity | null {
+  return syncActivity;
+}
+
+export function subscribeSyncActivity(fn: () => void): () => void {
+  syncListeners.add(fn);
+  return () => {
+    syncListeners.delete(fn);
+  };
+}
+
 /** Download recent INBOX pages + message bodies for offline reading. */
 export async function prefetchInbox(
   accountId: number,
   pages = DEFAULT_PAGES,
   onProgress?: (p: PrefetchProgress) => void,
 ): Promise<{ messages: number; bodies: number }> {
-  await getKey();
-  let folderPath = 'INBOX';
+  const report = (p: PrefetchProgress) => {
+    setSyncActivity({ accountId, ...p });
+    onProgress?.(p);
+  };
   try {
-    const { folders } = await api.get<{ folders: Folder[] }>(`/accounts/${accountId}/folders`);
-    await putFolders(accountId, folders);
-    const inbox = folders.find((f) => f.special === 'inbox') || folders.find((f) => f.path.toUpperCase() === 'INBOX');
-    if (inbox) folderPath = inbox.path;
-  } catch (e) {
-    if (!isOfflineError(e)) throw e;
-    const cached = await getFolders(accountId);
-    if (!cached) throw e;
-  }
-
-  const uids: number[] = [];
-  for (let page = 0; page < pages; page++) {
-    onProgress?.({ phase: 'lists', done: page, total: pages });
-    const p = new URLSearchParams({ folder: folderPath, page: String(page), page_size: String(PAGE_SIZE), threads: 'true' });
-    const list = await api.get<MessagePage>(`/accounts/${accountId}/messages?${p}`);
-    await putListPage(accountId, folderPath, {}, list);
-    for (const m of list.messages) uids.push(m.uid);
-    if (!list.has_more) break;
-  }
-  onProgress?.({ phase: 'lists', done: pages, total: pages });
-
-  let bodies = 0;
-  await poolMap(uids, 3, async (uid, i) => {
-    onProgress?.({ phase: 'bodies', done: i, total: uids.length });
+    await getKey();
+    let folderPath = 'INBOX';
+    report({ phase: 'lists', done: 0, total: pages });
     try {
-      const detail = await api.get<Detail>(`/accounts/${accountId}/messages/${uid}?folder=${encodeURIComponent(folderPath)}`);
-      await putDetail(accountId, folderPath, detail);
-      bodies += 1;
-    } catch {
-      /* skip single failures */
+      const { folders } = await api.get<{ folders: Folder[] }>(`/accounts/${accountId}/folders`);
+      await putFolders(accountId, folders);
+      const inbox = folders.find((f) => f.special === 'inbox') || folders.find((f) => f.path.toUpperCase() === 'INBOX');
+      if (inbox) folderPath = inbox.path;
+    } catch (e) {
+      if (!isOfflineError(e)) throw e;
+      const cached = await getFolders(accountId);
+      if (!cached) throw e;
     }
-  });
-  onProgress?.({ phase: 'bodies', done: uids.length, total: uids.length });
 
-  await rememberPrefetch(accountId);
+    const uids: number[] = [];
+    for (let page = 0; page < pages; page++) {
+      report({ phase: 'lists', done: page, total: pages });
+      const p = new URLSearchParams({ folder: folderPath, page: String(page), page_size: String(PAGE_SIZE), threads: 'true' });
+      const list = await api.get<MessagePage>(`/accounts/${accountId}/messages?${p}`);
+      await putListPage(accountId, folderPath, {}, list);
+      for (const m of list.messages) uids.push(m.uid);
+      if (!list.has_more) break;
+    }
 
-  return { messages: uids.length, bodies };
+    // count finished downloads (3 run in parallel, so the start index would jump around)
+    let bodies = 0;
+    let finished = 0;
+    report({ phase: 'bodies', done: 0, total: uids.length });
+    await poolMap(uids, 3, async (uid) => {
+      try {
+        const detail = await api.get<Detail>(`/accounts/${accountId}/messages/${uid}?folder=${encodeURIComponent(folderPath)}`);
+        await putDetail(accountId, folderPath, detail);
+        bodies += 1;
+      } catch {
+        /* skip single failures */
+      }
+      finished += 1;
+      report({ phase: 'bodies', done: finished, total: uids.length });
+    });
+
+    await rememberPrefetch(accountId);
+
+    return { messages: uids.length, bodies };
+  } finally {
+    setSyncActivity(null);
+  }
 }
