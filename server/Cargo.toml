@@ -9,7 +9,7 @@ edition = "2024"
 aes-gcm = "0.10"
 ammonia = "4.2.5"
 anyhow = "1.0.105"
-argon2 = "0.5"
+argon2 = "0.6"
 async-imap = { version = "0.10", default-features = false, features = ["runtime-tokio"] }
 axum = { version = "0.8", features = ["macros"] }
 axum-extra = { version = "0.10", features = ["cookie"] }
