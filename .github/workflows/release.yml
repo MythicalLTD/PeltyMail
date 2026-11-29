@@ -38,7 +38,7 @@ jobs:
       nightly: ${{ steps.meta.outputs.nightly }}
       skip: ${{ steps.meta.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: meta
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,18 +78,18 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.14.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-dist
           path: web/dist
@@ -124,7 +124,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -132,7 +132,7 @@ jobs:
         with:
           workspaces: server
           key: ${{ matrix.target }}
-      - uses: mlugg/setup-zig@v1
+      - uses: mlugg/setup-zig@v2
         if: matrix.glibc
         with:
           version: 0.13.0
@@ -150,7 +150,7 @@ jobs:
             cargo build --release --locked --target ${{ matrix.target }}
           fi
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: web-dist
           path: web-dist
@@ -174,7 +174,7 @@ jobs:
             echo "file=dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-${{ matrix.target }}
           path: ${{ steps.pkg.outputs.file }}
@@ -201,10 +201,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: pkg-${{ matrix.target }}
           path: pkg
@@ -218,7 +218,7 @@ jobs:
         if: matrix.prefix
         run: /usr/bin/pgrep -q oahd || sudo softwareupdate --install-rosetta --agree-to-license
       # ARM only: i386 runs natively on the x86_64 runner (QEMU's i386 emulation lacks syscalls).
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         if: startsWith(matrix.docker, 'linux/arm')
         with:
           platforms: arm
@@ -236,8 +236,8 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: pkg-*-linux-*
           path: archives
@@ -248,7 +248,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           ARCHIVE_VERSION: ${{ needs.prepare.outputs.version }}
         run: ./scripts/build-packages.sh archives
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-packages
           path: |
@@ -275,14 +275,14 @@ jobs:
           - { image: "rockylinux:9",         arch: aarch64, glob: "*.aarch64.rpm", runner: ubuntu-24.04-arm }
           - { image: "opensuse/leap:15",     arch: x86_64,  glob: "*.x86_64.rpm" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-packages
           path: packages
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         if: startsWith(matrix.platform, 'linux/arm')
         with:
           platforms: arm
@@ -298,10 +298,10 @@ jobs:
     needs: [prepare, release]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: scripts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-packages
           path: packages
@@ -327,8 +327,8 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: pkg-*-linux-*
           path: pkgs
@@ -372,16 +372,16 @@ jobs:
           fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64,arm # linux/386 builds natively on the x86_64 runner
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: ctx
           platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/386
@@ -400,12 +400,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: pkg-*
           path: out
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-packages
           path: out
