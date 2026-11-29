@@ -19,6 +19,7 @@ mod outbox;
 mod push;
 mod routes;
 mod state;
+mod updater;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -40,6 +41,22 @@ use crate::{
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    updater::init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V" | "version") => {
+            println!("{}", updater::version_line());
+            return Ok(());
+        }
+        Some("--help" | "-h" | "help") => {
+            println!(
+                "{}\n\nUsage:\n  peltymail                 start the server\n  peltymail --version       print version, channel, commit and target\n  peltymail update [--check] [--channel stable|nightly]\n                            check for / install the latest release\n  peltymail update --rollback\n                            go back to the version before the last update",
+                updater::version_line()
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -49,10 +66,14 @@ async fn main() -> Result<()> {
         .init();
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    if args.first().map(String::as_str) == Some("update") {
+        return updater::cli(&args[1..]).await;
+    }
+
     let cfg = Config::from_env()?;
     tracing::info!(
-        "PeltyMail {} starting, public URL {}",
-        env!("CARGO_PKG_VERSION"),
+        "{} starting, public URL {}",
+        updater::version_line(),
         cfg.public_url
     );
 
@@ -88,19 +109,30 @@ async fn main() -> Result<()> {
         webauthn,
         ceremonies: Mutex::new(HashMap::new()),
         limiter: Mutex::new(HashMap::new()),
+        updater: updater::Updater::default(),
     });
 
     state.idle.start_all(&state).await;
     outbox::spawn_scheduler(state.clone());
+    updater::spawn(state.clone());
 
     let app = routes::router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.bind)
         .await
         .with_context(|| format!("cannot bind {}", cfg.bind))?;
     tracing::info!("listening on http://{}", cfg.bind);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown());
+    tokio::select! {
+        r = server => r?,
+        // Long-lived connections (live event streams) would hold a restart forever.
+        _ = async {
+            updater::restart_signal().await;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        } => tracing::info!("closing remaining connections for restart"),
+    }
+    if updater::restart_requested() {
+        updater::restart()?;
+    }
     Ok(())
 }
 
@@ -117,6 +149,6 @@ async fn shutdown() {
     };
     #[cfg(not(unix))]
     let term = std::future::pending::<()>();
-    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    tokio::select! { _ = ctrl_c => {}, _ = term => {}, _ = updater::restart_signal() => {} }
     tracing::info!("shutting down");
 }

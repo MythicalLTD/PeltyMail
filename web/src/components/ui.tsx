@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Drawer, Modal, Stack, Text, useComputedColorScheme } from '@mantine/core';
+import { Drawer, Modal, Text, useComputedColorScheme } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconChevronRight } from '@tabler/icons-react';
 import type { Addr, Identity, IdentityMatch } from '../lib/api';

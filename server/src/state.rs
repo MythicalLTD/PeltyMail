@@ -30,6 +30,7 @@ pub struct Inner {
     pub webauthn: Webauthn,
     pub ceremonies: Mutex<HashMap<String, (Instant, Ceremony)>>,
     pub limiter: Mutex<HashMap<String, (Instant, u32)>>,
+    pub updater: crate::updater::Updater,
 }
 
 pub enum Ceremony {

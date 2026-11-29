@@ -1,0 +1,43 @@
+name: Installers
+
+# After every published release, install it with scripts/install.sh / install.ps1
+# on each OS, exactly like a user would, and check that it starts.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  pull_request:
+    paths: [scripts/**]
+  workflow_dispatch:
+
+jobs:
+  install:
+    name: ${{ matrix.os }}
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh (nightly)
+        if: runner.os != 'Windows'
+        env:
+          PELTYMAIL_REPO: ${{ github.repository }}
+        run: sh scripts/install.sh --nightly --dir "$RUNNER_TEMP/pm"
+      - name: Start (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p smoke && cp -R "$RUNNER_TEMP/pm/." smoke/
+          .github/scripts/smoke.sh smoke
+      - name: install.ps1 (nightly)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install.ps1 -Nightly -Dir "$env:RUNNER_TEMP\pm" -Repo "${{ github.repository }}"
+      - name: Start (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p smoke && cp -R "$RUNNER_TEMP/pm/." smoke/
+          .github/scripts/smoke.sh smoke

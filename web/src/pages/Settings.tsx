@@ -48,6 +48,7 @@ import { PushCard, usePushState } from '../components/PushCard';
 import { AppFrame, useCurrentAccountId, useIsDesktop } from '../components/Shell';
 import { Circle, Group as RowGroup, ListRow, Sheet, IdentityMark } from '../components/ui';
 import { AvatarEditor } from '../components/AvatarEditor';
+import { UpdatesSection } from '../components/Updates';
 import { AppearancePage } from './Appearance';
 import { ApiKeysPage, ContactsPage, DataPage, RulesPage, TemplatesPage, WebhooksPage, useRules, useTemplates, useWebhooks } from './Automation';
 
@@ -77,7 +78,7 @@ const NAV: NavItem[] = [
   { key: 'contacts', title: 'Contacts', tint: '#ac8e68', icon: IconAddressBook, group: 'Automation', terms: 'people' },
   { key: 'data', title: 'Import & export', tint: '#636366', icon: IconTransfer, group: 'Automation', terms: 'eml mbox backup' },
   { key: 'api', title: 'API keys', tint: '#ff453a', icon: IconApi, group: 'Automation', terms: 'rest mcp cursor token' },
-  { key: 'server', title: 'Server', tint: '#8e8e93', icon: IconServer, group: 'Admin', admin: true, terms: 'users registration' },
+  { key: 'server', title: 'Server', tint: '#8e8e93', icon: IconServer, group: 'Admin', admin: true, terms: 'users registration updates version nightly restart' },
 ];
 
 /** macOS System Settings-style section list (desktop). */
@@ -907,6 +908,7 @@ function ServerPage() {
           }
         />
       </RowGroup>
+      <UpdatesSection />
       <RowGroup title="Users">
         {users.map((u) => (
           <ListRow

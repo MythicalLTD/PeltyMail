@@ -29,6 +29,7 @@ WORKDIR /app
 COPY --from=server /src/target/release/peltymail /app/peltymail
 COPY --from=web /web/dist /app/web
 ENV PELTYMAIL_BIND=0.0.0.0:8080 \
+    PELTYMAIL_SELF_UPDATE=false \
     PELTYMAIL_DATA_DIR=/data \
     PELTYMAIL_WEB_DIR=/app/web \
     RUST_LOG=peltymail=info

@@ -1,0 +1,50 @@
+name: Cleanup
+
+# Keeps the container registry tidy: removes old ghcr.io/<repo>:nightly-<sha> images,
+# keeping the newest ones. Release tags (x.y.z, latest, nightly) are never touched.
+on:
+  schedule:
+    - cron: "0 6 * * 0" # Sundays 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: "Number of nightly-<sha> images to keep"
+        default: "14"
+      dry_run:
+        description: "Only list what would be deleted"
+        type: boolean
+        default: false
+
+permissions:
+  packages: write
+
+jobs:
+  nightly-images:
+    name: Prune old nightly images
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ${{ inputs.keep || '14' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: ${{ github.event.repository.name }}
+        run: |
+          base="orgs/$OWNER"
+          gh api "$base" >/dev/null 2>&1 || base="users/$OWNER"
+          url="$base/packages/container/$PACKAGE/versions"
+          if ! gh api "$url?per_page=1" >/dev/null 2>&1; then
+            echo "No container package $PACKAGE yet, nothing to do."
+            exit 0
+          fi
+          # Versions whose tags are ALL nightly-<sha> (newest first), minus the ones we keep.
+          gh api --paginate "$url?per_page=100" --jq '
+            .[] | select((.metadata.container.tags | length) > 0)
+                | select(all(.metadata.container.tags[]; startswith("nightly-")))
+                | "\(.id) \(.metadata.container.tags | join(","))"' \
+            | tail -n +"$((KEEP + 1))" > prune.txt || true
+          if [[ ! -s prune.txt ]]; then echo "Nothing to prune."; exit 0; fi
+          while read -r id tags; do
+            echo "delete $tags ($id)"
+            [[ "$DRY_RUN" == "true" ]] || gh api -X DELETE "$url/$id"
+          done < prune.txt
