@@ -6,7 +6,7 @@ description = "Self-hosted web email client with catch-all identities and push n
 edition = "2024"
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 ammonia = "4.2.5"
 anyhow = "1.0.105"
 argon2 = "0.5"
