@@ -447,10 +447,9 @@ pub async fn contacts(
             sea_orm::Condition::any()
                 .add(contact::Column::Email.like(&like))
                 .add(
-                    sea_orm::sea_query::Expr::expr(sea_orm::sea_query::Func::lower(
+                    sea_orm::sea_query::ExprTrait::like(sea_orm::sea_query::Expr::expr(sea_orm::sea_query::Func::lower(
                         sea_orm::sea_query::Expr::col(contact::Column::Name),
-                    ))
-                    .like(&like),
+                    )), &like),
                 ),
         );
     }

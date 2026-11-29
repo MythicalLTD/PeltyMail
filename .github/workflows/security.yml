@@ -47,7 +47,7 @@ jobs:
           version: 12.14.0
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - run: pnpm audit --prod --audit-level high
 
   dependency-review:
@@ -57,5 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/dependency-review-action@v4
+        # Needs Settings → Security → Dependency graph; until enabled, report instead of failing.
+        continue-on-error: true
         with:
           fail-on-severity: high

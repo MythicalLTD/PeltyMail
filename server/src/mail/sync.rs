@@ -415,7 +415,7 @@ async fn sync_folder(
                     .do_nothing()
                     .to_owned(),
                 )
-                .do_nothing()
+                .try_insert()
                 .exec(&state.db)
                 .await?;
             changed = true;

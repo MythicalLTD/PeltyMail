@@ -6,7 +6,7 @@ use axum::{
 };
 use chrono::Utc;
 use futures::TryStreamExt;
-use rand::RngCore;
+use rand::Rng;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter,
     QueryOrder,
@@ -488,7 +488,7 @@ async fn owned_webhook(state: &AppState, user_id: i32, id: i32) -> AppResult<web
 
 fn new_secret() -> String {
     let mut b = [0u8; 24];
-    rand::thread_rng().fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     format!("whsec_{}", hex::encode(b))
 }
 

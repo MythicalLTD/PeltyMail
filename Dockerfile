@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- web (React + Vite, pnpm) -------------------------------------------
-FROM node:24-bookworm-slim AS web
+FROM node:26-bookworm-slim AS web
 WORKDIR /web
 # Same pnpm as CI and the lockfile (corepack would pick a different version).
 RUN npm install -g pnpm@12.14.0
