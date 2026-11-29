@@ -225,7 +225,9 @@ jobs:
       - name: Run
         run: |
           if [[ -n "${{ matrix.docker }}" ]]; then
-            docker run --rm --platform ${{ matrix.docker }} -v "$PWD:/w" -w /w debian:bookworm-slim \
+            # i386: Docker's seccomp profile blocks the 32-bit socket syscalls on the runner.
+            extra=""; [[ "${{ matrix.docker }}" == linux/386 ]] && extra="--security-opt seccomp=unconfined"
+            docker run --rm --platform ${{ matrix.docker }} $extra -v "$PWD:/w" -w /w debian:bookworm-slim \
               bash .github/scripts/smoke.sh "$DIR"
           else
             .github/scripts/smoke.sh "$DIR" "${{ matrix.prefix }}"
@@ -290,7 +292,9 @@ jobs:
         run: |
           pkg=$(ls packages/${{ matrix.glob }} | head -n1)
           echo "Testing $pkg"
-          docker run --rm ${{ matrix.platform && format('--platform {0}', matrix.platform) || '' }} \
+          # i386: Docker's seccomp profile blocks the 32-bit socket syscalls on the runner.
+          extra=""; [[ "${{ matrix.platform }}" == linux/386 ]] && extra="--security-opt seccomp=unconfined"
+          docker run --rm ${{ matrix.platform && format('--platform {0}', matrix.platform) || '' }} $extra \
             -v "$PWD:/w" -w /w "${{ matrix.image }}" bash .github/scripts/package-test.sh "$pkg"
 
   apt:
