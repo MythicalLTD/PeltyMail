@@ -41,6 +41,8 @@ pub struct Prefs {
     pub confirm_delete: bool,
     /// "dark" | "light" | "auto" (follow the device)
     pub theme: String,
+    /// accent color slug: blue | teal | green | orange | pink | purple | red | graphite
+    pub accent: String,
     /// desktop sidebar width in px
     pub sidebar_width: i32,
     /// accounts folded shut in the sidebar
@@ -62,6 +64,7 @@ pub struct PrefsInput {
     remote_avatars: Option<bool>,
     confirm_delete: Option<bool>,
     theme: Option<String>,
+    accent: Option<String>,
     sidebar_width: Option<i32>,
     collapsed_accounts: Option<Vec<i32>>,
     last_account: Option<i32>,
@@ -69,6 +72,7 @@ pub struct PrefsInput {
 }
 
 const THEMES: &[&str] = &["dark", "light", "auto"];
+const ACCENTS: &[&str] = &["blue", "teal", "green", "orange", "pink", "purple", "red", "graphite"];
 pub const SIDEBAR_MIN: i32 = 200;
 pub const SIDEBAR_MAX: i32 = 420;
 
@@ -141,6 +145,10 @@ async fn user_prefs_raw(state: &AppState, user_id: i32) -> Prefs {
             .await
             .filter(|t| THEMES.contains(&t.as_str()))
             .unwrap_or_else(|| "dark".into()),
+        accent: get("accent")
+            .await
+            .filter(|a| ACCENTS.contains(&a.as_str()))
+            .unwrap_or_else(|| "blue".into()),
         sidebar_width: get("sidebar_width")
             .await
             .and_then(|v| v.parse().ok())
@@ -215,6 +223,12 @@ pub async fn put_prefs(
             return Err(AppError::BadRequest("unknown theme".into()));
         }
         state.set_setting(&key(user.id, "theme"), &t).await?;
+    }
+    if let Some(a) = p.accent {
+        if !ACCENTS.contains(&a.as_str()) {
+            return Err(AppError::BadRequest("unknown accent".into()));
+        }
+        state.set_setting(&key(user.id, "accent"), &a).await?;
     }
     if let Some(w) = p.sidebar_width {
         state

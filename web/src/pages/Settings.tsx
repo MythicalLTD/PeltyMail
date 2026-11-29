@@ -66,7 +66,7 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { key: '', title: 'General', tint: '#8e8e93', icon: IconSettings, group: 'You', terms: 'undo send delete confirm profile avatar' },
-  { key: 'appearance', title: 'Appearance', tint: '#bf5af2', icon: IconPalette, group: 'You', terms: 'theme dark light floating background' },
+  { key: 'appearance', title: 'Appearance', tint: '#bf5af2', icon: IconPalette, group: 'You', terms: 'theme dark light floating accent color style' },
   { key: 'notifications', title: 'Notifications', tint: '#ff9f0a', icon: IconBell, group: 'You', terms: 'push devices' },
   { key: 'security', title: 'Passkeys & password', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in' },
   { key: 'accounts', title: 'Accounts', tint: '#0a84ff', icon: IconInbox, group: 'Mail', terms: 'mailbox imap gmail connect' },
@@ -310,7 +310,7 @@ function Overview() {
           tint="#bf5af2"
           icon={<IconPalette size={17} stroke={1.75} color="#fff" />}
           title="Appearance"
-          subtitle={`${prefs?.style === 'float' ? 'Floating' : 'Mail'} · ${colorScheme === 'auto' ? 'System' : colorScheme === 'dark' ? 'Dark' : 'Light'}`}
+          subtitle={`${prefs?.style === 'float' ? 'Floating' : 'Mail'} · ${colorScheme === 'auto' ? 'System' : colorScheme === 'dark' ? 'Dark' : 'Light'} · ${(prefs?.accent ?? 'blue').replace(/^./, (c) => c.toUpperCase())}`}
           onClick={() => navigate('/settings/appearance')}
         />
       </RowGroup>
