@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
 
 # ---- web (React + Vite, pnpm) -------------------------------------------
-FROM node:22-bookworm-slim AS web
+FROM node:24-bookworm-slim AS web
 WORKDIR /web
-RUN corepack enable
-COPY web/package.json web/pnpm-lock.yaml ./
+# Same pnpm as CI and the lockfile (corepack would pick a different version).
+RUN npm install -g pnpm@12.14.0
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build

@@ -30,7 +30,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: cargo audit --file server/Cargo.lock
+      # Ignored advisories (with reasons) live in server/.cargo/audit.toml
+      - run: cargo audit
+        working-directory: server
 
   pnpm-audit:
     name: Web dependencies (npm advisories)

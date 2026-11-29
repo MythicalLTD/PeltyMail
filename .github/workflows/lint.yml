@@ -17,14 +17,16 @@ jobs:
   rustfmt:
     name: rustfmt
     runs-on: ubuntu-latest
-    # Advisory until the codebase is formatted once with `cargo fmt`; then drop this line.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - run: cargo fmt --manifest-path server/Cargo.toml --check
+      # Advisory until the codebase is formatted once with `cargo fmt`; then drop the `||` part.
+      - run: |
+          cargo fmt --manifest-path server/Cargo.toml --check \
+            || echo "::warning::Rust code is not rustfmt-formatted; run 'cargo fmt' in server/"
+
 
   clippy:
     name: clippy
@@ -67,4 +69,5 @@ jobs:
       - name: Lint GitHub workflows
         run: |
           bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
-          ./actionlint -color -shellcheck=
+          # GitHub annotation format, so errors show on the run page without reading logs.
+          ./actionlint -shellcheck= -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Message}}{{"\n"}}{{end}}'
