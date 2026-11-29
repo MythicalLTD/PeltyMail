@@ -507,7 +507,7 @@ function IdentitiesPage() {
               <ListRow
                 key={i.id}
                 icon={
-                  <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={24} />
+                  <IdentityMark identity={i} address={i.email.replaceAll('*', 'x')} size={24} />
                 }
                 title={i.email}
                 subtitle={[i.name || 'No sender name', i.wildcard ? 'every address' : null, i.is_default ? 'default' : null].filter(Boolean).join(' · ')}

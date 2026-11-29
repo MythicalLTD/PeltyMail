@@ -437,7 +437,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
             <div className="pm-compose-field">
               <label>From</label>
               <UnstyledButton onClick={() => setPicker(true)} className="pm-compose-from" aria-label="From">
-                {identity && <IdentityMark identity={identity} address={identity.email.replace('*', 'x')} size={22} />}
+                {identity && <IdentityMark identity={identity} address={identity.email.replaceAll('*', 'x')} size={22} />}
                 <Text fz={15} truncate style={{ flex: 1 }}>
                   {identity ? (identity.name ? `${identity.name} · ${identity.email}` : identity.email) : 'Choose sender'}
                 </Text>
@@ -653,7 +653,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                     <ListRow
                       key={i.id}
                       icon={
-                        <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={24} />
+                        <IdentityMark identity={i} address={i.email.replaceAll('*', 'x')} size={24} />
                       }
                       title={i.email}
                       subtitle={i.name || undefined}

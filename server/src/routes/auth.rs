@@ -265,7 +265,9 @@ pub async fn update_profile(
     if let Some(new) = &input.new_password {
         validate_password(new)?;
         if let Some(hash) = &user.password_hash {
-            let cur = input.current_password.as_deref().unwrap_or("");
+            let Some(cur) = input.current_password.as_deref() else {
+                return Err(AppError::bad("enter your current password"));
+            };
             if !crypto::verify_password(cur, hash) {
                 return Err(AppError::bad("current password is wrong"));
             }

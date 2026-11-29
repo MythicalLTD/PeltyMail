@@ -364,7 +364,7 @@ export function Sidebar() {
                 data-active={currentTo === i.email}
                 onClick={() => navigate(`/mail/${i.account_id}/INBOX?to=${encodeURIComponent(i.email)}`)}
               >
-                <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={18} />
+                <IdentityMark identity={i} address={i.email.replaceAll('*', 'x')} size={18} />
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.email}</span>
               </button>
             ))}
