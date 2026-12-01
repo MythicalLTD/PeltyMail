@@ -15,6 +15,7 @@ pub mod passkeys;
 pub mod push;
 pub mod transfer;
 pub mod twofa;
+pub mod update;
 
 use axum::{
     Json, Router,
@@ -239,6 +240,12 @@ pub fn router(state: AppState) -> Router {
             post(admin::resend_invite),
         )
         .route("/admin/invites/{id}", delete(admin::delete_invite))
+        .route("/admin/update", get(update::status))
+        .route("/admin/update/settings", put(update::put_settings))
+        .route("/admin/update/check", post(update::check))
+        .route("/admin/update/apply", post(update::apply))
+        .route("/admin/update/rollback", post(update::rollback))
+        .route("/admin/restart", post(update::restart))
         .nest("/v1", v1())
         .fallback(|| async { crate::error::AppError::NotFound })
         .layer(SetResponseHeaderLayer::overriding(

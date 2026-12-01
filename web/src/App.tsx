@@ -9,6 +9,7 @@ import {
   useStatus,
 } from './hooks/data';
 import { ComposeProvider } from './components/Compose';
+import { allowNativeContextMenu } from './components/ContextMenu';
 import { OAuthResult } from './components/OAuth';
 import { OutboxPage, SnoozedPage } from './pages/Queues';
 import { InviteAcceptPage, LoginPage, SetupPage, VerifyEmailPage, VerifyGate } from './pages/AuthPages';
@@ -106,7 +107,12 @@ export function App() {
     <>
       <Backdrop />
       <TitleBar />
-      <div className="pm-app">
+      <div
+        className="pm-app"
+        onContextMenu={(e) => {
+          if (!allowNativeContextMenu(e.target)) e.preventDefault();
+        }}
+      >
         <Screens />
       </div>
     </>

@@ -2,7 +2,7 @@
 # Then open https://your-domain (push notifications and passkeys need HTTPS).
 services:
   peltymail:
-    image: peltymail:latest  # or ghcr.io/<your-org>/peltymail once published
+    image: ghcr.io/mythicalltd/peltymail:latest  # or :nightly; remove "build: ." to only pull
     build: .
     restart: unless-stopped
     ports:

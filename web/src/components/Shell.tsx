@@ -10,6 +10,7 @@ import {
   IconArchive,
   IconAt,
   IconBell,
+  IconCopy,
   IconLayoutList,
   IconMail,
   IconShare2,
@@ -22,6 +23,7 @@ import {
   IconMoon,
   IconPencilPlus,
   IconPlus,
+  IconRefresh,
   IconSearch,
   IconSend,
   IconChevronDown,
@@ -35,8 +37,10 @@ import { api, type Account, type Folder } from '../lib/api';
 import { encodeFolder } from '../lib/format';
 import { SyncStatus } from './SyncStatus';
 import { DISMISS, LOCAL, prefsSynced, putPrefs, writeLocal } from '../lib/userPrefs';
-import { useAccounts, useFolders, useIdentities, useMe, useOutbox, usePrefs, useSavePrefs, useSnoozed } from '../hooks/data';
+import { keys, useAccounts, useFolders, useIdentities, useMe, useOutbox, usePrefs, useSavePrefs, useSnoozed } from '../hooks/data';
+import { applyLook } from './Backdrop';
 import { useCompose } from './Compose';
+import { ContextMenu, useContextMenu } from './ContextMenu';
 import { ListRow, Logo, Sheet, IdentityMark, SelfAvatar } from './ui';
 import { PushCard, usePushState } from './PushCard';
 import { getOfflineStatus, subscribeOfflineStatus, type OfflineStatus } from '../lib/offline';
@@ -208,14 +212,35 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
   const params = useParams();
   const [search] = useSearchParams();
   const navigate = useNavigate();
+  const qc = useQueryClient();
+  const compose = useCompose();
   const active = Number(params.accountId) === account.id ? (params.folder ? decodeURIComponent(params.folder) : undefined) : undefined;
   const { collapsed, toggle } = useAccountCollapsed(account.id, active !== undefined);
   const visible = folders.filter((f) => f.selectable && f.path !== 'Snoozed');
   const unread = visible.reduce((n, f) => n + (f.unread || 0), 0);
+
+  const accountMenu = useContextMenu();
+  const folderMenu = useContextMenu();
+  const [ctxFolder, setCtxFolder] = useState<Folder | null>(null);
+
+  const openFolder = (f: Folder) => navigate(`/mail/${account.id}/${encodeFolder(f.path)}`);
+  const refreshFolders = () => {
+    void qc.invalidateQueries({ queryKey: keys.folders(account.id) });
+    notifications.show({ message: 'Refreshing folders…', color: 'gray', autoClose: 1500 });
+  };
+  const copyPath = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+      notifications.show({ message: 'Folder path copied', color: 'teal', autoClose: 1500 });
+    } catch {
+      notifications.show({ message: 'Could not copy', color: 'red', autoClose: 2000 });
+    }
+  };
+
   return (
     <Stack gap={2}>
       {showName && (
-        <div className="pm-account-head">
+        <div className="pm-account-head" onContextMenu={accountMenu.open}>
           <UnstyledButton className="pm-account-toggle" onClick={toggle} aria-expanded={!collapsed} aria-label={collapsed ? 'Expand mailbox' : 'Collapse mailbox'} title={collapsed ? 'Expand' : 'Collapse'}>
             <IconChevronDown size={14} stroke={2} style={{ transform: collapsed ? 'rotate(-90deg)' : undefined, transition: 'transform 150ms' }} />
           </UnstyledButton>
@@ -236,7 +261,11 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
               className="pm-navitem"
               data-active={active === f.path && !search.get('to')}
               style={{ paddingLeft: 10 + depth * 14 }}
-              onClick={() => navigate(`/mail/${account.id}/${encodeFolder(f.path)}`)}
+              onClick={() => openFolder(f)}
+              onContextMenu={(e) => {
+                setCtxFolder(f);
+                folderMenu.open(e);
+              }}
             >
               <Icon size={17} stroke={1.6} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.special === 'inbox' ? 'Inbox' : f.name}</span>
@@ -244,6 +273,97 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
             </button>
           );
         })}
+
+      <ContextMenu opened={accountMenu.opened} onChange={accountMenu.setOpened} pos={accountMenu.pos} width={220}>
+        <Menu.Item
+          leftSection={<IconChevronDown size={16} stroke={1.75} style={{ transform: collapsed ? 'rotate(-90deg)' : undefined }} />}
+          onClick={() => {
+            accountMenu.close();
+            toggle();
+          }}
+        >
+          {collapsed ? 'Expand' : 'Collapse'}
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconPencilPlus size={16} stroke={1.75} />}
+          onClick={() => {
+            accountMenu.close();
+            compose({ mode: 'new', accountId: account.id });
+          }}
+        >
+          Compose
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconRefresh size={16} stroke={1.75} />}
+          onClick={() => {
+            accountMenu.close();
+            refreshFolders();
+          }}
+        >
+          Refresh folders
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Item
+          leftSection={<IconSettings size={16} stroke={1.75} />}
+          onClick={() => {
+            accountMenu.close();
+            navigate('/settings/accounts');
+          }}
+        >
+          Account settings
+        </Menu.Item>
+      </ContextMenu>
+
+      <ContextMenu opened={folderMenu.opened} onChange={folderMenu.setOpened} pos={folderMenu.pos} width={220}>
+        <Menu.Item
+          leftSection={<IconFolder size={16} stroke={1.75} />}
+          onClick={() => {
+            if (!ctxFolder) return;
+            folderMenu.close();
+            openFolder(ctxFolder);
+          }}
+        >
+          Open
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconPencilPlus size={16} stroke={1.75} />}
+          onClick={() => {
+            folderMenu.close();
+            compose({ mode: 'new', accountId: account.id });
+          }}
+        >
+          Compose
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconRefresh size={16} stroke={1.75} />}
+          onClick={() => {
+            folderMenu.close();
+            refreshFolders();
+          }}
+        >
+          Refresh folders
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconCopy size={16} stroke={1.75} />}
+          onClick={() => {
+            if (!ctxFolder) return;
+            folderMenu.close();
+            void copyPath(ctxFolder.path);
+          }}
+        >
+          Copy path
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Item
+          leftSection={<IconSettings size={16} stroke={1.75} />}
+          onClick={() => {
+            folderMenu.close();
+            navigate('/settings/accounts');
+          }}
+        >
+          Account settings
+        </Menu.Item>
+      </ContextMenu>
     </Stack>
   );
 }
@@ -366,7 +486,7 @@ export function Sidebar() {
                 data-active={currentTo === i.email}
                 onClick={() => navigate(`/mail/${i.account_id}/INBOX?to=${encodeURIComponent(i.email)}`)}
               >
-                <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={18} />
+                <IdentityMark identity={i} address={i.email.replaceAll('*', 'x')} size={18} />
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.email}</span>
               </button>
             ))}
@@ -717,6 +837,8 @@ export function ThemeColorSync() {
     const color = scheme === 'dark' ? '#1c1c1e' : '#f2f2f7';
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
     document.documentElement.style.background = color;
+    // Accent hues differ for light/dark — re-apply from the cached look.
+    applyLook({});
   }, [scheme, wco]);
   return null;
 }

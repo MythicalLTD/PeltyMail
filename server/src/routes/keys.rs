@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
 };
 use chrono::Utc;
-use rand::RngCore;
+use rand::Rng;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, QueryOrder,
 };
@@ -99,7 +99,7 @@ pub async fn create(
         return Err(AppError::BadRequest("pick at least one permission".into()));
     }
     let mut b = [0u8; 24];
-    rand::thread_rng().fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     let key = format!("pm_{}", hex::encode(b));
     let row = api_key::ActiveModel {
         user_id: Set(user.id),

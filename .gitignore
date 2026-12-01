@@ -6,3 +6,5 @@
 .env
 *.db
 secret.key
+/build
+/dist

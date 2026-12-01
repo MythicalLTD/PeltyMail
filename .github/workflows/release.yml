@@ -1,0 +1,465 @@
+name: Release
+
+# Nightly:  every night at 02:00 UTC (skipped when nothing changed) or manually.
+#           Published as the rolling "nightly" pre-release + ghcr.io/<repo>:nightly.
+# Stable:   push a tag like v0.2.0  ->  GitHub release v0.2.0 + ghcr.io/<repo>:0.2.0 / :latest.
+#
+# Every platform is built on its own runner (one job per target).
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build nightly even if nothing changed since the last one"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_version: ${{ steps.meta.outputs.build_version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      nightly: ${{ steps.meta.outputs.nightly }}
+      skip: ${{ steps.meta.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo_version=$(grep -m1 '^version' server/Cargo.toml | cut -d'"' -f2)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+            {
+              echo "version=$version"
+              echo "build_version=$version"
+              echo "tag=$GITHUB_REF_NAME"
+              echo "nightly=false"
+              echo "skip=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "version=nightly"
+            echo "build_version=$cargo_version-nightly.$(date -u +%Y%m%d)"
+            echo "tag=nightly"
+            echo "nightly=true"
+          } >> "$GITHUB_OUTPUT"
+          last=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
+          if [[ "$last" == "$GITHUB_SHA" && "${{ inputs.force }}" != "true" ]]; then
+            echo "Nightly already built for $GITHUB_SHA, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  web:
+    name: Web bundle
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.14.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [prepare, web]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ---- Linux: built with cargo-zigbuild against glibc 2.28, so one binary runs on
+          #      Debian 10+, Ubuntu 18.04+, RHEL/Rocky/Alma 8+, Fedora, Raspberry Pi OS…
+          - { target: x86_64-unknown-linux-gnu,      os: ubuntu-latest,    glibc: "2.28" }
+          - { target: aarch64-unknown-linux-gnu,     os: ubuntu-24.04-arm, glibc: "2.28" }
+          - { target: i686-unknown-linux-gnu,        os: ubuntu-latest,    glibc: "2.28" }
+          - { target: armv7-unknown-linux-gnueabihf, os: ubuntu-latest,    glibc: "2.28" }
+          # ---- macOS (Intel is cross-compiled on Apple Silicon; macOS has no 32-bit)
+          - { target: aarch64-apple-darwin,          os: macos-latest }
+          - { target: x86_64-apple-darwin,           os: macos-latest }
+          # ---- Windows (ARM64 cross-compiled on x64; ring uses the preinstalled clang)
+          - { target: x86_64-pc-windows-msvc,        os: windows-latest }
+          - { target: i686-pc-windows-msvc,          os: windows-latest }
+          - { target: aarch64-pc-windows-msvc,       os: windows-latest }
+    env:
+      # Embedded into the binary, used by `peltymail --version` and the self-updater.
+      PELTYMAIL_BUILD_CHANNEL: ${{ needs.prepare.outputs.nightly == 'true' && 'nightly' || 'stable' }}
+      PELTYMAIL_BUILD_VERSION: ${{ needs.prepare.outputs.build_version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          key: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+        if: matrix.glibc
+        with:
+          version: 0.13.0
+      - uses: taiki-e/install-action@v2
+        if: matrix.glibc
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build
+        working-directory: server
+        run: |
+          if [[ -n "${{ matrix.glibc }}" ]]; then
+            cargo zigbuild --release --locked --target ${{ matrix.target }}.${{ matrix.glibc }}
+          else
+            cargo build --release --locked --target ${{ matrix.target }}
+          fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web-dist
+
+      - name: Package
+        id: pkg
+        run: |
+          name="peltymail-${{ needs.prepare.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          bin=peltymail
+          [[ "${{ matrix.target }}" == *windows* ]] && bin=peltymail.exe
+          cp "server/target/${{ matrix.target }}/release/$bin" "dist/$name/"
+          cp -r web-dist "dist/$name/web"
+          cp .env.example LICENSE README.md "dist/$name/"
+          cd dist
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+            echo "file=dist/$name.zip" >> "$GITHUB_OUTPUT"
+          else
+            tar czf "$name.tar.gz" "$name"
+            echo "file=dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-${{ matrix.target }}
+          path: ${{ steps.pkg.outputs.file }}
+          retention-days: 7
+
+  smoke:
+    name: Smoke test ${{ matrix.target }}
+    needs: [prepare, build]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu,      os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu,     os: ubuntu-24.04-arm }
+          - { target: i686-unknown-linux-gnu,        os: ubuntu-latest, docker: linux/386 }
+          - { target: armv7-unknown-linux-gnueabihf, os: ubuntu-latest, docker: linux/arm/v7 }
+          - { target: aarch64-apple-darwin,          os: macos-latest }
+          - { target: x86_64-apple-darwin,           os: macos-latest, prefix: arch -x86_64 }
+          - { target: x86_64-pc-windows-msvc,        os: windows-latest }
+          - { target: i686-pc-windows-msvc,          os: windows-latest }
+          - { target: aarch64-pc-windows-msvc,       os: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg-${{ matrix.target }}
+          path: pkg
+      - name: Extract
+        run: |
+          mkdir x
+          f=$(ls pkg/*)
+          if [[ $f == *.zip ]]; then 7z x -ox "$f" > /dev/null; else tar xzf "$f" -C x; fi
+          echo "DIR=x/peltymail-${{ needs.prepare.outputs.version }}-${{ matrix.target }}" >> "$GITHUB_ENV"
+      - name: Install Rosetta
+        if: matrix.prefix
+        run: /usr/bin/pgrep -q oahd || sudo softwareupdate --install-rosetta --agree-to-license
+      # ARM only: i386 runs natively on the x86_64 runner (QEMU's i386 emulation lacks syscalls).
+      - uses: docker/setup-qemu-action@v4
+        if: startsWith(matrix.docker, 'linux/arm')
+        with:
+          platforms: arm
+      - name: Run
+        run: |
+          if [[ -n "${{ matrix.docker }}" ]]; then
+            # i386: Docker's seccomp profile blocks the 32-bit socket syscalls on the runner.
+            extra=""; [[ "${{ matrix.docker }}" == linux/386 ]] && extra="--security-opt seccomp=unconfined"
+            docker run --rm --platform ${{ matrix.docker }} $extra -v "$PWD:/w" -w /w debian:bookworm-slim \
+              bash .github/scripts/smoke.sh "$DIR"
+          else
+            .github/scripts/smoke.sh "$DIR" "${{ matrix.prefix }}"
+          fi
+
+  packages:
+    name: Linux packages (.deb / .rpm)
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-*-linux-*
+          path: archives
+          merge-multiple: true
+      - name: Build packages
+        env:
+          PACKAGE_CHANNEL: ${{ needs.prepare.outputs.nightly == 'true' && 'dev' || 'prod' }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          ARCHIVE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./scripts/build-packages.sh archives
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: |
+            dist/packages/*.deb
+            dist/packages/*.rpm
+          if-no-files-found: error
+          retention-days: 7
+
+  packages-test:
+    name: Package test ${{ matrix.image }} (${{ matrix.arch }})
+    needs: [packages]
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:bookworm",      arch: amd64,   glob: "*_amd64.deb" }
+          - { image: "ubuntu:20.04",         arch: amd64,   glob: "*_amd64.deb" }
+          - { image: "ubuntu:24.04",         arch: arm64,   glob: "*_arm64.deb", runner: ubuntu-24.04-arm }
+          - { image: "debian:bookworm",      arch: i386,    glob: "*_i386.deb",  platform: linux/386 }
+          - { image: "debian:bookworm",      arch: armhf,   glob: "*_armhf.deb", platform: linux/arm/v7 }
+          - { image: "fedora:latest",        arch: x86_64,  glob: "*.x86_64.rpm" }
+          - { image: "rockylinux:8",         arch: x86_64,  glob: "*.x86_64.rpm" }
+          - { image: "rockylinux:9",         arch: aarch64, glob: "*.aarch64.rpm", runner: ubuntu-24.04-arm }
+          - { image: "opensuse/leap:15",     arch: x86_64,  glob: "*.x86_64.rpm" }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: packages
+      - uses: docker/setup-qemu-action@v4
+        if: startsWith(matrix.platform, 'linux/arm')
+        with:
+          platforms: arm
+      - name: Install and start in ${{ matrix.image }}
+        run: |
+          pkg=$(ls packages/${{ matrix.glob }} | head -n1)
+          echo "Testing $pkg"
+          # i386: Docker's seccomp profile blocks the 32-bit socket syscalls on the runner.
+          extra=""; [[ "${{ matrix.platform }}" == linux/386 ]] && extra="--security-opt seccomp=unconfined"
+          docker run --rm ${{ matrix.platform && format('--platform {0}', matrix.platform) || '' }} $extra \
+            -v "$PWD:/w" -w /w "${{ matrix.image }}" bash .github/scripts/package-test.sh "$pkg"
+
+  apt:
+    name: Publish to apt.mythicalsystems.org
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: packages
+      - name: Upload to Nexus
+        env:
+          NEXUS_USERNAME: ${{ secrets.NEXUS_USERNAME }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+          NEXUS_HOST: ${{ vars.NEXUS_HOST || 'https://apt.mythicalsystems.org' }}
+          NEXUS_REPOSITORY: ${{ vars.NEXUS_REPOSITORY || 'MythicalSystems' }}
+          NEXUS_YUM_REPOSITORY: ${{ vars.NEXUS_YUM_REPOSITORY }}
+        run: |
+          if [[ -z "$NEXUS_USERNAME" || -z "$NEXUS_PASSWORD" ]]; then
+            echo "::warning::NEXUS_USERNAME / NEXUS_PASSWORD secrets are not set; skipping apt upload."
+            exit 0
+          fi
+          ./scripts/nexus-upload.sh packages/*.deb packages/*.rpm
+
+  docker:
+    name: Docker image
+    needs: [prepare, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-*-linux-*
+          path: pkgs
+          merge-multiple: true
+
+      # Reuse the binaries built above instead of compiling Rust under QEMU.
+      - name: Prepare build context
+        run: |
+          v=${{ needs.prepare.outputs.version }}
+          declare -A platforms=(
+            [x86_64-unknown-linux-gnu]=linux/amd64
+            [aarch64-unknown-linux-gnu]=linux/arm64
+            [armv7-unknown-linux-gnueabihf]=linux/arm/v7
+            [i686-unknown-linux-gnu]=linux/386
+          )
+          mkdir -p ctx
+          for target in "${!platforms[@]}"; do
+            p=${platforms[$target]}
+            mkdir -p "ctx/$p" tmp
+            tar xzf "pkgs/peltymail-$v-$target.tar.gz" -C tmp
+            mv "tmp/peltymail-$v-$target/peltymail" "ctx/$p/peltymail"
+            [[ -d ctx/web ]] || mv "tmp/peltymail-$v-$target/web" ctx/web
+            rm -rf tmp
+          done
+          cp docker/Dockerfile.release ctx/Dockerfile
+          find ctx -maxdepth 3 | sort
+
+      - name: Image tags
+        id: tags
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          if [[ "${{ needs.prepare.outputs.nightly }}" == "true" ]]; then
+            tags="$image:nightly,$image:nightly-${GITHUB_SHA::7}"
+          else
+            v=${{ needs.prepare.outputs.version }}
+            tags="$image:$v"
+            if [[ "$v" != *-* ]]; then
+              # Plain x.y.z (no -rc/-beta): also move :x.y and :latest
+              tags="$tags,$image:${v%.*},$image:latest"
+            fi
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64,arm # linux/386 builds natively on the x86_64 runner
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: ctx
+          platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/386
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.build_version }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+
+  release:
+    name: Publish release
+    needs: [prepare, smoke, packages-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-*
+          path: out
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: out
+
+      - name: Checksums
+        working-directory: out
+        run: |
+          # GitHub rewrites '~' and '+' in asset names; normalise first so the sums match.
+          for f in *; do n=${f//[~+]/.}; [[ "$f" == "$n" ]] || mv "$f" "$n"; done
+          sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          table="| Platform | File |
+          |---|---|
+          | Linux x86_64 | \`peltymail-$VERSION-x86_64-unknown-linux-gnu.tar.gz\` |
+          | Linux ARM64 | \`peltymail-$VERSION-aarch64-unknown-linux-gnu.tar.gz\` |
+          | Linux x86 (32-bit) | \`peltymail-$VERSION-i686-unknown-linux-gnu.tar.gz\` |
+          | Linux ARMv7 (32-bit, Raspberry Pi 2/3) | \`peltymail-$VERSION-armv7-unknown-linux-gnueabihf.tar.gz\` |
+          | macOS Apple Silicon | \`peltymail-$VERSION-aarch64-apple-darwin.tar.gz\` |
+          | macOS Intel | \`peltymail-$VERSION-x86_64-apple-darwin.tar.gz\` |
+          | Windows x64 | \`peltymail-$VERSION-x86_64-pc-windows-msvc.zip\` |
+          | Windows x86 (32-bit) | \`peltymail-$VERSION-i686-pc-windows-msvc.zip\` |
+          | Windows ARM64 | \`peltymail-$VERSION-aarch64-pc-windows-msvc.zip\` |
+
+          Extract the archive, copy \`.env.example\` to \`.env\`, edit it and run \`peltymail\` (\`peltymail.exe\` on Windows).
+          Update later from **Settings → Server → Updates** or with \`peltymail update\`."
+
+          if [[ "${{ needs.prepare.outputs.nightly }}" == "true" ]]; then
+            short=${GITHUB_SHA::7}
+            date=$(date -u +%Y-%m-%d)
+            gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
+            gh release create nightly out/* \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "Nightly $date ($short)" \
+              --notes "Automated nightly build of \`$GITHUB_SHA\` ($date). Unstable, built from the latest \`main\`.
+
+          Docker: \`docker pull $image:nightly\`
+
+          $table"
+          else
+            gh release create "$TAG" out/* --verify-tag --generate-notes --title "PeltyMail $TAG" \
+              --notes "Docker: \`docker pull $image:$VERSION\`
+
+          $table"
+          fi

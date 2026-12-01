@@ -46,6 +46,7 @@ import {
 import { applyBrand, brandFromStatus, useAppName, useBrand } from '../lib/brand';
 import { keys, useMe, useStatus } from '../hooks/data';
 import { OfflineBanner, useIsDesktop } from '../components/Shell';
+import { UpdatesSection } from '../components/Updates';
 import { Circle, Group as RowGroup, ListRow, Logo, Sheet } from '../components/ui';
 
 type Section = 'people' | 'invites' | 'server' | 'branding' | 'access';
@@ -697,6 +698,7 @@ function ServerDetail({ overview, sync }: { overview?: AdminOverview; sync: Admi
           <Stat label="IDLE live" value={overview?.idle_running ?? '—'} />
           <Stat label="Pending invites" value={overview?.pending_invites ?? '—'} />
         </div>
+        <UpdatesSection />
         <RowGroup title="Sync" footer="Index progress across every connected mailbox.">
           {sync.map((a) => (
             <ListRow
@@ -724,7 +726,6 @@ function ServerDetail({ overview, sync }: { overview?: AdminOverview; sync: Admi
     </DetailShell>
   );
 }
-
 function BrandingDetail({ settings, onChanged }: { settings?: AdminSettings; onChanged: () => void }) {
   const qc = useQueryClient();
   const brand = useBrand();

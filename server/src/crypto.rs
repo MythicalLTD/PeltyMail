@@ -6,15 +6,12 @@ use aes_gcm::{
     aead::{Aead, KeyInit},
 };
 use anyhow::{Context, Result, anyhow, bail};
-use argon2::{
-    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
-    password_hash::{SaltString, rand_core::OsRng},
-};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use rand::RngCore;
+use rand::Rng;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set};
 use sha2::{Digest, Sha256};
 
@@ -44,7 +41,7 @@ impl Cipher {
                         .context("data/secret.key is not valid base64")?
                 } else {
                     let mut key = [0u8; 32];
-                    rand::thread_rng().fill_bytes(&mut key);
+                    rand::rng().fill_bytes(&mut key);
                     std::fs::write(&path, STANDARD.encode(key))?;
                     #[cfg(unix)]
                     {
@@ -60,16 +57,16 @@ impl Cipher {
             bail!("secret key must be exactly 32 bytes (got {})", raw.len());
         }
         Ok(Self {
-            cipher: Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&raw)),
+            cipher: Aes256Gcm::new(&Key::<Aes256Gcm>::try_from(&raw[..]).context("bad key length")?),
         })
     }
 
     pub fn encrypt(&self, plain: &str) -> Result<String> {
         let mut nonce = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut nonce);
+        rand::rng().fill_bytes(&mut nonce);
         let ct = self
             .cipher
-            .encrypt(Nonce::from_slice(&nonce), plain.as_bytes())
+            .encrypt(&Nonce::from(nonce), plain.as_bytes())
             .map_err(|_| anyhow!("encryption failed"))?;
         let mut out = nonce.to_vec();
         out.extend(ct);
@@ -87,7 +84,7 @@ impl Cipher {
         let (nonce, ct) = data.split_at(12);
         let plain = self
             .cipher
-            .decrypt(Nonce::from_slice(nonce), ct)
+            .decrypt(&Nonce::try_from(nonce).context("bad nonce")?, ct)
             .map_err(|_| anyhow!("cannot decrypt secret (was the secret key changed?)"))?;
         Ok(String::from_utf8(plain)?)
     }
@@ -220,7 +217,7 @@ pub async fn seal_legacy_fields(db: &DatabaseConnection, cipher: &Cipher) -> Res
 
 pub fn random_token() -> String {
     let mut b = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     URL_SAFE_NO_PAD.encode(b)
 }
 
@@ -229,9 +226,9 @@ pub fn sha256_hex(input: &str) -> String {
 }
 
 pub fn hash_password(password: &str) -> Result<String> {
-    let salt = SaltString::generate(&mut OsRng);
+    // A random salt is generated from the OS RNG.
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map(|h| h.to_string())
         .map_err(|e| anyhow!("hash failed: {e}"))
 }
@@ -244,4 +241,57 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
                 .is_ok()
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cipher(key: [u8; 32]) -> Cipher {
+        Cipher {
+            cipher: Aes256Gcm::new(&Key::<Aes256Gcm>::from(key)),
+        }
+    }
+
+    /// Hash produced by argon2 0.5 (its own test vector for the password "password"):
+    /// accounts created before the 0.6 upgrade must still be able to sign in.
+    #[test]
+    fn verifies_hashes_from_argon2_0_5() {
+        let old = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc";
+        assert!(verify_password("password", old));
+        assert!(!verify_password("wrong", old));
+    }
+
+    #[test]
+    fn hashes_and_verifies_new_passwords() {
+        let h = hash_password("correct horse").unwrap();
+        assert!(h.starts_with("$argon2id$"));
+        assert!(verify_password("correct horse", &h));
+        assert!(!verify_password("battery staple", &h));
+        assert_ne!(h, hash_password("correct horse").unwrap(), "salt must be random");
+    }
+
+    /// NIST GCM test case 14 (AES-256, zero key/IV, 16 zero bytes) in our `v1:` format:
+    /// data sealed by earlier versions keeps decrypting.
+    #[test]
+    fn decrypts_known_vector() {
+        let stored = "v1:AAAAAAAAAAAAAAAAzqdAPU1ga24HTsXTuvOdGNDRyKeZmWvwJluYtdSKuRk=";
+        assert_eq!(cipher([0; 32]).decrypt(stored).unwrap(), "\0".repeat(16));
+    }
+
+    #[test]
+    fn encrypt_roundtrip_uses_fresh_nonces() {
+        let c = cipher([7; 32]);
+        let a = c.encrypt("imap-password ț").unwrap();
+        let b = c.encrypt("imap-password ț").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(c.decrypt(&a).unwrap(), "imap-password ț");
+        assert!(cipher([8; 32]).decrypt(&a).is_err());
+    }
+
+    #[test]
+    fn tokens_are_random() {
+        assert_ne!(random_token(), random_token());
+        assert_eq!(random_token().len(), 43);
+    }
 }

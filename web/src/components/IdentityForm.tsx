@@ -62,7 +62,7 @@ export function IdentityForm({ identity, onDone }: { identity?: Identity; onDone
             path={`/identities/${identity.id}/avatar`}
             version={identity.avatar}
             size={64}
-            fallback={monogram(identity, identity.email.replace('*', 'x'))}
+            fallback={monogram(identity, identity.email.replaceAll('*', 'x'))}
             onChange={() => qc.invalidateQueries({ queryKey: keys.identities })}
           />
         )}

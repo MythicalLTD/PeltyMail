@@ -77,7 +77,7 @@ export function IdentityPill({
 export function AddressPill({ identity }: { identity: Identity }) {
   return (
     <span className="pm-pill pm-pill-lg">
-      <Mono identity={identity} address={identity.email.replace('*', 'x')} />
+      <Mono identity={identity} address={identity.email.replaceAll('*', 'x')} />
       <span>{identity.email}</span>
     </span>
   );

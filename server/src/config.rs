@@ -58,6 +58,20 @@ fn client(prefix: &str) -> Option<OAuthClient> {
     })
 }
 
+/// `./web/dist` when running from a source checkout, otherwise a `web/` folder
+/// next to the executable (layout of the prebuilt release archives).
+fn default_web_dir() -> PathBuf {
+    let dev = PathBuf::from("./web/dist");
+    if dev.join("index.html").exists() {
+        return dev;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("web")))
+        .filter(|dir| dir.join("index.html").exists())
+        .unwrap_or(dev)
+}
+
 impl Config {
     pub fn from_env() -> Result<Self> {
         let data_dir = PathBuf::from(var("PELTYMAIL_DATA_DIR").unwrap_or_else(|| "./data".into()));
@@ -77,7 +91,9 @@ impl Config {
             data_dir,
             database_url,
             public_url,
-            web_dir: PathBuf::from(var("PELTYMAIL_WEB_DIR").unwrap_or_else(|| "./web/dist".into())),
+            web_dir: var("PELTYMAIL_WEB_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_web_dir),
             secret_key: var("PELTYMAIL_SECRET_KEY"),
             vapid_subject: var("PELTYMAIL_VAPID_SUBJECT"),
             app_name: var("PELTYMAIL_APP_NAME").unwrap_or_else(|| "PeltyMail".into()),

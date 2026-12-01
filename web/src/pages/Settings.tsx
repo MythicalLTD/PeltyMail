@@ -65,7 +65,7 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { key: '', title: 'General', tint: '#8e8e93', icon: IconSettings, group: 'You', terms: 'undo send delete confirm profile avatar' },
-  { key: 'appearance', title: 'Appearance', tint: '#bf5af2', icon: IconPalette, group: 'You', terms: 'theme dark light floating background' },
+  { key: 'appearance', title: 'Appearance', tint: '#bf5af2', icon: IconPalette, group: 'You', terms: 'theme dark light floating accent color style' },
   { key: 'notifications', title: 'Notifications', tint: '#ff9f0a', icon: IconBell, group: 'You', terms: 'push devices' },
   { key: 'security', title: 'Security', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in 2fa totp passkey session device' },
   { key: 'accounts', title: 'Accounts', tint: '#0a84ff', icon: IconInbox, group: 'Mail', terms: 'mailbox imap gmail connect' },
@@ -77,7 +77,7 @@ const NAV: NavItem[] = [
   { key: 'contacts', title: 'Contacts', tint: '#ac8e68', icon: IconAddressBook, group: 'Automation', terms: 'people' },
   { key: 'data', title: 'Import & export', tint: '#636366', icon: IconTransfer, group: 'Automation', terms: 'eml mbox backup' },
   { key: 'api', title: 'API keys', tint: '#ff453a', icon: IconApi, group: 'Automation', terms: 'rest mcp cursor token' },
-  { key: 'admin', title: 'Admin', tint: '#8e8e93', icon: IconServer, group: 'Admin', admin: true, terms: 'users registration server people' },
+  { key: 'admin', title: 'Admin', tint: '#8e8e93', icon: IconServer, group: 'Admin', admin: true, terms: 'users registration server people updates version nightly restart' },
 ];
 
 /** macOS System Settings-style section list (desktop). */
@@ -323,7 +323,7 @@ function Overview() {
           tint="#bf5af2"
           icon={<IconPalette size={17} stroke={1.75} color="#fff" />}
           title="Appearance"
-          subtitle={`${prefs?.style === 'float' ? 'Floating' : 'Mail'} · ${colorScheme === 'auto' ? 'System' : colorScheme === 'dark' ? 'Dark' : 'Light'}`}
+          subtitle={`${prefs?.style === 'float' ? 'Floating' : 'Mail'} · ${colorScheme === 'auto' ? 'System' : colorScheme === 'dark' ? 'Dark' : 'Light'} · ${(prefs?.accent ?? 'blue').replace(/^./, (c) => c.toUpperCase())}`}
           onClick={() => navigate('/settings/appearance')}
         />
       </RowGroup>
@@ -521,7 +521,7 @@ function IdentitiesPage() {
               <ListRow
                 key={i.id}
                 icon={
-                  <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={24} />
+                  <IdentityMark identity={i} address={i.email.replaceAll('*', 'x')} size={24} />
                 }
                 title={i.email}
                 subtitle={[i.name || 'No sender name', i.wildcard ? 'every address' : null, i.can_send === false ? 'receive only' : null, i.is_default ? 'default' : null].filter(Boolean).join(' · ')}

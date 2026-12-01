@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
 
 # ---- web (React + Vite, pnpm) -------------------------------------------
-FROM node:22-bookworm-slim AS web
+FROM node:26-bookworm-slim AS web
 WORKDIR /web
-RUN corepack enable
-COPY web/package.json web/pnpm-lock.yaml ./
+# Same pnpm as CI and the lockfile (corepack would pick a different version).
+RUN npm install -g pnpm@12.14.0
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
@@ -13,7 +14,7 @@ RUN pnpm build
 FROM rust:1-bookworm AS server
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
-COPY server/Cargo.toml server/Cargo.lock ./
+COPY server/Cargo.toml server/Cargo.lock server/build.rs ./
 # cache dependencies
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src target/release/deps/peltymail*
 COPY server/src ./src
@@ -29,6 +30,7 @@ WORKDIR /app
 COPY --from=server /src/target/release/peltymail /app/peltymail
 COPY --from=web /web/dist /app/web
 ENV PELTYMAIL_BIND=0.0.0.0:8080 \
+    PELTYMAIL_SELF_UPDATE=false \
     PELTYMAIL_DATA_DIR=/data \
     PELTYMAIL_WEB_DIR=/app/web \
     RUST_LOG=peltymail=info

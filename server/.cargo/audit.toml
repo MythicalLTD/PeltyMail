@@ -1,0 +1,12 @@
+# cargo-audit configuration (used by .github/workflows/security.yml).
+# Every ignored advisory needs a reason and a way out. Review when upgrading deps.
+
+[advisories]
+ignore = [
+  # crypto-bigint 0.5 timing variability, via p256 in web-push-native (latest 0.5.0
+  # still uses the elliptic-curve 0.13 stack). Used only to sign VAPID JWTs locally.
+  # Remove once web-push-native moves to elliptic-curve 0.14.
+  "RUSTSEC-2026-0387",
+]
+# Unmaintained-crate notices (chrono, pin-utils) are warnings, not failures.
+informational_warnings = ["unmaintained", "unsound"]

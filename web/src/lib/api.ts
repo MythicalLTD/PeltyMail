@@ -380,6 +380,8 @@ export interface Prefs {
   /** ask before deleting mail */
   confirm_delete: boolean;
   theme: 'dark' | 'light' | 'auto';
+  /** accent color slug (blue, teal, green, …) */
+  accent: string;
   /** desktop sidebar width in px */
   sidebar_width: number;
   /** accounts folded shut in the sidebar */

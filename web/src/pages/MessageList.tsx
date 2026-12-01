@@ -22,6 +22,7 @@ import { useConfirmDelete } from '../lib/confirmDelete';
 import { UNIFIED, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
 import { useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
+import { ContextMenu, useContextMenu } from '../components/ContextMenu';
 import { SnoozeSheet } from '../components/Snooze';
 import { whenLabel } from '../components/Compose';
 import { Avatar, Chip, Circle, EmptyState, monogram } from '../components/ui';
@@ -112,9 +113,8 @@ export function MessageList({
   const qc = useQueryClient();
   const confirmDelete = useConfirmDelete();
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [ctxOpen, setCtxOpen] = useState(false);
+  const ctx = useContextMenu();
   const [ctxMsg, setCtxMsg] = useState<Summary | null>(null);
-  const [ctxPos, setCtxPos] = useState({ x: 0, y: 0 });
   const anchor = useRef<number | null>(null);
   const messages: Summary[] = useMemo(() => data?.pages.flatMap((p) => p.messages) ?? [], [data]);
   const total = data?.pages[0]?.total ?? 0;
@@ -222,15 +222,13 @@ export function MessageList({
   };
 
   const openCtx = (m: Summary, e: React.MouseEvent) => {
-    e.preventDefault();
-    setCtxPos({ x: e.clientX, y: e.clientY });
     setCtxMsg(m);
-    setCtxOpen(true);
+    ctx.open(e);
   };
 
   const ctxAction = (a: MailAction) => {
     if (!ctxMsg) return;
-    setCtxOpen(false);
+    ctx.close();
     doAction([ctxMsg.uid], a);
   };
 
@@ -248,7 +246,7 @@ export function MessageList({
       'Escape',
       () => {
         if (selected.size) setSelected(new Set());
-        else if (ctxOpen) setCtxOpen(false);
+        else if (ctx.opened) ctx.close();
       },
     ],
     ['Delete', () => selected.size && bulk('delete')],
@@ -430,71 +428,57 @@ export function MessageList({
         <Box h={{ base: 'calc(104px + var(--pm-safe-bottom))', md: 16 }} />
       </Box>
       <SnoozeSheet opened={snoozeOpen} onClose={() => setSnoozeOpen(false)} onPick={snoozeSelected} />
-      <Menu
-        opened={ctxOpen}
-        onChange={setCtxOpen}
-        position="bottom-start"
-        offset={4}
-        width={220}
-        withinPortal
-        middlewares={{ flip: true, shift: true }}
-        transitionProps={{ duration: 0 }}
-      >
-        <Menu.Target>
-          <div className="pm-ctx-anchor" style={{ left: ctxPos.x, top: ctxPos.y }} aria-hidden />
-        </Menu.Target>
-        <Menu.Dropdown>
-          <Menu.Item
-            leftSection={ctxMsg?.seen ? <IconMail size={16} stroke={1.75} /> : <IconMailOpened size={16} stroke={1.75} />}
-            rightSection={<Kbd size="xs">U</Kbd>}
-            onClick={() => ctxAction(ctxMsg?.seen ? 'unread' : 'read')}
-          >
-            {ctxMsg?.seen ? 'Mark unread' : 'Mark read'}
-          </Menu.Item>
-          <Menu.Item
-            leftSection={ctxMsg?.flagged ? <IconStarFilled size={16} /> : <IconStar size={16} stroke={1.75} />}
-            rightSection={<Kbd size="xs">S</Kbd>}
-            onClick={() => ctxAction(ctxMsg?.flagged ? 'unflag' : 'flag')}
-          >
-            {ctxMsg?.flagged ? 'Unstar' : 'Star'}
-          </Menu.Item>
-          <Menu.Item leftSection={<IconArchive size={16} stroke={1.75} />} rightSection={<Kbd size="xs">E</Kbd>} onClick={() => ctxAction('archive')}>
-            Archive
-          </Menu.Item>
-          <Menu.Item
-            leftSection={<IconClock size={16} stroke={1.75} />}
-            onClick={() => {
-              if (!ctxMsg) return;
-              setSelected(new Set([ctxMsg.uid]));
-              anchor.current = ctxMsg.uid;
-              setCtxOpen(false);
-              setSnoozeOpen(true);
-            }}
-          >
-            Snooze…
-          </Menu.Item>
-          <Menu.Divider />
-          <Menu.Item
-            color="red"
-            leftSection={<IconTrash size={16} stroke={1.75} />}
-            rightSection={<Kbd size="xs">Del</Kbd>}
-            onClick={() => ctxAction('delete')}
-          >
-            {isTrash ? 'Delete forever' : 'Delete'}
-          </Menu.Item>
-          <Menu.Divider />
-          <Menu.Item
-            leftSection={<IconMailOpened size={16} stroke={1.75} />}
-            rightSection={<Kbd size="xs">{MOD_KEY}+A</Kbd>}
-            onClick={() => {
-              setCtxOpen(false);
-              selectAll();
-            }}
-          >
-            Select all
-          </Menu.Item>
-        </Menu.Dropdown>
-      </Menu>
+      <ContextMenu opened={ctx.opened} onChange={ctx.setOpened} pos={ctx.pos} width={220}>
+        <Menu.Item
+          leftSection={ctxMsg?.seen ? <IconMail size={16} stroke={1.75} /> : <IconMailOpened size={16} stroke={1.75} />}
+          rightSection={<Kbd size="xs">U</Kbd>}
+          onClick={() => ctxAction(ctxMsg?.seen ? 'unread' : 'read')}
+        >
+          {ctxMsg?.seen ? 'Mark unread' : 'Mark read'}
+        </Menu.Item>
+        <Menu.Item
+          leftSection={ctxMsg?.flagged ? <IconStarFilled size={16} /> : <IconStar size={16} stroke={1.75} />}
+          rightSection={<Kbd size="xs">S</Kbd>}
+          onClick={() => ctxAction(ctxMsg?.flagged ? 'unflag' : 'flag')}
+        >
+          {ctxMsg?.flagged ? 'Unstar' : 'Star'}
+        </Menu.Item>
+        <Menu.Item leftSection={<IconArchive size={16} stroke={1.75} />} rightSection={<Kbd size="xs">E</Kbd>} onClick={() => ctxAction('archive')}>
+          Archive
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconClock size={16} stroke={1.75} />}
+          onClick={() => {
+            if (!ctxMsg) return;
+            setSelected(new Set([ctxMsg.uid]));
+            anchor.current = ctxMsg.uid;
+            ctx.close();
+            setSnoozeOpen(true);
+          }}
+        >
+          Snooze…
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Item
+          color="red"
+          leftSection={<IconTrash size={16} stroke={1.75} />}
+          rightSection={<Kbd size="xs">Del</Kbd>}
+          onClick={() => ctxAction('delete')}
+        >
+          {isTrash ? 'Delete forever' : 'Delete'}
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Item
+          leftSection={<IconMailOpened size={16} stroke={1.75} />}
+          rightSection={<Kbd size="xs">{MOD_KEY}+A</Kbd>}
+          onClick={() => {
+            ctx.close();
+            selectAll();
+          }}
+        >
+          Select all
+        </Menu.Item>
+      </ContextMenu>
     </Stack>
   );
 }

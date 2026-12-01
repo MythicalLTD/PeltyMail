@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { applyAccent } from '../lib/accents';
 import { api, type Background, type LookStyle, type Prefs } from '../lib/api';
 import { useMe } from '../hooks/data';
 
@@ -11,6 +12,7 @@ interface Look {
   glassAmount: number;
   bgDim: number;
   bgVersion: number | null;
+  accent: string;
 }
 
 // Storage keys of one-time look migrations. The values are kept as-is: changing them
@@ -25,7 +27,7 @@ function cached(): Look {
     // One-time: move off the old liquid-glass default to flat materials.
     if (!localStorage.getItem(FLAT_MIGRATE)) {
       localStorage.setItem(FLAT_MIGRATE, '1');
-      const flat: Look = { background: 'none', style: 'float', glassAmount: 0, bgDim: 55, bgVersion: null };
+      const flat: Look = { background: 'none', style: 'float', glassAmount: 0, bgDim: 55, bgVersion: null, accent: 'blue' };
       localStorage.setItem(CACHE, JSON.stringify(flat));
       return flat;
     }
@@ -36,12 +38,13 @@ function cached(): Look {
         style: v.style ?? (v.glass === false ? 'solid' : 'float'),
         glassAmount: typeof v.glassAmount === 'number' ? v.glassAmount : 0,
         bgDim: typeof v.bgDim === 'number' ? v.bgDim : 55,
+        accent: typeof v.accent === 'string' ? v.accent : 'blue',
       };
     }
   } catch {
     /* ignore */
   }
-  return { background: 'none', style: 'float', glassAmount: 0, bgDim: 55, bgVersion: null };
+  return { background: 'none', style: 'float', glassAmount: 0, bgDim: 55, bgVersion: null, accent: 'blue' };
 }
 
 /** Applies a look immediately (used by Settings for instant preview). */
@@ -68,6 +71,7 @@ export function applyLook(look: Partial<Look>) {
   root.style.setProperty('--pm-bg-dim', (0.12 + d * 0.72).toFixed(3));
   root.style.setProperty('--pm-bg-photo-blur', `${(2 + d * 8).toFixed(1)}px`);
   root.style.setProperty('--pm-bg-photo-sat', (1.05 - d * 0.45).toFixed(2));
+  applyAccent(next.accent);
   window.dispatchEvent(new Event('pm-look'));
 }
 
@@ -97,13 +101,21 @@ export function Backdrop() {
         glassAmount: 0,
         bgDim: prefs.bg_dim ?? 55,
         bgVersion: me?.background ?? null,
+        accent: prefs.accent ?? 'blue',
       });
       return;
     }
     if (prefs.style === 'simple' && typeof localStorage !== 'undefined' && !localStorage.getItem(FLOAT_PREFS)) {
       localStorage.setItem(FLOAT_PREFS, '1');
       api.put('/prefs', { style: 'float' }).catch(() => {});
-      applyLook({ background: 'none', style: 'float', glassAmount: 0, bgDim: prefs.bg_dim ?? 55, bgVersion: me?.background ?? null });
+      applyLook({
+        background: 'none',
+        style: 'float',
+        glassAmount: 0,
+        bgDim: prefs.bg_dim ?? 55,
+        bgVersion: me?.background ?? null,
+        accent: prefs.accent ?? 'blue',
+      });
       return;
     }
     if (typeof localStorage !== 'undefined') localStorage.setItem(FLOAT_PREFS, '1');
@@ -113,6 +125,7 @@ export function Backdrop() {
       glassAmount: prefs.glass_amount ?? 0,
       bgDim: prefs.bg_dim ?? 55,
       bgVersion: me?.background ?? null,
+      accent: prefs.accent ?? 'blue',
     });
   }, [prefs, me?.background]);
 
@@ -123,6 +136,7 @@ export function Backdrop() {
         glassAmount: prefs.glass_amount ?? 55,
         bgDim: prefs.bg_dim ?? 55,
         bgVersion: me?.background ?? null,
+        accent: prefs.accent ?? 'blue',
       }
     : cached();
   const bg = look.background;

@@ -1,0 +1,6 @@
+# Runner labels newer than the bundled actionlint list (GitHub-hosted ARM runners).
+self-hosted-runner:
+  labels:
+    - ubuntu-24.04-arm
+    - ubuntu-22.04-arm
+    - windows-11-arm

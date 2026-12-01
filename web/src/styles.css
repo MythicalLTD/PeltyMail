@@ -942,6 +942,122 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   z-index: 4000;
 }
 
+/* ---------- accent picker ---------- */
+.pm-accent-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+}
+
+.pm-accent-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 8px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--pm-text);
+  cursor: pointer;
+  transition: background 140ms var(--pm-ease);
+}
+
+.pm-accent-swatch:hover {
+  background: var(--pm-nav-active);
+}
+
+.pm-accent-swatch[data-active] {
+  background: var(--pm-nav-active);
+}
+
+.pm-accent-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--pm-swatch);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  position: relative;
+}
+
+.pm-accent-swatch[data-active] .pm-accent-dot {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22), 0 0 0 2px var(--pm-surface), 0 0 0 4px var(--pm-swatch);
+}
+
+.pm-accent-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--pm-text-2);
+}
+
+.pm-accent-swatch[data-active] .pm-accent-label {
+  color: var(--pm-text);
+}
+
+.pm-accent-check {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.pm-accent-swatch {
+  position: relative;
+}
+
+.pm-accent-swatch .pm-accent-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  color: var(--pm-swatch);
+}
+
+/* ---------- context menus ---------- */
+.pm-ctx-menu.mantine-Menu-dropdown {
+  min-width: 200px;
+  padding: 6px !important;
+  border-radius: 14px !important;
+  box-shadow: 0 0 0 0.5px var(--pm-border), var(--pm-elev-2) !important;
+}
+
+.pm-ctx-menu .mantine-Menu-item {
+  border-radius: 9px;
+  font-weight: 500;
+  font-size: 14px;
+  padding-block: 9px;
+}
+
+.pm-ctx-menu .mantine-Menu-itemSection[data-position='left'] {
+  color: var(--pm-nav-icon);
+  opacity: 0.95;
+}
+
+.pm-ctx-menu .mantine-Menu-item[data-color='red'] .mantine-Menu-itemSection[data-position='left'] {
+  color: var(--pm-negative);
+}
+
+.pm-ctx-menu .mantine-Menu-item[data-hovered] {
+  background: var(--pm-nav-active);
+}
+
+.pm-ctx-menu .mantine-Menu-divider {
+  margin-block: 5px;
+  border-color: var(--pm-border);
+}
+
+.pm-ctx-menu .mantine-Menu-label {
+  color: var(--pm-text-3);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
 .pm-unread-dot {
   width: 8px;
   height: 8px;

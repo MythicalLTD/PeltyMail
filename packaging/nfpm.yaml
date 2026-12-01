@@ -1,0 +1,88 @@
+# Linux packages (.deb / .rpm), built by scripts/build-packages.sh.
+#   peltymail      stable releases (v* tags)
+#   peltymail-dev  nightly builds from main
+# The two conflict with / replace each other; switching keeps config and data.
+name: "${NFPM_NAME}"
+arch: "${NFPM_ARCH}"
+platform: linux
+version: "${NFPM_VERSION}"
+version_schema: none
+release: "1"
+section: mail
+priority: optional
+maintainer: MythicalSystems <support@mythicalsystems.org>
+vendor: MythicalSystems
+description: |-
+  Self-hosted web email client with catch-all identities and push notifications.
+   PeltyMail is a fast, installable web mail client (PWA) for any IMAP/SMTP
+   account, Gmail and Outlook, with passkeys, Web Push, rules, templates,
+   webhooks, a REST API and an MCP server for AI agents.
+homepage: https://github.com/mythicalltd/peltymail
+license: AGPL-3.0-only
+depends:
+  - ca-certificates
+recommends:
+  - systemd
+suggests:
+  - postgresql
+conflicts:
+  - "${NFPM_CONFLICT}"
+replaces:
+  - "${NFPM_CONFLICT}"
+provides:
+  - peltymail-server
+
+deb:
+  fields:
+    Bugs: https://github.com/mythicalltd/peltymail/issues
+    Vcs-Browser: https://github.com/mythicalltd/peltymail
+    Vcs-Git: https://github.com/mythicalltd/peltymail.git
+
+overrides:
+  deb:
+    depends:
+      - ca-certificates
+      - passwd
+  rpm:
+    depends:
+      - ca-certificates
+      - /usr/sbin/useradd
+
+rpm:
+  group: Applications/Internet
+  summary: Self-hosted web email client
+
+contents:
+  - src: build/pkg/peltymail
+    dst: /usr/bin/peltymail
+    file_info:
+      mode: 0755
+  - src: build/pkg/web/
+    dst: /usr/share/peltymail/web
+    type: tree
+  - src: build/pkg/peltymail.env
+    dst: /etc/peltymail/peltymail.env
+    type: config|noreplace
+    file_info:
+      mode: 0640
+  - src: packaging/peltymail.service
+    dst: /usr/lib/systemd/system/peltymail.service
+    file_info:
+      mode: 0644
+  - src: packaging/copyright
+    dst: /usr/share/doc/peltymail/copyright
+    file_info:
+      mode: 0644
+  - src: packaging/README.packages.md
+    dst: /usr/share/doc/peltymail/README.md
+    file_info:
+      mode: 0644
+  - dst: /var/lib/peltymail
+    type: dir
+    file_info:
+      mode: 0750
+
+scripts:
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh
+  postremove: packaging/postremove.sh

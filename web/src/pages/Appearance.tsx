@@ -2,7 +2,9 @@ import { useEffect, type ComponentType, type ReactNode } from 'react';
 import { Box, SegmentedControl, Switch, useMantineColorScheme } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useQueryClient } from '@tanstack/react-query';
+import { IconCheck } from '@tabler/icons-react';
 import { api, type LookStyle, type Prefs } from '../lib/api';
+import { ACCENTS, type AccentId, resolveAccent } from '../lib/accents';
 import { bumpAvatars } from '../lib/avatars';
 import { usePrefs, useSavePrefs } from '../hooks/data';
 import { applyLook } from '../components/Backdrop';
@@ -26,7 +28,7 @@ export function AppearancePage({ Page }: { Page: PageComp }) {
     const style: LookStyle = prefs.style === 'float' ? 'float' : 'simple';
     const prev = prefs;
     qc.setQueryData(['prefs'], { ...prefs, style, background: 'none', glass_amount: 0 });
-    applyLook({ style, background: 'none', glassAmount: 0 });
+    applyLook({ style, background: 'none', glassAmount: 0, accent: prefs.accent ?? 'blue' });
     api
       .put<Prefs>('/prefs', { style, background: 'none', glass_amount: 0 })
       .then((next) => qc.setQueryData(['prefs'], next))
@@ -36,14 +38,20 @@ export function AppearancePage({ Page }: { Page: PageComp }) {
       });
   }, [prefs, qc]);
 
+  // Re-apply accent when light/dark flips so the correct hue lands.
+  useEffect(() => {
+    applyLook({ accent: prefs?.accent ?? 'blue' });
+  }, [colorScheme, prefs?.accent]);
+
   const save = async (patch: Partial<Prefs>) => {
     const prev = qc.getQueryData<Prefs>(['prefs']);
     if (prev) qc.setQueryData(['prefs'], { ...prev, ...patch });
-    if (patch.style) {
+    if (patch.style || patch.accent) {
       applyLook({
-        style: patch.style,
+        style: patch.style ?? prev?.style,
         background: 'none',
         glassAmount: 0,
+        accent: patch.accent ?? prev?.accent ?? 'blue',
       });
     }
     try {
@@ -56,6 +64,7 @@ export function AppearancePage({ Page }: { Page: PageComp }) {
   };
 
   const layout = prefs?.style === 'float' ? 'float' : 'simple';
+  const accent = resolveAccent(prefs?.accent).id;
 
   return (
     <Page title="Appearance" back>
@@ -93,6 +102,31 @@ export function AppearancePage({ Page }: { Page: PageComp }) {
             ]}
           />
         </Box>
+      </RowGroup>
+
+      <RowGroup title="Accent" footer="Tints the sidebar, buttons, focus rings, and context menus.">
+        <div className="pm-accent-grid" role="listbox" aria-label="Accent color">
+          {ACCENTS.map((a) => {
+            const active = accent === a.id;
+            return (
+              <button
+                key={a.id}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className="pm-accent-swatch"
+                data-active={active || undefined}
+                title={a.label}
+                style={{ ['--pm-swatch' as string]: a.swatch }}
+                onClick={() => save({ accent: a.id as AccentId })}
+              >
+                <span className="pm-accent-dot" aria-hidden />
+                <span className="pm-accent-label">{a.label}</span>
+                {active && <IconCheck size={14} stroke={2.5} className="pm-accent-check" aria-hidden />}
+              </button>
+            );
+          })}
+        </div>
       </RowGroup>
 
       <RowGroup

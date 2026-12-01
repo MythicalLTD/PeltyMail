@@ -158,7 +158,7 @@ mod tests {
             http: reqwest::Client::new(),
         };
         // the "browser" side
-        let ua_secret = SecretKey::random(&mut rand::rngs::OsRng);
+        let ua_secret = SecretKey::from_slice(&rand::random::<[u8; 32]>()).unwrap();
         let ua_public = ua_secret.public_key().to_encoded_point(false);
         let auth: [u8; 16] = rand::random();
         let sub = push_subscription::Model {
