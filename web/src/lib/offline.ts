@@ -1,12 +1,23 @@
 //! Encrypted device cache for offline mail (IndexedDB + Web Crypto AES-GCM).
 //! Mail still lives on IMAP/JMAP; this is a per-device sealed copy for reading offline.
 
-import { api, ApiError, type Detail, type Folder, type MessagePage } from './api';
+import {
+  api,
+  ApiError,
+  type Account,
+  type Detail,
+  type Folder,
+  type Identity,
+  type Me,
+  type MessagePage,
+  type SetupStatus,
+} from './api';
 
 const DB_NAME = 'peltymail-offline';
 const DB_VERSION = 1;
 const PAGE_SIZE = 40;
 const DEFAULT_PAGES = 5; // ~200 messages
+const BOOTSTRAP_KEY = 'bootstrap';
 
 type StoreName = 'crypto' | 'folders' | 'lists' | 'details' | 'meta';
 
@@ -29,6 +40,15 @@ interface CacheStats {
   lastPrefetchAccount: number | null;
   /** unix ms of last successful inbox prefetch per account id */
   lastByAccount?: Record<string, number>;
+}
+
+/** Last-known session snapshot so the app can boot and open cached mail offline. */
+export interface BootstrapCache {
+  me: Me;
+  accounts: Account[];
+  identities: Identity[];
+  status: SetupStatus;
+  at: number;
 }
 
 export interface OfflineStatus {
@@ -195,6 +215,53 @@ function filterKey(filters: object | undefined): string {
     .filter(([, v]) => v !== undefined && v !== '' && v !== false)
     .sort(([a], [b]) => a.localeCompare(b));
   return JSON.stringify(entries);
+}
+
+let bootstrapWrite: Promise<void> = Promise.resolve();
+
+/** Save/merge the signed-in session so a cold start offline can still open the app. */
+export async function putBootstrap(patch: Partial<Omit<BootstrapCache, 'at'>> & { me?: Me }): Promise<void> {
+  bootstrapWrite = bootstrapWrite
+    .catch(() => {})
+    .then(async () => {
+      try {
+        await getKey();
+        const prev = (await getBootstrap()) ?? null;
+        if (!patch.me && !prev?.me) return;
+        const next: BootstrapCache = {
+          me: patch.me ?? prev!.me,
+          accounts: patch.accounts ?? prev?.accounts ?? [],
+          identities: patch.identities ?? prev?.identities ?? [],
+          status: patch.status ??
+            prev?.status ?? {
+              needs_setup: false,
+              allow_registration: false,
+              app_name: 'PeltyMail',
+              short_name: 'PeltyMail',
+              description: 'Your self-hosted inbox for every address.',
+              accent: '#0a84ff',
+              assets: { logo_light: null, logo_dark: null, favicon: null, icon: null },
+              secure_context: true,
+              version: '',
+            },
+          at: Date.now(),
+        };
+        const sealed = await seal(next);
+        await withStore('meta', 'readwrite', (s) => s.put(sealed, BOOTSTRAP_KEY));
+      } catch {
+        /* ignore quota / crypto failures */
+      }
+    });
+  await bootstrapWrite;
+}
+
+export async function getBootstrap(): Promise<BootstrapCache | null> {
+  try {
+    const sealed = await withStore<SealedBlob | undefined>('meta', 'readonly', (s) => s.get(BOOTSTRAP_KEY));
+    return openSealed<BootstrapCache>(sealed);
+  } catch {
+    return null;
+  }
 }
 
 export async function putFolders(accountId: number, folders: Folder[]): Promise<void> {
@@ -432,6 +499,10 @@ export function subscribeSyncActivity(fn: () => void): () => void {
   };
 }
 
+function networkUp(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine;
+}
+
 /** Download recent INBOX pages + message bodies for offline reading. */
 export async function prefetchInbox(
   accountId: number,
@@ -443,6 +514,7 @@ export async function prefetchInbox(
     onProgress?.(p);
   };
   try {
+    if (!networkUp()) return { messages: 0, bodies: 0 };
     await getKey();
     let folderPath = 'INBOX';
     report({ phase: 'lists', done: 0, total: pages });
@@ -459,31 +531,46 @@ export async function prefetchInbox(
 
     const uids: number[] = [];
     for (let page = 0; page < pages; page++) {
+      if (!networkUp()) break;
       report({ phase: 'lists', done: page, total: pages });
-      const p = new URLSearchParams({ folder: folderPath, page: String(page), page_size: String(PAGE_SIZE), threads: 'true' });
-      const list = await api.get<MessagePage>(`/accounts/${accountId}/messages?${p}`);
-      await putListPage(accountId, folderPath, {}, list);
-      for (const m of list.messages) uids.push(m.uid);
-      if (!list.has_more) break;
+      try {
+        const p = new URLSearchParams({ folder: folderPath, page: String(page), page_size: String(PAGE_SIZE), threads: 'true' });
+        const list = await api.get<MessagePage>(`/accounts/${accountId}/messages?${p}`);
+        await putListPage(accountId, folderPath, {}, list);
+        for (const m of list.messages) uids.push(m.uid);
+        if (!list.has_more) break;
+      } catch (e) {
+        if (isOfflineError(e)) break;
+        throw e;
+      }
     }
 
     // count finished downloads (3 run in parallel, so the start index would jump around)
     let bodies = 0;
     let finished = 0;
+    let stopBodies = false;
     report({ phase: 'bodies', done: 0, total: uids.length });
     await poolMap(uids, 3, async (uid) => {
+      if (stopBodies || !networkUp()) {
+        stopBodies = true;
+        finished += 1;
+        report({ phase: 'bodies', done: finished, total: uids.length });
+        return;
+      }
       try {
         const detail = await api.get<Detail>(`/accounts/${accountId}/messages/${uid}?folder=${encodeURIComponent(folderPath)}`);
         await putDetail(accountId, folderPath, detail);
         bodies += 1;
-      } catch {
+      } catch (e) {
+        if (isOfflineError(e)) stopBodies = true;
         /* skip single failures */
       }
       finished += 1;
       report({ phase: 'bodies', done: finished, total: uids.length });
     });
 
-    await rememberPrefetch(accountId);
+    // only mark success when we finished online — an interrupted run should retry later
+    if (!stopBodies && networkUp()) await rememberPrefetch(accountId);
 
     return { messages: uids.length, bodies };
   } finally {

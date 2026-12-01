@@ -22,6 +22,7 @@ export function IdentityForm({ identity, onDone }: { identity?: Identity; onDone
       signature: identity?.signature ?? '',
       is_default: identity?.is_default ?? false,
       notify: identity?.notify ?? true,
+      can_send: identity?.can_send ?? true,
     },
     validate: {
       account_id: (v) => (v ? null : 'Pick an account'),
@@ -30,11 +31,16 @@ export function IdentityForm({ identity, onDone }: { identity?: Identity; onDone
   });
 
   const wildcard = form.values.email.trim().startsWith('*@');
+  const receiveOnly = !form.values.can_send;
 
   const submit = form.onSubmit(async (v) => {
     setLoading(true);
     try {
-      const body = { ...v, account_id: Number(v.account_id) };
+      const body = {
+        ...v,
+        account_id: Number(v.account_id),
+        is_default: v.can_send && v.is_default,
+      };
       if (identity) await api.put(`/identities/${identity.id}`, body);
       else await api.post('/identities', body);
       await qc.invalidateQueries({ queryKey: keys.identities });
@@ -86,7 +92,21 @@ export function IdentityForm({ identity, onDone }: { identity?: Identity; onDone
         <TextInput label="Sender name" placeholder="e.g. Veyrium Labs Support" {...form.getInputProps('name')} />
         <TextInput label="Reply-To (optional)" placeholder="Leave empty to reply to the sender address" {...form.getInputProps('reply_to')} />
         <Textarea label="Signature" autosize minRows={2} maxRows={8} placeholder={'Best regards,\nNays'} {...form.getInputProps('signature')} />
-        <Switch label="Default identity for new messages" {...form.getInputProps('is_default', { type: 'checkbox' })} />
+        <Switch
+          label="Receive only"
+          description="Tags inbox mail for this address, but it won’t appear when choosing who to send as."
+          checked={receiveOnly}
+          onChange={(e) => {
+            const on = e.currentTarget.checked;
+            form.setFieldValue('can_send', !on);
+            if (on) form.setFieldValue('is_default', false);
+          }}
+        />
+        <Switch
+          label="Default identity for new messages"
+          disabled={receiveOnly}
+          {...form.getInputProps('is_default', { type: 'checkbox' })}
+        />
         <Switch
           label="Push notifications for mail to this address"
           description={wildcard ? 'Covers every address on the domain. Use a rule to mute single addresses.' : undefined}

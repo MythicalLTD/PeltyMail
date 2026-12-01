@@ -4,6 +4,7 @@
 
 mod auth;
 mod automation;
+mod branding;
 mod calendar;
 mod config;
 mod crypto;
@@ -19,6 +20,7 @@ mod outbox;
 mod push;
 mod routes;
 mod state;
+mod system_mail;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -72,10 +74,11 @@ async fn main() -> Result<()> {
         .context("failed to encrypt legacy plaintext fields")?;
     let push = Push::load(&db, &cfg).await?;
 
+    let rp_name = branding::resolve_app_name(&db, &cfg).await;
     let rp_id = cfg.rp_id();
     let webauthn = WebauthnBuilder::new(&rp_id, &cfg.public_url)
         .context("PELTYMAIL_PUBLIC_URL is not usable for passkeys")?
-        .rp_name(&cfg.app_name)
+        .rp_name(&rp_name)
         .build()?;
 
     let state = AppState::new(Inner {

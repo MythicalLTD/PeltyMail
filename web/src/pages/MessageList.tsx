@@ -25,6 +25,7 @@ import { notifications } from '@mantine/notifications';
 import { SnoozeSheet } from '../components/Snooze';
 import { whenLabel } from '../components/Compose';
 import { Avatar, Chip, Circle, EmptyState, monogram } from '../components/ui';
+import { useAppName } from '../lib/brand';
 
 const SWIPE_ACTION = 88;
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl';
@@ -101,6 +102,7 @@ export function MessageList({
   /** Phone layout: messages grouped by day in large cards, filters live in the tab bar. */
   sections?: boolean;
 }) {
+  const appName = useAppName();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const filters = useFilters();
@@ -341,6 +343,7 @@ export function MessageList({
 
       <Box className="pm-scroll" px={{ base: 4, md: 0 }} style={{ flex: 1, minHeight: 0 }}>
         {isLoading &&
+          messages.length === 0 &&
           Array.from({ length: 8 }).map((_, i) => (
             <Group key={i} wrap="nowrap" gap={12} px={16} py={14} align="center">
               <Skeleton circle height={40} />
@@ -364,12 +367,19 @@ export function MessageList({
         {isError && messages.length === 0 && (
           <EmptyState
             icon={<IconAlertCircle size={28} stroke={1.75} />}
-            title="Couldn't load mail"
-            text={(error as Error).message}
+            title={typeof navigator !== 'undefined' && !navigator.onLine ? 'Not saved offline' : "Couldn't load mail"}
+            text={
+              (error as Error).message ||
+              (typeof navigator !== 'undefined' && !navigator.onLine
+                ? `Open this mailbox online once so ${appName} can keep a copy on this device.`
+                : 'Something went wrong loading this mailbox.')
+            }
             action={
-              <button className="pm-chip" onClick={() => refetch()}>
-                Try again
-              </button>
+              typeof navigator !== 'undefined' && !navigator.onLine ? undefined : (
+                <button className="pm-chip" onClick={() => refetch()}>
+                  Try again
+                </button>
+              )
             }
           />
         )}

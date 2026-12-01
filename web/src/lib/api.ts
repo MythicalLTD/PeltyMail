@@ -30,6 +30,7 @@ export const api = {
   get: <T>(p: string) => request<T>('GET', p),
   post: <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {}),
   put: <T>(p: string, b?: unknown) => request<T>('PUT', p, b ?? {}),
+  patch: <T>(p: string, b?: unknown) => request<T>('PATCH', p, b ?? {}),
   del: <T>(p: string) => request<T>('DELETE', p),
   /** Sends a file as the raw request body (images: avatars, backgrounds). */
   upload: async <T>(p: string, file: Blob): Promise<T> => {
@@ -49,16 +50,122 @@ export interface Me {
   is_admin: boolean;
   has_password: boolean;
   passkeys: number;
+  totp_enabled: boolean;
+  requires_2fa_setup: boolean;
+  email_verified: boolean;
   avatar: number | null;
   background: number | null;
+}
+
+export interface BrandAssets {
+  logo_light: number | null;
+  logo_dark: number | null;
+  favicon: number | null;
+  icon: number | null;
 }
 
 export interface SetupStatus {
   needs_setup: boolean;
   allow_registration: boolean;
+  invite_only?: boolean;
+  require_2fa?: boolean;
   app_name: string;
+  short_name?: string;
+  description?: string;
+  accent?: string;
+  assets?: BrandAssets;
   secure_context: boolean;
   version: string;
+}
+
+export interface AdminUser {
+  id: number;
+  email: string;
+  name: string;
+  is_admin: boolean;
+  accounts: number;
+  email_verified: boolean;
+  created_at: string;
+}
+
+export interface AdminUserDetail {
+  id: number;
+  email: string;
+  name: string;
+  is_admin: boolean;
+  accounts: number;
+  email_verified: boolean;
+  created_at: string;
+  accounts_list: { id: number; name: string; email: string }[];
+  passkeys: number;
+  sessions: { id: number; device: string; ip: string | null; created_at: string; last_seen_at: string | null }[];
+  push_devices: { id: number; device_name: string; created_at: string }[];
+}
+
+export interface AdminInvite {
+  id: number;
+  email: string;
+  name: string;
+  kind: string;
+  is_admin: boolean;
+  created_by: number | null;
+  expires_at: string;
+  accepted_at: string | null;
+  last_sent_at: string | null;
+  created_at: string;
+}
+
+export interface AdminOverview {
+  users: number;
+  admins: number;
+  waiting_for_mailbox: number;
+  unverified: number;
+  pending_invites: number;
+  accounts: number;
+  idle_running: number;
+}
+
+export interface AdminSyncRow {
+  account_id: number;
+  user_id: number;
+  name: string;
+  email: string;
+  idle: boolean;
+  folder: string | null;
+  done: number;
+  total: number;
+}
+
+export interface AdminSettings {
+  allow_registration: boolean;
+  invite_only: boolean;
+  require_2fa: boolean;
+  system_mail_account_id: number | null;
+  my_accounts: { id: number; name: string; email: string }[];
+  app_name: string;
+  short_name: string;
+  description: string;
+  accent: string;
+  assets: BrandAssets;
+}
+
+export interface AuthSession {
+  id: number;
+  device: string;
+  ip: string | null;
+  created_at: string;
+  last_seen_at: string | null;
+  current: boolean;
+}
+
+export interface LoginResult extends Me {
+  needs_2fa?: never;
+  ceremony?: never;
+}
+
+export interface LoginNeeds2fa {
+  needs_2fa: true;
+  ceremony: string;
 }
 
 export type Security = 'tls' | 'starttls' | 'none';
@@ -130,6 +237,7 @@ export interface Identity {
   color: string;
   is_default: boolean;
   notify: boolean;
+  can_send: boolean;
   avatar: number | null;
 }
 

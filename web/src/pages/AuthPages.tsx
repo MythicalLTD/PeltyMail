@@ -1,15 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Anchor, Button, Divider, PasswordInput, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { notifications } from '@mantine/notifications';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { IconFingerprint } from '@tabler/icons-react';
-import { api, type Me } from '../lib/api';
+import { useNavigate, useParams } from 'react-router';
+import { api, type LoginNeeds2fa, type Me } from '../lib/api';
 import { friendlyPasskeyError, loginWithPasskey, passkeysSupported } from '../lib/webauthn';
 import { Logo } from '../components/ui';
 import { LoginProviderButtons, OAuthResult } from '../components/OAuth';
-import { useOAuthProviders } from '../hooks/data';
+import { useMe, useOAuthProviders } from '../hooks/data';
 import { keys, useStatus } from '../hooks/data';
+import { useAppName } from '../lib/brand';
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
@@ -30,7 +32,12 @@ function useSignedIn() {
   };
 }
 
+function isNeeds2fa(v: unknown): v is LoginNeeds2fa {
+  return !!v && typeof v === 'object' && (v as LoginNeeds2fa).needs_2fa === true && typeof (v as LoginNeeds2fa).ceremony === 'string';
+}
+
 export function LoginPage() {
+  const appName = useAppName();
   const { data: status } = useStatus();
   const { data: providers } = useOAuthProviders();
   const hasSso = !!providers?.login.length;
@@ -38,6 +45,7 @@ export function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [pkLoading, setPkLoading] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [twofa, setTwofa] = useState<{ ceremony: string; code: string } | null>(null);
   const form = useForm({
     initialValues: { name: '', email: '', password: '' },
     validate: {
@@ -50,13 +58,36 @@ export function LoginPage() {
   const submit = form.onSubmit(async (v) => {
     setLoading(true);
     try {
-      signedIn(await api.post<Me>(mode === 'login' ? '/auth/login' : '/auth/register', v));
+      if (mode === 'register') {
+        signedIn(await api.post<Me>('/auth/register', v));
+        return;
+      }
+      const res = await api.post<Me | LoginNeeds2fa>('/auth/login', v);
+      if (isNeeds2fa(res)) {
+        setTwofa({ ceremony: res.ceremony, code: '' });
+        return;
+      }
+      signedIn(res);
     } catch (e) {
       notifications.show({ message: (e as Error).message });
     } finally {
       setLoading(false);
     }
   });
+
+  const verify2fa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!twofa) return;
+    setLoading(true);
+    try {
+      signedIn(await api.post<Me>('/auth/2fa/verify', { ceremony: twofa.ceremony, code: twofa.code }));
+      setTwofa(null);
+    } catch (err) {
+      notifications.show({ message: (err as Error).message });
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const passkey = async () => {
     setPkLoading(true);
@@ -69,6 +100,41 @@ export function LoginPage() {
     }
   };
 
+  if (twofa) {
+    return (
+      <Shell>
+        <div>
+          <Title order={1} fz={40} lh="44px" style={{ letterSpacing: '-0.035em' }}>
+            Check your authenticator
+          </Title>
+          <Text fz={15} c="dimmed" mt={8}>
+            Enter the 6-digit code from your app, or a backup code.
+          </Text>
+        </div>
+        <form onSubmit={verify2fa}>
+          <Stack gap={16}>
+            <TextInput
+              placeholder="123456"
+              aria-label="Authentication code"
+              size="md"
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              autoFocus
+              value={twofa.code}
+              onChange={(e) => setTwofa({ ...twofa, code: e.currentTarget.value })}
+            />
+            <Button type="submit" size="lg" h={56} fullWidth loading={loading} disabled={twofa.code.trim().length < 6}>
+              Continue
+            </Button>
+            <Anchor component="button" type="button" c="dimmed" fz={14} onClick={() => setTwofa(null)}>
+              Back to sign in
+            </Anchor>
+          </Stack>
+        </form>
+      </Shell>
+    );
+  }
+
   return (
     <Shell>
       <OAuthResult />
@@ -77,7 +143,7 @@ export function LoginPage() {
           {mode === 'login' ? 'Welcome back' : 'Create account'}
         </Title>
         <Text fz={15} c="dimmed" mt={8}>
-          {mode === 'login' ? 'Sign in to PeltyMail.' : 'Every address, one inbox, every device.'}
+          {mode === 'login' ? `Sign in to ${appName}.` : 'Every address, one inbox, every device.'}
         </Text>
       </div>
 
@@ -95,11 +161,12 @@ export function LoginPage() {
         )}
 
         <form onSubmit={submit}>
-          <Stack gap={12}>
-            {mode === 'register' && <TextInput placeholder="Name" aria-label="Name" autoComplete="name" {...form.getInputProps('name')} />}
+          <Stack gap={16}>
+            {mode === 'register' && <TextInput placeholder="Name" aria-label="Name" size="md" autoComplete="name" {...form.getInputProps('name')} />}
             <TextInput
               placeholder="Email"
               aria-label="Email"
+              size="md"
               autoComplete="username webauthn"
               inputMode="email"
               autoCapitalize="none"
@@ -108,10 +175,11 @@ export function LoginPage() {
             <PasswordInput
               placeholder="Password"
               aria-label="Password"
+              size="md"
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               {...form.getInputProps('password')}
             />
-            <Button type="submit" size="lg" h={56} fullWidth loading={loading} variant={mode === 'login' && (passkeysSupported() || hasSso) ? 'default' : 'filled'} mt={4}>
+            <Button type="submit" size="lg" h={56} fullWidth loading={loading} mt={4}>
               {mode === 'login' ? 'Sign in' : 'Create account'}
             </Button>
           </Stack>
@@ -131,6 +199,7 @@ export function LoginPage() {
 }
 
 export function SetupPage() {
+  const appName = useAppName();
   const signedIn = useSignedIn();
   const [loading, setLoading] = useState(false);
   const form = useForm({
@@ -157,10 +226,10 @@ export function SetupPage() {
     <Shell>
       <div>
         <Title order={1} fz={40} lh="44px" style={{ letterSpacing: '-0.035em' }}>
-          Welcome to PeltyMail
+          Welcome to {appName}
         </Title>
         <Text fz={15} c="dimmed" mt={8}>
-          First, create the login you'll use to open PeltyMail. Next you'll connect your email. Takes about two minutes.
+          First, create the login you'll use to open {appName}. Next you'll connect your email. Takes about two minutes.
         </Text>
       </div>
       <form onSubmit={submit}>
@@ -168,7 +237,7 @@ export function SetupPage() {
           <TextInput label="Your name" placeholder="Alex Smith" autoComplete="name" size="md" {...form.getInputProps('name')} />
           <TextInput
             label="Email"
-            description="You'll sign in to PeltyMail with this."
+            description={`You'll sign in to ${appName} with this.`}
             placeholder="you@example.com"
             autoComplete="username"
             inputMode="email"
@@ -178,7 +247,7 @@ export function SetupPage() {
           />
           <PasswordInput
             label="Choose a password"
-            description="At least 8 characters. This is a new password just for PeltyMail, not your email password."
+            description={`At least 8 characters. This is a new password just for ${appName}, not your email password.`}
             autoComplete="new-password"
             size="md"
             {...form.getInputProps('password')}
@@ -187,10 +256,167 @@ export function SetupPage() {
             Create my login
           </Button>
           <Text fz={13} c="dimmed" ta="center">
-            You're the admin of this server. You can invite others and add a passkey later in Settings.
+            You're the admin of this server. You can add people later from Admin, and a passkey from Settings.
           </Text>
         </Stack>
       </form>
+    </Shell>
+  );
+}
+
+export function InviteAcceptPage() {
+  const { token = '' } = useParams();
+  const appName = useAppName();
+  const signedIn = useSignedIn();
+  const [loading, setLoading] = useState(false);
+  const preview = useQuery({
+    queryKey: ['invite', token],
+    queryFn: () => api.get<{ email: string; name: string; open?: boolean; app_name: string }>(`/auth/invite/${token}`),
+    enabled: !!token,
+    retry: false,
+  });
+  const open = !!preview.data?.open || preview.data?.email === '';
+  const form = useForm({
+    initialValues: { name: '', email: '', password: '' },
+    validate: {
+      password: (v) => (v.length >= 8 ? null : 'Use at least 8 characters'),
+      email: (v) => (!open || /^\S+@\S+\.\S+$/.test(v) ? null : 'Enter a valid email'),
+    },
+  });
+
+  useEffect(() => {
+    if (preview.data?.name) form.setFieldValue('name', preview.data.name);
+    if (preview.data?.email) form.setFieldValue('email', preview.data.email);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview.data?.name, preview.data?.email]);
+
+  const submit = form.onSubmit(async ({ name, email, password }) => {
+    setLoading(true);
+    try {
+      signedIn(await api.post<Me>(`/auth/invite/${token}/accept`, { name, password, email: open ? email : undefined }));
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setLoading(false);
+    }
+  });
+
+  if (preview.isError) {
+    return (
+      <Shell>
+        <Title order={1} fz={32} style={{ letterSpacing: '-0.03em' }}>
+          Invite unavailable
+        </Title>
+        <Text c="dimmed">{(preview.error as Error).message || 'This invite link is invalid or expired.'}</Text>
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell>
+      <div>
+        <Title order={1} fz={36} lh="40px" style={{ letterSpacing: '-0.035em' }}>
+          Join {preview.data?.app_name || appName}
+        </Title>
+        <Text fz={15} c="dimmed" mt={8}>
+          {open
+            ? 'Create your login, then connect the mailbox you want to read here.'
+            : `Create your login for ${preview.data?.email || '…'}. Next you'll bring the email address you want to read here.`}
+        </Text>
+      </div>
+      <form onSubmit={submit}>
+        <Stack gap={16}>
+          <TextInput label="Your name" autoComplete="name" size="md" {...form.getInputProps('name')} />
+          {open && (
+            <TextInput
+              label="Login email"
+              description={`You'll sign into ${preview.data?.app_name || appName} with this.`}
+              inputMode="email"
+              autoCapitalize="none"
+              autoComplete="username"
+              size="md"
+              {...form.getInputProps('email')}
+            />
+          )}
+          <PasswordInput label="Choose a password" description="At least 8 characters" autoComplete="new-password" size="md" {...form.getInputProps('password')} />
+          <Button type="submit" size="lg" h={56} fullWidth loading={loading || preview.isLoading}>
+            Create my login
+          </Button>
+        </Stack>
+      </form>
+    </Shell>
+  );
+}
+
+export function VerifyEmailPage() {
+  const { token = '' } = useParams();
+  const signedIn = useSignedIn();
+  const navigate = useNavigate();
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await api.post<Me>(`/auth/verify/${token}`);
+        if (cancelled) return;
+        signedIn(me);
+        navigate('/', { replace: true });
+      } catch (e) {
+        if (!cancelled) setError((e as Error).message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  return (
+    <Shell>
+      <Title order={1} fz={32} style={{ letterSpacing: '-0.03em' }}>
+        {error ? 'Could not verify' : 'Verifying…'}
+      </Title>
+      <Text c="dimmed">{error || 'Confirming your email.'}</Text>
+    </Shell>
+  );
+}
+
+export function VerifyGate({ children }: { children: React.ReactNode }) {
+  const { data: me } = useMe();
+  const appName = useAppName();
+  const [busy, setBusy] = useState(false);
+  if (!me || me.email_verified !== false) return children;
+
+  return (
+    <Shell>
+      <div>
+        <Title order={1} fz={32} style={{ letterSpacing: '-0.03em' }}>
+          Verify your email
+        </Title>
+        <Text fz={15} c="dimmed" mt={8}>
+          We sent a link to {me.email}. Open it to finish setting up {appName}, then connect the mailbox you want to read here.
+        </Text>
+      </div>
+      <Button
+        size="lg"
+        h={56}
+        fullWidth
+        loading={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await api.post('/auth/verify/resend');
+            notifications.show({ message: 'Verification email sent' });
+          } catch (e) {
+            notifications.show({ message: (e as Error).message });
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Resend verification email
+      </Button>
     </Shell>
   );
 }

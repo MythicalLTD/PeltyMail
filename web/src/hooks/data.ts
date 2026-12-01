@@ -24,15 +24,18 @@ import {
 import {
   autoPrefetchAccounts,
   ensureOfflineUser,
+  getBootstrap,
   getDetail,
   getFolders,
   getListPage,
   isOfflineError,
   markServingCache,
+  putBootstrap,
   putDetail,
   putFolders,
   putListPage,
 } from '../lib/offline';
+import { applyPendingPrefs, cachePrefsLocally, flushPendingPrefs, queuePrefsPatch } from '../lib/userPrefs';
 
 export const keys = {
   status: ['status'] as const,
@@ -51,7 +54,77 @@ export interface MessageFilters {
   flagged?: boolean;
 }
 
-export const useStatus = () => useQuery({ queryKey: keys.status, queryFn: () => api.get<SetupStatus>('/setup/status') });
+const INBOX_STUB: Folder[] = [
+  {
+    path: 'INBOX',
+    name: 'Inbox',
+    special: 'inbox',
+    delimiter: '/',
+    selectable: true,
+    unread: 0,
+    total: null,
+  },
+];
+
+/** Drop IndexedDB data into React Query only when that key is still empty (cache → screen → network). */
+function fillIfEmpty<T>(qc: ReturnType<typeof useQueryClient>, key: readonly unknown[], value: T): boolean {
+  if (qc.getQueryData(key) != null) return false;
+  qc.setQueryData(key, value);
+  markServingCache(true);
+  return true;
+}
+
+/**
+ * Paint the last session + folder lists from the sealed device cache immediately,
+ * then the live queries below refresh with network data when available.
+ */
+export function useSeedFromCache() {
+  const qc = useQueryClient();
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const boot = await getBootstrap();
+      if (cancelled || !boot?.me) return;
+      await ensureOfflineUser(boot.me.id).catch(() => {});
+      if (cancelled) return;
+      fillIfEmpty(qc, keys.me, boot.me);
+      fillIfEmpty(qc, keys.accounts, boot.accounts);
+      fillIfEmpty(qc, keys.identities, boot.identities);
+      fillIfEmpty(qc, keys.status, boot.status);
+      await Promise.all(
+        boot.accounts.map(async (a) => {
+          const folders = await getFolders(a.id);
+          if (cancelled || !folders) return;
+          fillIfEmpty(qc, keys.folders(a.id), folders);
+        }),
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [qc]);
+}
+
+export const useStatus = () =>
+  useQuery({
+    queryKey: keys.status,
+    queryFn: async () => {
+      try {
+        const status = await api.get<SetupStatus>('/setup/status');
+        void putBootstrap({ status });
+        return status;
+      } catch (e) {
+        if (!isOfflineError(e)) throw e;
+        const boot = await getBootstrap();
+        if (boot?.status) {
+          markServingCache(true);
+          return boot.status;
+        }
+        throw e;
+      }
+    },
+    staleTime: 60_000,
+  });
 
 export const useOAuthProviders = () =>
   useQuery({ queryKey: ['oauth-providers'], queryFn: () => api.get<OAuthProviders>('/oauth/providers'), staleTime: Infinity });
@@ -63,9 +136,18 @@ export const useMe = () =>
       try {
         const me = await api.get<Me>('/auth/me');
         await ensureOfflineUser(me.id).catch(() => {});
+        void putBootstrap({ me });
         return me;
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) return null;
+        if (isOfflineError(e)) {
+          const boot = await getBootstrap();
+          if (boot?.me) {
+            await ensureOfflineUser(boot.me.id).catch(() => {});
+            markServingCache(true);
+            return boot.me;
+          }
+        }
         throw e;
       }
     },
@@ -73,12 +155,63 @@ export const useMe = () =>
   });
 
 export const useAccounts = (enabled = true) =>
-  useQuery({ queryKey: keys.accounts, queryFn: () => api.get<Account[]>('/accounts'), enabled });
-
-export const useIdentities = () => useQuery({ queryKey: keys.identities, queryFn: () => api.get<Identity[]>('/identities') });
-
-export const useFolders = (accountId: number | undefined) =>
   useQuery({
+    queryKey: keys.accounts,
+    queryFn: async () => {
+      try {
+        const accounts = await api.get<Account[]>('/accounts');
+        void putBootstrap({ accounts });
+        return accounts;
+      } catch (e) {
+        if (!isOfflineError(e)) throw e;
+        const boot = await getBootstrap();
+        if (boot?.accounts) {
+          markServingCache(true);
+          return boot.accounts;
+        }
+        throw e;
+      }
+    },
+    enabled,
+    staleTime: 60_000,
+  });
+
+export const useIdentities = () =>
+  useQuery({
+    queryKey: keys.identities,
+    queryFn: async () => {
+      try {
+        const identities = await api.get<Identity[]>('/identities');
+        void putBootstrap({ identities });
+        return identities;
+      } catch (e) {
+        if (!isOfflineError(e)) throw e;
+        const boot = await getBootstrap();
+        if (boot?.identities) {
+          markServingCache(true);
+          return boot.identities;
+        }
+        throw e;
+      }
+    },
+    staleTime: 60_000,
+  });
+
+export const useFolders = (accountId: number | undefined) => {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!accountId) return;
+    let cancelled = false;
+    void getFolders(accountId).then((cached) => {
+      if (cancelled || !cached) return;
+      fillIfEmpty(qc, keys.folders(accountId), cached);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, qc]);
+
+  return useQuery({
     queryKey: keys.folders(accountId ?? 0),
     queryFn: async () => {
       try {
@@ -89,35 +222,112 @@ export const useFolders = (accountId: number | undefined) =>
       } catch (e) {
         if (!isOfflineError(e) || !accountId) throw e;
         const cached = await getFolders(accountId);
-        if (!cached) throw e;
         markServingCache(true);
-        return cached;
+        // keep the shell usable; inbox still loads from the message cache when present
+        return cached ?? qc.getQueryData<Folder[]>(keys.folders(accountId)) ?? INBOX_STUB;
       }
     },
     enabled: !!accountId,
     staleTime: 30_000,
   });
+};
 
 /** Pseudo account id for the unified inbox. */
 export const UNIFIED = -1;
 
-export const useOutbox = () => useQuery({ queryKey: ['outbox'], queryFn: () => api.get<OutboxItem[]>('/outbox'), refetchInterval: 15_000 });
-export const useSnoozed = () => useQuery({ queryKey: ['snoozed'], queryFn: () => api.get<SnoozedItem[]>('/snoozed') });
-export const useContacts = () => useQuery({ queryKey: ['contacts'], queryFn: () => api.get<ContactInfo[]>('/contacts'), staleTime: 5 * 60_000 });
-export const usePrefs = () => useQuery({ queryKey: ['prefs'], queryFn: () => api.get<Prefs>('/prefs') });
+export const useOutbox = () =>
+  useQuery({
+    queryKey: ['outbox'],
+    queryFn: async () => {
+      try {
+        return await api.get<OutboxItem[]>('/outbox');
+      } catch (e) {
+        if (isOfflineError(e)) return [];
+        throw e;
+      }
+    },
+    refetchInterval: 15_000,
+  });
+export const useSnoozed = () =>
+  useQuery({
+    queryKey: ['snoozed'],
+    queryFn: async () => {
+      try {
+        return await api.get<SnoozedItem[]>('/snoozed');
+      } catch (e) {
+        if (isOfflineError(e)) return [];
+        throw e;
+      }
+    },
+  });
+export const useContacts = () =>
+  useQuery({
+    queryKey: ['contacts'],
+    queryFn: async () => {
+      try {
+        return await api.get<ContactInfo[]>('/contacts');
+      } catch (e) {
+        if (isOfflineError(e)) return [];
+        throw e;
+      }
+    },
+    staleTime: 5 * 60_000,
+  });
+const OFFLINE_PREFS: Prefs = {
+  undo_seconds: 10,
+  background: 'none',
+  glass: false,
+  style: 'float',
+  glass_amount: 0,
+  bg_dim: 55,
+  remote_avatars: true,
+  confirm_delete: true,
+  theme: 'dark',
+  sidebar_width: 248,
+  collapsed_accounts: [],
+  last_account: null,
+  dismissed: [],
+};
 
-/** Optimistically updates the cached prefs, saves them, and rolls back on failure. */
+export const usePrefs = () =>
+  useQuery({
+    queryKey: ['prefs'],
+    queryFn: async () => {
+      try {
+        const flushed = await flushPendingPrefs();
+        if (flushed) return flushed;
+        return applyPendingPrefs(await api.get<Prefs>('/prefs'));
+      } catch (e) {
+        if (!isOfflineError(e)) throw e;
+        markServingCache(true);
+        return applyPendingPrefs({ ...OFFLINE_PREFS });
+      }
+    },
+  });
+
+/** Optimistically updates the cached prefs, saves them, and rolls back on failure.
+ * Offline: keeps the local change and queues it for upload when the network returns
+ * (so expanding a mailbox doesn't snap shut after a failed prefs PUT). */
 export function useSavePrefs() {
   const qc = useQueryClient();
   return useCallback(
     async (patch: Partial<Prefs>) => {
       const prev = qc.getQueryData<Prefs>(['prefs']);
-      if (prev) qc.setQueryData(['prefs'], { ...prev, ...patch });
+      const optimistic = prev ? applyPendingPrefs({ ...prev, ...patch }) : null;
+      if (optimistic) {
+        qc.setQueryData(['prefs'], optimistic);
+        cachePrefsLocally(optimistic);
+      }
       try {
         const next = await api.put<Prefs>('/prefs', patch);
         qc.setQueryData(['prefs'], next);
+        cachePrefsLocally(next);
         return next;
       } catch (e) {
+        if (isOfflineError(e)) {
+          queuePrefsPatch(patch);
+          if (optimistic) return optimistic;
+        }
         if (prev) qc.setQueryData(['prefs'], prev);
         throw e;
       }
@@ -135,6 +345,26 @@ export const useThread = (accountId: number, folder: string, uid: number | undef
   });
 
 export function useMessages(accountId: number, folder: string, filters: MessageFilters) {
+  const qc = useQueryClient();
+  const filterKey = `${filters.q || ''}|${filters.to || ''}|${filters.unread ? 1 : 0}|${filters.flagged ? 1 : 0}`;
+  useEffect(() => {
+    if (accountId === UNIFIED || accountId <= 0) return;
+    let cancelled = false;
+    void getListPage(accountId, folder, filters, 0).then((page) => {
+      if (cancelled || !page) return;
+      const key = keys.messages(accountId, folder, filters);
+      if (qc.getQueryData(key) == null) {
+        qc.setQueryData(key, { pages: [page], pageParams: [0] });
+        markServingCache(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // filterKey stands in for the filters object so we don't reseed every render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountId, folder, filterKey, qc]);
+
   return useInfiniteQuery({
     queryKey: keys.messages(accountId, folder, filters),
     initialPageParam: 0,
@@ -155,7 +385,7 @@ export function useMessages(accountId: number, folder: string, filters: MessageF
       } catch (e) {
         if (!isOfflineError(e) || accountId === UNIFIED) throw e;
         const cached = await getListPage(accountId, folder, { ...filters }, pageParam as number);
-        if (!cached) throw e;
+        if (!cached) throw new Error('This mailbox isn’t available offline yet. Open it online once to save a copy.');
         markServingCache(true);
         return cached;
       }
@@ -165,8 +395,21 @@ export function useMessages(accountId: number, folder: string, filters: MessageF
   });
 }
 
-export const useMessage = (accountId: number, folder: string, uid: number | undefined) =>
-  useQuery({
+export const useMessage = (accountId: number, folder: string, uid: number | undefined) => {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!uid || accountId <= 0) return;
+    let cancelled = false;
+    void getDetail(accountId, folder, uid).then((cached) => {
+      if (cancelled || !cached) return;
+      fillIfEmpty(qc, keys.message(accountId, folder, uid), cached);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, folder, uid, qc]);
+
+  return useQuery({
     queryKey: keys.message(accountId, folder, uid ?? 0),
     queryFn: async () => {
       try {
@@ -185,6 +428,7 @@ export const useMessage = (accountId: number, folder: string, uid: number | unde
     enabled: !!uid && accountId > 0,
     staleTime: 5 * 60_000,
   });
+};
 
 export function useMailAction(accountId: number, folder: string) {
   const qc = useQueryClient();

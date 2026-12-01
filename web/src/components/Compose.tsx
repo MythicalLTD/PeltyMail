@@ -161,17 +161,27 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   const m = opts.message;
   const r = opts.restore;
 
-  // ----- pick sender
+  // ----- pick sender (receive-only identities stay out of From)
+  const sendable = useMemo(() => identities.filter((i) => i.can_send !== false), [identities]);
+  const pickSendable = (wanted: Identity | undefined, accountId?: number) => {
+    if (wanted && wanted.can_send !== false) return wanted;
+    const same = sendable.filter((i) => !accountId || accountId < 0 || i.account_id === accountId);
+    const preferAccount = wanted?.account_id ?? accountId;
+    const onAccount = sendable.filter((i) => !preferAccount || preferAccount < 0 || i.account_id === preferAccount);
+    return onAccount.find((i) => i.is_default) || same.find((i) => i.is_default) || onAccount[0] || same[0] || sendable.find((i) => i.is_default) || sendable[0];
+  };
   const initialIdentity = useMemo<Identity | undefined>(() => {
-    if (r) return identities.find((i) => i.id === r.identity_id);
+    if (r) return pickSendable(identities.find((i) => i.id === r.identity_id));
     if (opts.mode === 'draft' && m?.from) {
       const a = m.from.address.toLowerCase();
-      return identities.find((i) => !i.wildcard && i.email === a) || identities.find((i) => i.wildcard && a.endsWith(i.email.slice(1)));
+      const match =
+        identities.find((i) => !i.wildcard && i.email === a) || identities.find((i) => i.wildcard && a.endsWith(i.email.slice(1)));
+      return pickSendable(match, opts.accountId);
     }
-    if (m?.identity) return identities.find((i) => i.id === m.identity!.identity_id);
-    const sameAccount = identities.filter((i) => !opts.accountId || opts.accountId < 0 || i.account_id === opts.accountId);
-    return sameAccount.find((i) => i.is_default) || identities.find((i) => i.is_default) || sameAccount[0] || identities[0];
-  }, [identities, m, r, opts.accountId, opts.mode]);
+    if (m?.identity) return pickSendable(identities.find((i) => i.id === m.identity!.identity_id), opts.accountId);
+    return pickSendable(undefined, opts.accountId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identities, sendable, m, r, opts.accountId, opts.mode]);
 
   const [identityId, setIdentityId] = useState<string | null>(null);
   const [localPart, setLocalPart] = useState('');
@@ -639,7 +649,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
       <Sheet opened={picker} onClose={() => setPicker(false)} title="Send from" size="auto">
         <Stack gap={20}>
           {accounts.map((a) => {
-            const list = identities.filter((i) => i.account_id === a.id);
+            const list = sendable.filter((i) => i.account_id === a.id);
             if (!list.length) return null;
             return (
               <div key={a.id}>
@@ -671,6 +681,11 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
               </div>
             );
           })}
+          {sendable.length === 0 && (
+            <Text fz={14} c="dimmed" px={4}>
+              No sendable addresses. Turn off Receive only on an address in Settings.
+            </Text>
+          )}
         </Stack>
       </Sheet>
     </Sheet>

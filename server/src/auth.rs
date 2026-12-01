@@ -1,20 +1,24 @@
 use axum::{
     extract::{FromRequestParts, OptionalFromRequestParts},
-    http::request::Parts,
+    http::{HeaderMap, request::Parts},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::{Duration, Utc};
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
+    QueryFilter,
+};
 
 use crate::{
     crypto,
-    entities::{Session, User, session, user},
+    entities::{Passkey, Session, User, passkey, session, user},
     error::{AppError, AppResult},
     state::AppState,
 };
 
 pub const COOKIE: &str = "peltymail_session";
 const SESSION_DAYS: i64 = 30;
+const LAST_SEEN_TOUCH_SECS: i64 = 120;
 
 pub struct AuthUser {
     pub user: user::Model,
@@ -55,7 +59,9 @@ impl FromRequestParts<AppState> for AuthUser {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
         {
-            return api_key_user(parts, state, key.trim()).await;
+            let auth = api_key_user(parts, state, key.trim()).await?;
+            enforce_2fa_gate(parts, state, &auth).await?;
+            return Ok(auth);
         }
         let jar = CookieJar::from_headers(&parts.headers);
         let token = jar
@@ -72,15 +78,18 @@ impl FromRequestParts<AppState> for AuthUser {
             let _ = Session::delete_by_id(sess.id).exec(&state.db).await;
             return Err(AppError::Unauthorized);
         }
+        touch_session(state, &sess, client_ip(&parts.headers)).await;
         let user = User::find_by_id(sess.user_id)
             .one(&state.db)
             .await?
             .ok_or(AppError::Unauthorized)?;
-        Ok(AuthUser {
+        let auth = AuthUser {
             user,
             session_id: sess.id,
             scopes: None,
-        })
+        };
+        enforce_2fa_gate(parts, state, &auth).await?;
+        Ok(auth)
     }
 }
 
@@ -187,11 +196,49 @@ impl FromRequestParts<AppState> for AdminUser {
     }
 }
 
+pub fn client_ip(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+}
+
+async fn touch_session(state: &AppState, sess: &session::Model, ip: Option<String>) {
+    let now = Utc::now();
+    let stale = sess
+        .last_seen_at
+        .is_none_or(|t| (now - t).num_seconds() >= LAST_SEEN_TOUCH_SECS);
+    let ip_changed = ip
+        .as_ref()
+        .is_some_and(|new| sess.ip.as_ref() != Some(new));
+    if !stale && !ip_changed {
+        return;
+    }
+    let mut am = sess.clone().into_active_model();
+    am.last_seen_at = Set(Some(now));
+    if let Some(ip) = ip {
+        am.ip = Set(Some(ip.chars().take(64).collect()));
+    }
+    let _ = am.update(&state.db).await;
+}
+
 /// Creates a session row and returns the cookie to set.
 pub async fn start_session(
     state: &AppState,
     user_id: i32,
     user_agent: Option<String>,
+    ip: Option<String>,
 ) -> AppResult<Cookie<'static>> {
     let token = crypto::random_token();
     let now = Utc::now();
@@ -201,6 +248,8 @@ pub async fn start_session(
         user_agent: Set(user_agent.map(|u| u.chars().take(250).collect())),
         created_at: Set(now),
         expires_at: Set(now + Duration::days(SESSION_DAYS)),
+        last_seen_at: Set(Some(now)),
+        ip: Set(ip.map(|i| i.chars().take(64).collect())),
         ..Default::default()
     }
     .insert(&state.db)
@@ -227,4 +276,82 @@ pub fn clear_cookie(state: &AppState) -> Cookie<'static> {
 
 fn time_days(d: i64) -> time::Duration {
     time::Duration::days(d)
+}
+
+pub async fn user_has_passkey(state: &AppState, user_id: i32) -> AppResult<bool> {
+    Ok(Passkey::find()
+        .filter(passkey::Column::UserId.eq(user_id))
+        .count(&state.db)
+        .await?
+        > 0)
+}
+
+pub async fn require_2fa_enabled(state: &AppState) -> bool {
+    state.get_setting("require_2fa").await.as_deref() == Some("true")
+}
+
+pub async fn user_needs_2fa_setup(state: &AppState, user: &user::Model) -> AppResult<bool> {
+    if !require_2fa_enabled(state).await {
+        return Ok(false);
+    }
+    if user.totp_enabled {
+        return Ok(false);
+    }
+    Ok(!user_has_passkey(state, user.id).await?)
+}
+
+fn path_allowed_during_2fa_setup(path: &str) -> bool {
+    let p = path
+        .strip_prefix("/api")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    matches!(
+        p,
+        "/auth/me"
+            | "/auth/logout"
+            | "/auth/sessions"
+            | "/auth/sessions/revoke-others"
+            | "/auth/sessions/revoke-all"
+            | "/auth/2fa/setup/start"
+            | "/auth/2fa/setup/confirm"
+            | "/auth/2fa/disable"
+            | "/auth/2fa/backup-codes"
+            | "/passkeys"
+            | "/passkeys/register/start"
+            | "/passkeys/register/finish"
+            | "/prefs"
+            | "/me/avatar"
+            | "/me/background"
+            | "/avatar"
+            | "/admin/settings"
+            | "/admin/users"
+            | "/admin/overview"
+            | "/admin/sync"
+            | "/admin/invites"
+            | "/push/key"
+            | "/events"
+    ) || p.starts_with("/auth/sessions/")
+        || p.starts_with("/passkeys/")
+        || p.starts_with("/admin/")
+}
+
+async fn enforce_2fa_gate(
+    parts: &Parts,
+    state: &AppState,
+    auth: &AuthUser,
+) -> AppResult<()> {
+    if !user_needs_2fa_setup(state, &auth.user).await? {
+        return Ok(());
+    }
+    let path = parts
+        .extensions
+        .get::<axum::extract::OriginalUri>()
+        .map(|u| u.0.path().to_string())
+        .unwrap_or_else(|| parts.uri.path().to_string());
+    if path_allowed_during_2fa_setup(&path) {
+        return Ok(());
+    }
+    Err(AppError::Forbidden(
+        "set up two-factor authentication in Settings → Security".into(),
+    ))
 }

@@ -161,13 +161,14 @@ pub async fn test(
     State(state): State<AppState>,
     AuthUser { user, .. }: AuthUser,
 ) -> AppResult<Json<Value>> {
+    let brand = crate::branding::resolve(&state).await;
     let delivered = state
         .push
         .notify_user(
             &state.db,
             user.id,
             &json!({
-                "title": state.cfg.app_name,
+                "title": brand.app_name,
                 "body": "Notifications work on this device 🎉",
                 "tag": "pm-test",
                 "url": "/",

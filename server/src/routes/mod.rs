@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod admin;
 pub mod auth;
 pub mod automation;
+pub mod branding;
 pub mod compose;
 pub mod events;
 pub mod identities;
@@ -13,6 +14,7 @@ pub mod oauth;
 pub mod passkeys;
 pub mod push;
 pub mod transfer;
+pub mod twofa;
 
 use axum::{
     Json, Router,
@@ -40,6 +42,19 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/register", post(auth::register))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me).put(auth::update_profile))
+        .route("/auth/invite/{token}", get(auth::invite_preview))
+        .route("/auth/invite/{token}/accept", post(auth::invite_accept))
+        .route("/auth/verify/{token}", post(auth::verify_email))
+        .route("/auth/verify/resend", post(auth::resend_verification))
+        .route("/auth/sessions", get(auth::list_sessions))
+        .route("/auth/sessions/{id}", delete(auth::revoke_session))
+        .route("/auth/sessions/revoke-others", post(auth::revoke_others))
+        .route("/auth/sessions/revoke-all", post(auth::revoke_all))
+        .route("/auth/2fa/setup/start", post(twofa::setup_start))
+        .route("/auth/2fa/setup/confirm", post(twofa::setup_confirm))
+        .route("/auth/2fa/disable", post(twofa::disable))
+        .route("/auth/2fa/backup-codes", post(twofa::regen_backup_codes))
+        .route("/auth/2fa/verify", post(twofa::verify_login))
         // oauth / sso
         .route("/oauth/providers", get(oauth::providers))
         .route("/oauth/{provider}/start", get(oauth::start))
@@ -180,13 +195,50 @@ pub fn router(state: AppState) -> Router {
         .route("/push/devices/{id}", delete(push::delete_device))
         .route("/push/test", post(push::test))
         .route("/events", get(events::stream))
+        // public branding assets (no auth — login / PWA / SEO)
+        .route("/branding/{kind}", get(branding::get_asset))
         // admin
         .route(
             "/admin/settings",
             get(admin::get_settings).put(admin::put_settings),
         )
+        .route(
+            "/admin/branding/{kind}",
+            put(branding::put_asset)
+                .delete(branding::delete_asset)
+                .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/admin/overview", get(admin::overview))
+        .route("/admin/sync", get(admin::sync_status))
         .route("/admin/users", get(admin::users).post(admin::create_user))
-        .route("/admin/users/{id}", delete(admin::delete_user))
+        .route(
+            "/admin/users/{id}",
+            get(admin::user_detail)
+                .patch(admin::patch_user)
+                .delete(admin::delete_user),
+        )
+        .route(
+            "/admin/users/{id}/revoke-sessions",
+            post(admin::revoke_sessions),
+        )
+        .route(
+            "/admin/users/{id}/sessions/{sid}",
+            delete(admin::delete_session),
+        )
+        .route("/admin/users/{id}/push/{pid}", delete(admin::delete_push))
+        .route(
+            "/admin/users/{id}/remind",
+            post(admin::resend_user_invite),
+        )
+        .route(
+            "/admin/invites",
+            get(admin::list_invites).post(admin::create_invite),
+        )
+        .route(
+            "/admin/invites/{id}/resend",
+            post(admin::resend_invite),
+        )
+        .route("/admin/invites/{id}", delete(admin::delete_invite))
         .nest("/v1", v1())
         .fallback(|| async { crate::error::AppError::NotFound })
         .layer(SetResponseHeaderLayer::overriding(
@@ -199,6 +251,7 @@ pub fn router(state: AppState) -> Router {
     let spa = ServeDir::new(&web_dir).fallback(ServeFile::new(index));
 
     Router::new()
+        .route("/manifest.webmanifest", get(branding::manifest))
         .nest("/api", api)
         .fallback_service(spa)
         .layer(SetResponseHeaderLayer::if_not_present(

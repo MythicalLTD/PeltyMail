@@ -285,6 +285,7 @@ pub async fn create(
         is_default: Set(!has_default),
         created_at: Set(now),
         notify: Set(true),
+        can_send: Set(true),
         ..Default::default()
     }
     .insert(&state.db)
@@ -478,6 +479,7 @@ pub async fn create_jmap(
         color: Set(acc.color.clone()),
         is_default: Set(!has_default),
         notify: Set(true),
+        can_send: Set(true),
         created_at: Set(Utc::now()),
         ..Default::default()
     }

@@ -125,6 +125,9 @@ pub async fn build(
     draft: bool,
 ) -> AppResult<Built> {
     let (ident, acc) = owned_identity(state, user_id, input.identity_id).await?;
+    if !draft && !ident.can_send {
+        return Err(AppError::bad("this address is receive-only"));
+    }
     let from_addr = if is_wildcard(&ident.email) {
         match input
             .from_address

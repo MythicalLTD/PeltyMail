@@ -39,6 +39,15 @@ pub enum Ceremony {
     },
     Login(DiscoverableAuthentication),
     OAuth(crate::oauth::Pending),
+    /// Pending authenticator enrollment (secret not yet confirmed).
+    TotpSetup {
+        user_id: i32,
+        secret: String,
+    },
+    /// Password verified; waiting for TOTP or backup code.
+    TotpLogin {
+        user_id: i32,
+    },
 }
 
 impl AppState {
@@ -48,10 +57,14 @@ impl AppState {
 
     pub fn put_ceremony(&self, c: Ceremony) -> String {
         let id = crate::crypto::random_token();
+        self.put_ceremony_id(&id, c);
+        id
+    }
+
+    pub fn put_ceremony_id(&self, id: &str, c: Ceremony) {
         let mut map = self.ceremonies.lock().unwrap();
         map.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(600));
-        map.insert(id.clone(), (Instant::now(), c));
-        id
+        map.insert(id.to_string(), (Instant::now(), c));
     }
 
     pub fn take_ceremony(&self, id: &str) -> Option<Ceremony> {
@@ -86,6 +99,11 @@ impl AppState {
 
     pub async fn set_setting(&self, key: &str, value: &str) -> Result<(), sea_orm::DbErr> {
         set_setting(&self.db, key, value).await
+    }
+
+    pub async fn delete_setting(&self, key: &str) -> Result<(), sea_orm::DbErr> {
+        Setting::delete_by_id(key.to_string()).exec(&self.db).await?;
+        Ok(())
     }
 }
 

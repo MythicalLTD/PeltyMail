@@ -3,6 +3,13 @@
 
 import { api, type Prefs } from './api';
 
+function offlineNow(e?: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  if (e instanceof TypeError) return true;
+  if (e instanceof DOMException && (e.name === 'NetworkError' || e.name === 'AbortError')) return true;
+  return false;
+}
+
 export const LOCAL = {
   sidebarWidth: 'pm-sidebar-width',
   collapsed: 'pm-account-collapsed',
@@ -13,6 +20,7 @@ export const LOCAL = {
 
 /** Set once this browser's old local-only settings have been copied to the server. */
 const SYNCED = 'pm-prefs-synced-v1';
+const PENDING = 'pm-prefs-pending';
 
 export const DISMISS = { promo: 'promo', pushSidebar: 'push-sidebar' } as const;
 
@@ -40,6 +48,58 @@ export function prefsSynced(): boolean {
 
 export function markPrefsSynced() {
   writeLocal(SYNCED, '1');
+}
+
+function readPending(): Partial<Prefs> {
+  try {
+    return JSON.parse(read(PENDING) || '{}') as Partial<Prefs>;
+  } catch {
+    return {};
+  }
+}
+
+function writePending(patch: Partial<Prefs> | null) {
+  if (!patch || Object.keys(patch).length === 0) writeLocal(PENDING, null);
+  else writeLocal(PENDING, JSON.stringify(patch));
+}
+
+/** Merge any unsynced offline edits into a prefs object from the server/cache. */
+export function applyPendingPrefs<T extends Prefs | Partial<Prefs>>(prefs: T): T {
+  const pending = readPending();
+  if (!Object.keys(pending).length) return prefs;
+  return { ...prefs, ...pending };
+}
+
+/** Remember a prefs patch to upload when the network is back. */
+export function queuePrefsPatch(patch: Partial<Prefs>) {
+  writePending({ ...readPending(), ...patch });
+}
+
+let flushBusy = false;
+
+/** Upload queued offline prefs edits. Safe to call often. */
+export async function flushPendingPrefs(): Promise<Prefs | null> {
+  const pending = readPending();
+  if (!Object.keys(pending).length || flushBusy) return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  flushBusy = true;
+  try {
+    const next = await api.put<Prefs>('/prefs', pending);
+    writePending(null);
+    cachePrefsLocally(next);
+    return next;
+  } catch {
+    /* keep the queue; retry on the next online event */
+    return null;
+  } finally {
+    flushBusy = false;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    void flushPendingPrefs();
+  });
 }
 
 /** Settings this browser kept locally before they moved to the server (one-time upload). */
@@ -73,6 +133,13 @@ export function cachePrefsLocally(p: Prefs) {
 }
 
 /** Fire-and-forget save for code outside React (e.g. remembering the open account). */
-export function putPrefs(patch: Partial<Prefs>): Promise<Prefs | null> {
-  return api.put<Prefs>('/prefs', patch).catch(() => null);
+export async function putPrefs(patch: Partial<Prefs>): Promise<Prefs | null> {
+  try {
+    const next = await api.put<Prefs>('/prefs', patch);
+    cachePrefsLocally(next);
+    return next;
+  } catch (e) {
+    if (offlineNow(e)) queuePrefsPatch(patch);
+    return null;
+  }
 }

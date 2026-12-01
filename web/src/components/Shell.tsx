@@ -26,6 +26,7 @@ import {
   IconSend,
   IconChevronDown,
   IconSettings,
+  IconShieldLock,
   IconSun,
   IconTrash,
 } from '@tabler/icons-react';
@@ -224,11 +225,7 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
           {collapsed && unread > 0 ? <span className="pm-count">{unread}</span> : null}
         </div>
       )}
-      {!collapsed && isLoading && (
-        <Text fz={13} c="dimmed" px={12} py={8}>
-          Loading…
-        </Text>
-      )}
+      {!collapsed && isLoading && visible.length === 0 && <div className="pm-inline-loading">Loading folders</div>}
       {!collapsed &&
         visible.map((f) => {
           const Icon = folderIcon(f);
@@ -283,6 +280,11 @@ function UserMenu() {
         <Menu.Item leftSection={<IconSettings size={16} />} onClick={() => navigate('/settings')}>
           Settings
         </Menu.Item>
+        {me?.is_admin && (
+          <Menu.Item leftSection={<IconShieldLock size={16} />} onClick={() => navigate('/admin')}>
+            Admin
+          </Menu.Item>
+        )}
         <Menu.Item leftSection={scheme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />} onClick={() => setColorScheme(scheme === 'dark' ? 'light' : 'dark')}>
           {scheme === 'dark' ? 'Light mode' : 'Dark mode'}
         </Menu.Item>

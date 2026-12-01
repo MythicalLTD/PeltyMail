@@ -1,22 +1,23 @@
 use axum::{
     Json,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, header::USER_AGENT},
 };
 use axum_extra::extract::CookieJar;
 use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
-    QueryFilter,
+    QueryFilter, QueryOrder,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+use super::passkeys::guess_device;
 use crate::{
     auth::{self, AuthUser},
     crypto,
-    entities::{Passkey, Session, User, passkey, user},
+    entities::{Passkey, Session, User, passkey, session, user},
     error::{AppError, AppResult},
     state::AppState,
 };
@@ -29,6 +30,10 @@ pub struct Me {
     pub is_admin: bool,
     pub has_password: bool,
     pub passkeys: u64,
+    pub totp_enabled: bool,
+    /// Admin turned on require_2fa and this account has neither TOTP nor a passkey.
+    pub requires_2fa_setup: bool,
+    pub email_verified: bool,
     /// cache-busting version of your picture, if you uploaded one
     pub avatar: Option<i64>,
     pub background: Option<i64>,
@@ -46,6 +51,9 @@ pub async fn me_of(state: &AppState, u: &user::Model) -> AppResult<Me> {
         is_admin: u.is_admin,
         has_password: u.password_hash.is_some(),
         passkeys,
+        totp_enabled: u.totp_enabled,
+        requires_2fa_setup: auth::user_needs_2fa_setup(state, u).await?,
+        email_verified: u.email_verified_at.is_some(),
         avatar: crate::media::version(&crate::media::user_avatar(u.id)),
         background: crate::media::version(&crate::media::background(u.id)),
     })
@@ -75,10 +83,23 @@ pub fn validate_password(p: &str) -> AppResult<()> {
 pub async fn status(State(state): State<AppState>) -> AppResult<Json<Value>> {
     let users = User::find().count(&state.db).await?;
     let allow = state.get_setting("allow_registration").await.as_deref() == Some("true");
+    let invite_only = state.get_setting("invite_only").await.as_deref() == Some("true");
+    let brand = crate::branding::resolve(&state).await;
     Ok(Json(json!({
         "needs_setup": users == 0,
-        "allow_registration": allow,
-        "app_name": state.cfg.app_name,
+        "allow_registration": allow && !invite_only,
+        "invite_only": invite_only,
+        "require_2fa": auth::require_2fa_enabled(&state).await,
+        "app_name": brand.app_name,
+        "short_name": brand.short_name,
+        "description": brand.description,
+        "accent": brand.accent,
+        "assets": {
+            "logo_light": brand.logo_light,
+            "logo_dark": brand.logo_dark,
+            "favicon": brand.favicon,
+            "icon": brand.icon,
+        },
         "secure_context": state.cfg.secure_cookies() || state.cfg.rp_id() == "localhost",
         "version": env!("CARGO_PKG_VERSION"),
     })))
@@ -95,6 +116,7 @@ async fn create_user(
     state: &AppState,
     input: &RegisterInput,
     admin: bool,
+    verified: bool,
 ) -> AppResult<user::Model> {
     let email = validate_email(&input.email)?;
     validate_password(&input.password)?;
@@ -112,13 +134,16 @@ async fn create_user(
             "an account with this email already exists".into(),
         ));
     }
+    let now = Utc::now();
     Ok(user::ActiveModel {
         email: Set(email),
         name: Set(name.to_string()),
         password_hash: Set(Some(crypto::hash_password(&input.password)?)),
         is_admin: Set(admin),
         webauthn_id: Set(uuid::Uuid::new_v4().to_string()),
-        created_at: Set(Utc::now()),
+        created_at: Set(now),
+        totp_enabled: Set(false),
+        email_verified_at: Set(if verified { Some(now) } else { None }),
         ..Default::default()
     }
     .insert(&state.db)
@@ -131,6 +156,7 @@ pub async fn create_user_admin(
     email: &str,
     password: &str,
     admin: bool,
+    verified: bool,
 ) -> AppResult<user::Model> {
     create_user(
         state,
@@ -140,6 +166,7 @@ pub async fn create_user_admin(
             password: password.into(),
         },
         admin,
+        verified,
     )
     .await
 }
@@ -154,8 +181,9 @@ pub async fn setup(
     if User::find().count(&state.db).await? > 0 {
         return Err(AppError::Forbidden("setup was already completed".into()));
     }
-    let u = create_user(&state, &input, true).await?;
-    let cookie = auth::start_session(&state, u.id, ua(&headers)).await?;
+    let u = create_user(&state, &input, true, true).await?;
+    let cookie =
+        auth::start_session(&state, u.id, ua(&headers), auth::client_ip(&headers)).await?;
     Ok((jar.add(cookie), Json(me_of(&state, &u).await?)))
 }
 
@@ -170,8 +198,42 @@ pub async fn register(
             "registration is disabled on this server".into(),
         ));
     }
-    let u = create_user(&state, &input, false).await?;
-    let cookie = auth::start_session(&state, u.id, ua(&headers)).await?;
+    if state.get_setting("invite_only").await.as_deref() == Some("true") {
+        return Err(AppError::Forbidden(
+            "this server is invite-only — use your invite link".into(),
+        ));
+    }
+    let u = create_user(&state, &input, false, false).await?;
+    // best-effort verification email via system mailbox (any admin owner)
+    if let Some(admin) = User::find()
+        .filter(user::Column::IsAdmin.eq(true))
+        .order_by_asc(user::Column::Id)
+        .one(&state.db)
+        .await?
+    {
+        let token = crypto::random_token();
+        let _ = crate::system_mail::create_invite_row(
+            &state,
+            &u.email,
+            &u.name,
+            crate::system_mail::KIND_VERIFY,
+            false,
+            Some(admin.id),
+            &token,
+        )
+        .await;
+        let _ = crate::system_mail::send_token_mail(
+            &state,
+            admin.id,
+            &u.email,
+            &u.name,
+            crate::system_mail::KIND_VERIFY,
+            &token,
+        )
+        .await;
+    }
+    let cookie =
+        auth::start_session(&state, u.id, ua(&headers), auth::client_ip(&headers)).await?;
     Ok((jar.add(cookie), Json(me_of(&state, &u).await?)))
 }
 
@@ -186,7 +248,7 @@ pub async fn login(
     headers: HeaderMap,
     jar: CookieJar,
     Json(input): Json<LoginInput>,
-) -> AppResult<(CookieJar, Json<Me>)> {
+) -> AppResult<(CookieJar, Json<Value>)> {
     let email = input.email.trim().to_lowercase();
     if state.rate_limited(&format!("login:{email}"), 8, Duration::from_secs(300)) {
         return Err(AppError::TooManyRequests);
@@ -210,8 +272,22 @@ pub async fn login(
     let Some(u) = user.filter(|_| ok) else {
         return Err(AppError::BadRequest("wrong email or password".into()));
     };
-    let cookie = auth::start_session(&state, u.id, ua(&headers)).await?;
-    Ok((jar.add(cookie), Json(me_of(&state, &u).await?)))
+    if u.totp_enabled {
+        let ceremony = super::twofa::begin_login_challenge(&state, u.id).await;
+        return Ok((
+            jar,
+            Json(json!({
+                "needs_2fa": true,
+                "ceremony": ceremony,
+            })),
+        ));
+    }
+    let cookie =
+        auth::start_session(&state, u.id, ua(&headers), auth::client_ip(&headers)).await?;
+    Ok((
+        jar.add(cookie),
+        Json(serde_json::to_value(me_of(&state, &u).await?).map_err(|e| AppError::Internal(e.into()))?),
+    ))
 }
 
 pub async fn logout(
@@ -220,7 +296,7 @@ pub async fn logout(
 ) -> AppResult<(CookieJar, Json<Value>)> {
     if let Some(c) = jar.get(auth::COOKIE) {
         Session::delete_many()
-            .filter(crate::entities::session::Column::TokenHash.eq(crypto::sha256_hex(c.value())))
+            .filter(session::Column::TokenHash.eq(crypto::sha256_hex(c.value())))
             .exec(&state.db)
             .await?;
     }
@@ -273,11 +349,256 @@ pub async fn update_profile(
         am.password_hash = Set(Some(crypto::hash_password(new)?));
         // sign out other devices
         Session::delete_many()
-            .filter(crate::entities::session::Column::UserId.eq(user.id))
-            .filter(crate::entities::session::Column::Id.ne(session_id))
+            .filter(session::Column::UserId.eq(user.id))
+            .filter(session::Column::Id.ne(session_id))
             .exec(&state.db)
             .await?;
     }
     let u = am.update(&state.db).await?;
     Ok(Json(me_of(&state, &u).await?))
+}
+
+// ------------------------------------------------------------------- sessions
+
+#[derive(Serialize)]
+pub struct SessionOut {
+    id: i32,
+    device: String,
+    ip: Option<String>,
+    created_at: chrono::DateTime<Utc>,
+    last_seen_at: Option<chrono::DateTime<Utc>>,
+    current: bool,
+}
+
+pub async fn list_sessions(
+    State(state): State<AppState>,
+    AuthUser {
+        user,
+        session_id,
+        ..
+    }: AuthUser,
+) -> AppResult<Json<Vec<SessionOut>>> {
+    let rows = Session::find()
+        .filter(session::Column::UserId.eq(user.id))
+        .order_by_desc(session::Column::LastSeenAt)
+        .order_by_desc(session::Column::CreatedAt)
+        .all(&state.db)
+        .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|s| SessionOut {
+                id: s.id,
+                device: s
+                    .user_agent
+                    .as_deref()
+                    .map(guess_device)
+                    .unwrap_or_else(|| "Device".into()),
+                ip: s.ip,
+                created_at: s.created_at,
+                last_seen_at: s.last_seen_at,
+                current: s.id == session_id,
+            })
+            .collect(),
+    ))
+}
+
+pub async fn revoke_session(
+    State(state): State<AppState>,
+    AuthUser {
+        user,
+        session_id,
+        ..
+    }: AuthUser,
+    Path(id): Path<i32>,
+    jar: CookieJar,
+) -> AppResult<(CookieJar, Json<Value>)> {
+    let row = Session::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if row.user_id != user.id {
+        return Err(AppError::NotFound);
+    }
+    Session::delete_by_id(id).exec(&state.db).await?;
+    let jar = if id == session_id {
+        jar.add(auth::clear_cookie(&state))
+    } else {
+        jar
+    };
+    Ok((jar, Json(json!({ "ok": true, "current": id == session_id }))))
+}
+
+pub async fn revoke_others(
+    State(state): State<AppState>,
+    AuthUser {
+        user,
+        session_id,
+        ..
+    }: AuthUser,
+) -> AppResult<Json<Value>> {
+    let res = Session::delete_many()
+        .filter(session::Column::UserId.eq(user.id))
+        .filter(session::Column::Id.ne(session_id))
+        .exec(&state.db)
+        .await?;
+    Ok(Json(json!({ "ok": true, "revoked": res.rows_affected })))
+}
+
+pub async fn revoke_all(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    jar: CookieJar,
+) -> AppResult<(CookieJar, Json<Value>)> {
+    Session::delete_many()
+        .filter(session::Column::UserId.eq(user.id))
+        .exec(&state.db)
+        .await?;
+    Ok((
+        jar.add(auth::clear_cookie(&state)),
+        Json(json!({ "ok": true })),
+    ))
+}
+
+// ---------------------------------------------------------------- invite / verify
+
+pub async fn invite_preview(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> AppResult<Json<Value>> {
+    let row = crate::system_mail::find_valid_token(&state, &token, Some(crate::system_mail::KIND_INVITE))
+        .await?;
+    let brand = crate::branding::resolve(&state).await;
+    Ok(Json(json!({
+        "email": row.email,
+        "name": row.name,
+        "open": row.email.is_empty(),
+        "app_name": brand.app_name,
+        "expires_at": row.expires_at,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AcceptInvite {
+    name: String,
+    password: String,
+    /// Required when the invite was an open link (no email locked in).
+    #[serde(default)]
+    email: Option<String>,
+}
+
+pub async fn invite_accept(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Path(token): Path<String>,
+    Json(input): Json<AcceptInvite>,
+) -> AppResult<(CookieJar, Json<Me>)> {
+    let row = crate::system_mail::find_valid_token(&state, &token, Some(crate::system_mail::KIND_INVITE))
+        .await?;
+    let email = if row.email.is_empty() {
+        validate_email(input.email.as_deref().unwrap_or(""))?
+    } else {
+        row.email.clone()
+    };
+    let name = {
+        let n = if input.name.trim().is_empty() {
+            row.name.trim()
+        } else {
+            input.name.trim()
+        };
+        if n.is_empty() {
+            email
+                .split('@')
+                .next()
+                .unwrap_or("User")
+                .to_string()
+        } else {
+            n.to_string()
+        }
+    };
+    let u = create_user(
+        &state,
+        &RegisterInput {
+            name,
+            email,
+            password: input.password,
+        },
+        row.is_admin,
+        true,
+    )
+    .await?;
+    let mut am = row.into_active_model();
+    am.accepted_at = Set(Some(Utc::now()));
+    am.update(&state.db).await?;
+    let cookie =
+        auth::start_session(&state, u.id, ua(&headers), auth::client_ip(&headers)).await?;
+    Ok((jar.add(cookie), Json(me_of(&state, &u).await?)))
+}
+
+pub async fn verify_email(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Path(token): Path<String>,
+) -> AppResult<(CookieJar, Json<Me>)> {
+    let row = crate::system_mail::find_valid_token(&state, &token, Some(crate::system_mail::KIND_VERIFY))
+        .await?;
+    let u = User::find()
+        .filter(user::Column::Email.eq(&row.email))
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| AppError::bad("no account for this verification link"))?;
+    let mut am = u.clone().into_active_model();
+    am.email_verified_at = Set(Some(Utc::now()));
+    let u = am.update(&state.db).await?;
+    let mut inv = row.into_active_model();
+    inv.accepted_at = Set(Some(Utc::now()));
+    inv.update(&state.db).await?;
+    let cookie =
+        auth::start_session(&state, u.id, ua(&headers), auth::client_ip(&headers)).await?;
+    Ok((jar.add(cookie), Json(me_of(&state, &u).await?)))
+}
+
+pub async fn resend_verification(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+) -> AppResult<Json<Value>> {
+    if user.email_verified_at.is_some() {
+        return Ok(Json(json!({ "ok": true, "already": true })));
+    }
+    let Some(admin) = User::find()
+        .filter(user::Column::IsAdmin.eq(true))
+        .order_by_asc(user::Column::Id)
+        .one(&state.db)
+        .await?
+    else {
+        return Err(AppError::bad("no admin available to send mail"));
+    };
+    crate::entities::Invite::delete_many()
+        .filter(crate::entities::invite::Column::Email.eq(&user.email))
+        .filter(crate::entities::invite::Column::Kind.eq(crate::system_mail::KIND_VERIFY))
+        .filter(crate::entities::invite::Column::AcceptedAt.is_null())
+        .exec(&state.db)
+        .await?;
+    let token = crypto::random_token();
+    crate::system_mail::create_invite_row(
+        &state,
+        &user.email,
+        &user.name,
+        crate::system_mail::KIND_VERIFY,
+        false,
+        Some(admin.id),
+        &token,
+    )
+    .await?;
+    crate::system_mail::send_token_mail(
+        &state,
+        admin.id,
+        &user.email,
+        &user.name,
+        crate::system_mail::KIND_VERIFY,
+        &token,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
 }

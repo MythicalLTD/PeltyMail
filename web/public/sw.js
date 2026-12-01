@@ -1,6 +1,6 @@
 /* PeltyMail service worker: push notifications, notification clicks, app badge, offline shell. */
-const CACHE = 'peltymail-shell-v3';
-const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/badge-96.png'];
+const CACHE = 'peltymail-shell-v5';
+const SHELL = ['/', '/icons/icon-192.png', '/icons/badge-96.png', '/brand/logo-mono-dark.png', '/brand/logo-mono-light.png'];
 const CF_JUNK = /\/cdn-cgi\/zaraz\/|rocket-loader/i;
 
 function blockedScript() {
@@ -11,8 +11,29 @@ function blockedScript() {
   });
 }
 
+async function cachedShell() {
+  const cache = await caches.open(CACHE);
+  return (await cache.match('/')) || (await cache.match('/index.html')) || Response.error();
+}
+
+async function notificationIcon() {
+  try {
+    const r = await fetch('/api/branding/icon', { credentials: 'same-origin' });
+    if (r.ok && r.status !== 204) return '/api/branding/icon';
+  } catch (e) {
+    /* fall through */
+  }
+  return '/icons/icon-192.png';
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+      .catch(() => undefined)
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -41,17 +62,38 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put('/', copy));
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => {
+              c.put('/', copy);
+              c.put(req, res.clone()).catch(() => undefined);
+            });
+          }
           return res;
         })
-        .catch(() => caches.match('/')),
+        .catch(() => cachedShell()),
     );
     return;
   }
 
-  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/')) {
-    // hashed build assets never change: cache first
+  // Dynamic branding manifest: always network-first
+  if (url.pathname.endsWith('.webmanifest')) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((hit) => hit || Response.error())),
+    );
+    return;
+  }
+
+  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/') || url.pathname.startsWith('/brand/')) {
+    // hashed build assets / brand never change for a given URL: cache first
     event.respondWith(
       caches.match(req).then(
         (hit) =>
@@ -84,19 +126,20 @@ self.addEventListener('push', (event) => {
   try {
     data = event.data ? event.data.json() : {};
   } catch (e) {
-    data = { title: 'PeltyMail', body: event.data ? event.data.text() : '' };
+    data = { title: 'Mail', body: event.data ? event.data.text() : '' };
   }
-  const title = data.title || 'PeltyMail';
+  const title = data.title || 'Mail';
   const lines = [data.body || ''];
   if (data.to) lines.push('→ ' + data.to);
   if (data.more > 0) lines.push('+' + data.more + ' more');
 
   event.waitUntil(
     (async () => {
+      const icon = data.icon || (await notificationIcon());
       await self.registration.showNotification(title, {
         body: lines.filter(Boolean).join('\n'),
         tag: data.tag || undefined,
-        icon: '/icons/icon-192.png',
+        icon,
         badge: '/icons/badge-96.png',
         timestamp: Date.now(),
         data: { url: data.url || '/' },

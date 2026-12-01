@@ -27,15 +27,14 @@ import {
   IconSend,
   IconServer,
   IconCloudDownload,
-  IconShieldLock,
   IconTrash,
-  IconUserPlus,
   IconSearch,
   IconSettings,
   type Icon,
 } from '@tabler/icons-react';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
-import { api, oauthStart, type Account, type ConnectedLogin, type Device, type Identity, type PasskeyInfo } from '../lib/api';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
+import { api, oauthStart, type Account, type AuthSession, type ConnectedLogin, type Device, type Identity, type Me, type PasskeyInfo } from '../lib/api';
+import QRCode from 'qrcode';
 import { PROVIDER_NAMES, ProviderIcon } from '../components/OAuth';
 import { fromRelative } from '../lib/format';
 import { clearOffline, countCached, ensureOfflineUser, getStats, prefetchInbox } from '../lib/offline';
@@ -48,6 +47,7 @@ import { PushCard, usePushState } from '../components/PushCard';
 import { AppFrame, useCurrentAccountId, useIsDesktop } from '../components/Shell';
 import { Circle, Group as RowGroup, ListRow, Sheet, IdentityMark } from '../components/ui';
 import { AvatarEditor } from '../components/AvatarEditor';
+import { useAppName } from '../lib/brand';
 import { AppearancePage } from './Appearance';
 import { ApiKeysPage, ContactsPage, DataPage, RulesPage, TemplatesPage, WebhooksPage, useRules, useTemplates, useWebhooks } from './Automation';
 
@@ -67,7 +67,7 @@ const NAV: NavItem[] = [
   { key: '', title: 'General', tint: '#8e8e93', icon: IconSettings, group: 'You', terms: 'undo send delete confirm profile avatar' },
   { key: 'appearance', title: 'Appearance', tint: '#bf5af2', icon: IconPalette, group: 'You', terms: 'theme dark light floating background' },
   { key: 'notifications', title: 'Notifications', tint: '#ff9f0a', icon: IconBell, group: 'You', terms: 'push devices' },
-  { key: 'security', title: 'Passkeys & password', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in' },
+  { key: 'security', title: 'Security', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in 2fa totp passkey session device' },
   { key: 'accounts', title: 'Accounts', tint: '#0a84ff', icon: IconInbox, group: 'Mail', terms: 'mailbox imap gmail connect' },
   { key: 'identities', title: 'Addresses', tint: '#32ade6', icon: IconAt, group: 'Mail', terms: 'identities alias catch-all signature' },
   { key: 'offline', title: 'Offline mail', tint: '#5ac8fa', icon: IconCloudDownload, group: 'Mail', terms: 'cache download' },
@@ -77,7 +77,7 @@ const NAV: NavItem[] = [
   { key: 'contacts', title: 'Contacts', tint: '#ac8e68', icon: IconAddressBook, group: 'Automation', terms: 'people' },
   { key: 'data', title: 'Import & export', tint: '#636366', icon: IconTransfer, group: 'Automation', terms: 'eml mbox backup' },
   { key: 'api', title: 'API keys', tint: '#ff453a', icon: IconApi, group: 'Automation', terms: 'rest mcp cursor token' },
-  { key: 'server', title: 'Server', tint: '#8e8e93', icon: IconServer, group: 'Admin', admin: true, terms: 'users registration' },
+  { key: 'admin', title: 'Admin', tint: '#8e8e93', icon: IconServer, group: 'Admin', admin: true, terms: 'users registration server people' },
 ];
 
 /** macOS System Settings-style section list (desktop). */
@@ -89,7 +89,13 @@ function SettingsNav() {
   const needle = q.trim().toLowerCase();
   const items = NAV.filter((n) => (!n.admin || me?.is_admin) && (!needle || `${n.title} ${n.terms ?? ''}`.toLowerCase().includes(needle)));
   const groups = [...new Set(items.map((n) => n.group))];
-  const go = (key: string) => navigate(`/settings${key ? `/${key}` : ''}`);
+  const go = (key: string) => {
+    if (key === 'admin') {
+      navigate('/admin');
+      return;
+    }
+    navigate(`/settings${key ? `/${key}` : ''}`);
+  };
 
   return (
     <nav className="pm-prefs-nav" aria-label="Settings sections">
@@ -295,12 +301,20 @@ function Overview() {
         <ListRow
           tint="#30d158"
           icon={<IconFingerprint size={17} stroke={1.75} color="#fff" />}
-          title="Passkeys & password"
-          subtitle={me?.passkeys ? `${me.passkeys} passkey${me.passkeys === 1 ? '' : 's'}` : 'No passkeys yet'}
+          title="Security"
+          subtitle={
+            me?.requires_2fa_setup
+              ? 'Set up 2FA to continue'
+              : me?.totp_enabled
+                ? '2FA on'
+                : me?.passkeys
+                  ? `${me.passkeys} passkey${me.passkeys === 1 ? '' : 's'}`
+                  : 'Passkeys, 2FA, devices'
+          }
           onClick={() => navigate('/settings/security')}
         />
         {me?.is_admin && (
-          <ListRow tint="#8e8e93" icon={<IconServer size={17} stroke={1.75} color="#fff" />} title="Server" subtitle="Users and registration" onClick={() => navigate('/settings/server')} />
+          <ListRow tint="#8e8e93" icon={<IconServer size={17} stroke={1.75} color="#fff" />} title="Admin" subtitle="People and registration" onClick={() => navigate('/admin')} />
         )}
       </RowGroup>
 
@@ -325,6 +339,7 @@ function Overview() {
 // ------------------------------------------------------------- accounts
 
 function AccountsPage() {
+  const appName = useAppName();
   const { data: accounts = [] } = useAccounts();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -347,7 +362,7 @@ function AccountsPage() {
       title: `Remove ${a.name}?`,
       children: (
         <Text fz={15} c="dimmed">
-          PeltyMail forgets this account and its addresses. Your mail stays on the server.
+          {appName} forgets this account and its addresses. Your mail stays on the server.
         </Text>
       ),
       labels: { confirm: 'Remove', cancel: 'Cancel' },
@@ -509,7 +524,7 @@ function IdentitiesPage() {
                   <IdentityMark identity={i} address={i.email.replace('*', 'x')} size={24} />
                 }
                 title={i.email}
-                subtitle={[i.name || 'No sender name', i.wildcard ? 'every address' : null, i.is_default ? 'default' : null].filter(Boolean).join(' · ')}
+                subtitle={[i.name || 'No sender name', i.wildcard ? 'every address' : null, i.can_send === false ? 'receive only' : null, i.is_default ? 'default' : null].filter(Boolean).join(' · ')}
                 onClick={() => setEditing(i)}
               />
             ))}
@@ -538,6 +553,7 @@ function IdentitiesPage() {
 // ---------------------------------------------------------- notifications
 
 function NotificationsPage() {
+  const appName = useAppName();
   const { state, refresh } = usePushState();
   const [endpoint, setEndpoint] = useState<string>();
   useEffect(() => {
@@ -563,7 +579,7 @@ function NotificationsPage() {
     <Page title="Notifications" back>
       {state === 'on' ? (
         <RowGroup title="This device">
-          <ListRow icon={<IconBell size={18} stroke={1.75} />} title="Push notifications" subtitle="New mail, even when PeltyMail is closed" chevron={false}
+          <ListRow icon={<IconBell size={18} stroke={1.75} />} title="Push notifications" subtitle={`New mail, even when ${appName} is closed`} chevron={false}
             right={
               <Switch
                 checked
@@ -607,7 +623,7 @@ function NotificationsPage() {
             />
           );
         })}
-        {devices.length === 0 && <ListRow title="No devices yet" subtitle="Open PeltyMail on your phone and computer and turn notifications on." chevron={false} />}
+        {devices.length === 0 && <ListRow title="No devices yet" subtitle={`Open ${appName} on your phone and computer and turn notifications on.`} chevron={false} />}
       </RowGroup>
     </Page>
   );
@@ -616,6 +632,7 @@ function NotificationsPage() {
 // --------------------------------------------------------------- offline
 
 function OfflinePage() {
+  const appName = useAppName();
   const { data: me } = useMe();
   const accounts = useAccounts();
   const accountId = useCurrentAccountId() ?? accounts.data?.[0]?.id;
@@ -688,7 +705,7 @@ function OfflinePage() {
     <Page title="Offline mail" back>
       <RowGroup
         title="This device"
-        footer="PeltyMail auto-downloads ~200 recent Inbox messages per account (encrypted on this device) when you are online, and refreshes after new mail. Sign-out or Clear wipes the cache. Mail on your provider is unchanged."
+        footer={`${appName} auto-downloads ~200 recent Inbox messages per account (encrypted on this device) when you are online, and refreshes after new mail. Sign-out or Clear wipes the cache. Mail on your provider is unchanged.`}
       >
         <ListRow icon={<IconCloudDownload size={18} stroke={1.75} />} title="Cached mail" subtitle={subtitle} chevron={false} />
         {stats?.lastPrefetchAt ? (
@@ -713,11 +730,23 @@ function OfflinePage() {
 function SecurityPage() {
   const { data: me } = useMe();
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const { data: passkeys = [], refetch } = useQuery({ queryKey: ['passkeys'], queryFn: () => api.get<PasskeyInfo[]>('/passkeys') });
+  const { data: sessions = [], refetch: refetchSessions } = useQuery({
+    queryKey: ['sessions'],
+    queryFn: () => api.get<AuthSession[]>('/auth/sessions'),
+  });
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState(me?.name ?? '');
   const [pw, setPw] = useState({ current: '', next: '' });
   const [pwOpen, setPwOpen] = useState(false);
+  const [totpSetup, setTotpSetup] = useState<{ ceremony: string; secret: string; otpauth_url: string; qr: string; code: string } | null>(null);
+  const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
+  const [disableOpen, setDisableOpen] = useState(false);
+  const [disableForm, setDisableForm] = useState({ password: '', code: '' });
+  const [regenOpen, setRegenOpen] = useState(false);
+  const [regenForm, setRegenForm] = useState({ password: '', code: '' });
+  const [busy2fa, setBusy2fa] = useState(false);
 
   const addPasskey = async () => {
     setAdding(true);
@@ -739,13 +768,118 @@ function SecurityPage() {
       notifications.show({ message: msg });
       setPw({ current: '', next: '' });
       setPwOpen(false);
+      refetchSessions();
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    }
+  };
+
+  const startTotp = async () => {
+    setBusy2fa(true);
+    try {
+      const r = await api.post<{ ceremony: string; secret: string; otpauth_url: string }>('/auth/2fa/setup/start');
+      const qr = await QRCode.toDataURL(r.otpauth_url, { width: 200, margin: 2 });
+      setTotpSetup({ ...r, qr, code: '' });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setBusy2fa(false);
+    }
+  };
+
+  const confirmTotp = async () => {
+    if (!totpSetup) return;
+    setBusy2fa(true);
+    try {
+      const r = await api.post<{ backup_codes: string[]; me: Me }>('/auth/2fa/setup/confirm', {
+        ceremony: totpSetup.ceremony,
+        code: totpSetup.code,
+      });
+      qc.setQueryData(keys.me, r.me);
+      setBackupCodes(r.backup_codes);
+      setTotpSetup(null);
+      refetchSessions();
+      notifications.show({ message: 'Two-factor authentication enabled' });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setBusy2fa(false);
+    }
+  };
+
+  const disableTotp = async () => {
+    setBusy2fa(true);
+    try {
+      qc.setQueryData(keys.me, await api.post<Me>('/auth/2fa/disable', disableForm));
+      setDisableOpen(false);
+      setDisableForm({ password: '', code: '' });
+      refetchSessions();
+      notifications.show({ message: 'Two-factor authentication turned off' });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setBusy2fa(false);
+    }
+  };
+
+  const regenCodes = async () => {
+    setBusy2fa(true);
+    try {
+      const r = await api.post<{ backup_codes: string[] }>('/auth/2fa/backup-codes', regenForm);
+      setBackupCodes(r.backup_codes);
+      setRegenOpen(false);
+      setRegenForm({ password: '', code: '' });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setBusy2fa(false);
+    }
+  };
+
+  const revokeSession = async (s: AuthSession) => {
+    try {
+      const r = await api.del<{ ok: boolean; current?: boolean }>(`/auth/sessions/${s.id}`);
+      if (r.current) {
+        qc.clear();
+        window.location.replace('/');
+        return;
+      }
+      refetchSessions();
     } catch (e) {
       notifications.show({ message: (e as Error).message });
     }
   };
 
   return (
-    <Page title="Passkeys & password" back>
+    <Page title="Security" back>
+      {me?.requires_2fa_setup && (
+        <RowGroup title="Required" footer="This server requires two-factor authentication or a passkey before you can use mail.">
+          <ListRow
+            tint="#ff9f0a"
+            icon={<IconKey size={17} stroke={1.75} color="#fff" />}
+            title="Set up 2FA or a passkey"
+            subtitle="Add an authenticator app below, or a passkey"
+            chevron={false}
+          />
+        </RowGroup>
+      )}
+
+      <RowGroup title="Two-factor authentication" footer="Authenticator apps add a code after your password. Passkeys stay a separate, phishing-resistant sign-in.">
+        <ListRow
+          icon={<IconKey size={18} stroke={1.75} />}
+          title={me?.totp_enabled ? 'Authenticator app' : 'Turn on authenticator app'}
+          subtitle={me?.totp_enabled ? 'On · codes required for password sign-in' : 'Use Authy, 1Password, Google Authenticator…'}
+          chevron={!me?.totp_enabled}
+          onClick={me?.totp_enabled ? undefined : startTotp}
+        />
+        {me?.totp_enabled && (
+          <>
+            <ListRow title="Regenerate backup codes" chevron={false} onClick={() => setRegenOpen(true)} />
+            <ListRow title="Turn off 2FA" danger chevron={false} onClick={() => setDisableOpen(true)} />
+          </>
+        )}
+      </RowGroup>
+
       <RowGroup title="Passkeys" footer="Sign in with Face ID, Touch ID, Windows Hello or your phone. Nothing to type, nothing to phish.">
         {passkeys.map((p) => (
           <ListRow
@@ -766,6 +900,7 @@ function SecurityPage() {
                       try {
                         await api.del(`/passkeys/${p.id}`);
                         refetch();
+                        qc.invalidateQueries({ queryKey: keys.me });
                       } catch (e) {
                         notifications.show({ message: (e as Error).message });
                       }
@@ -783,6 +918,88 @@ function SecurityPage() {
         ) : (
           <ListRow title="This browser does not support passkeys" chevron={false} />
         )}
+      </RowGroup>
+
+      <RowGroup
+        title="Signed-in devices"
+        footer="Every browser or phone where you're signed in. Signing out a device ends that session immediately."
+      >
+        {sessions.map((s) => {
+          const mobile = /iphone|ipad|android/i.test(s.device);
+          const seen = s.last_seen_at ?? s.created_at;
+          return (
+            <ListRow
+              key={s.id}
+              icon={mobile ? <IconDeviceMobile size={18} stroke={1.75} /> : <IconDeviceDesktop size={18} stroke={1.75} />}
+              title={s.device}
+              subtitle={`${s.current ? 'This device · ' : ''}${s.ip ? `${s.ip} · ` : ''}active ${fromRelative(Date.parse(seen) / 1000)}`}
+              chevron={false}
+              right={
+                <Circle
+                  size={36}
+                  label={s.current ? 'Sign out this device' : 'Sign out device'}
+                  onClick={() =>
+                    modals.openConfirmModal({
+                      title: s.current ? 'Sign out this device?' : `Sign out ${s.device}?`,
+                      children: s.current ? (
+                        <Text size="sm">You'll need to sign in again on this browser.</Text>
+                      ) : undefined,
+                      labels: { confirm: 'Sign out', cancel: 'Cancel' },
+                      confirmProps: { color: 'red' },
+                      onConfirm: () => revokeSession(s),
+                    })
+                  }
+                >
+                  <IconLogout size={16} stroke={1.75} />
+                </Circle>
+              }
+            />
+          );
+        })}
+        {sessions.length === 0 && <ListRow title="No sessions" chevron={false} />}
+        <ListRow
+          title="Sign out other devices"
+          subtitle="Keep this one, end every other session"
+          chevron={false}
+          onClick={() =>
+            modals.openConfirmModal({
+              title: 'Sign out other devices?',
+              labels: { confirm: 'Sign out others', cancel: 'Cancel' },
+              confirmProps: { color: 'red' },
+              onConfirm: async () => {
+                try {
+                  await api.post('/auth/sessions/revoke-others');
+                  refetchSessions();
+                  notifications.show({ message: 'Other devices signed out' });
+                } catch (e) {
+                  notifications.show({ message: (e as Error).message });
+                }
+              },
+            })
+          }
+        />
+        <ListRow
+          title="Sign out everywhere"
+          danger
+          chevron={false}
+          onClick={() =>
+            modals.openConfirmModal({
+              title: 'Sign out everywhere?',
+              children: <Text size="sm">Ends every session, including this one.</Text>,
+              labels: { confirm: 'Sign out everywhere', cancel: 'Cancel' },
+              confirmProps: { color: 'red' },
+              onConfirm: async () => {
+                try {
+                  await api.post('/auth/sessions/revoke-all');
+                  qc.clear();
+                  window.location.replace('/');
+                } catch (e) {
+                  notifications.show({ message: (e as Error).message });
+                }
+              },
+            })
+          }
+        />
       </RowGroup>
 
       <ConnectedLogins />
@@ -811,17 +1028,106 @@ function SecurityPage() {
           </Button>
         </Stack>
       </Sheet>
+
+      <Sheet opened={!!totpSetup} onClose={() => setTotpSetup(null)} title="Set up authenticator">
+        {totpSetup && (
+          <Stack>
+            <Text size="sm" c="dimmed">
+              Scan this with your authenticator app, or enter the key manually.
+            </Text>
+            <Box ta="center">
+              <img src={totpSetup.qr} alt="Authenticator QR code" width={200} height={200} style={{ borderRadius: 12 }} />
+            </Box>
+            <TextInput label="Secret key" value={totpSetup.secret} readOnly onFocus={(e) => e.currentTarget.select()} />
+            <TextInput
+              label="Verification code"
+              placeholder="123456"
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              value={totpSetup.code}
+              onChange={(e) => setTotpSetup({ ...totpSetup, code: e.currentTarget.value })}
+            />
+            <Button size="lg" fullWidth loading={busy2fa} disabled={totpSetup.code.trim().length < 6} onClick={confirmTotp}>
+              Enable 2FA
+            </Button>
+          </Stack>
+        )}
+      </Sheet>
+
+      <Sheet opened={!!backupCodes} onClose={() => setBackupCodes(null)} title="Backup codes">
+        {backupCodes && (
+          <Stack>
+            <Text size="sm" c="dimmed">
+              Save these somewhere safe. Each code works once if you lose your authenticator.
+            </Text>
+            <Box
+              p={12}
+              style={{
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: 15,
+                lineHeight: 1.7,
+                background: 'var(--pm-fill)',
+                borderRadius: 12,
+              }}
+            >
+              {backupCodes.map((c) => (
+                <div key={c}>{c}</div>
+              ))}
+            </Box>
+            <Button
+              variant="default"
+              onClick={async () => {
+                await navigator.clipboard.writeText(backupCodes.join('\n'));
+                notifications.show({ message: 'Copied' });
+              }}
+            >
+              Copy codes
+            </Button>
+            <Button
+              size="lg"
+              fullWidth
+              onClick={() => {
+                setBackupCodes(null);
+                if (me?.requires_2fa_setup === false) navigate('/settings/security');
+              }}
+            >
+              Done
+            </Button>
+          </Stack>
+        )}
+      </Sheet>
+
+      <Sheet opened={disableOpen} onClose={() => setDisableOpen(false)} title="Turn off 2FA">
+        <Stack>
+          <PasswordInput label="Password" value={disableForm.password} onChange={(e) => setDisableForm({ ...disableForm, password: e.currentTarget.value })} autoComplete="current-password" />
+          <TextInput label="Authenticator or backup code" value={disableForm.code} onChange={(e) => setDisableForm({ ...disableForm, code: e.currentTarget.value })} autoComplete="one-time-code" />
+          <Button size="lg" fullWidth color="red" loading={busy2fa} onClick={disableTotp}>
+            Turn off
+          </Button>
+        </Stack>
+      </Sheet>
+
+      <Sheet opened={regenOpen} onClose={() => setRegenOpen(false)} title="New backup codes">
+        <Stack>
+          <PasswordInput label="Password" value={regenForm.password} onChange={(e) => setRegenForm({ ...regenForm, password: e.currentTarget.value })} autoComplete="current-password" />
+          <TextInput label="Authenticator code" value={regenForm.code} onChange={(e) => setRegenForm({ ...regenForm, code: e.currentTarget.value })} autoComplete="one-time-code" />
+          <Button size="lg" fullWidth loading={busy2fa} onClick={regenCodes}>
+            Generate new codes
+          </Button>
+        </Stack>
+      </Sheet>
     </Page>
   );
 }
 
 function ConnectedLogins() {
+  const appName = useAppName();
   const { data: providers } = useOAuthProviders();
   const { data: logins = [], refetch } = useQuery({ queryKey: ['logins'], queryFn: () => api.get<ConnectedLogin[]>('/auth/logins') });
   if (!providers?.login.length && logins.length === 0) return null;
   const nameOf = (id: string) => providers?.login.find((p) => p.id === id)?.name ?? PROVIDER_NAMES[id] ?? id;
   return (
-    <RowGroup title="Sign-in with" footer="Use these to sign in to PeltyMail. They don't connect a mailbox.">
+    <RowGroup title="Sign-in with" footer={`Use these to sign in to ${appName}. They don't connect a mailbox.`}>
       {logins.map((l) => (
         <ListRow
           key={l.id}
@@ -867,107 +1173,8 @@ function ConnectedLogins() {
   );
 }
 
-// ----------------------------------------------------------------- server
-
-function ServerPage() {
-  const { data: settings, refetch } = useQuery({ queryKey: ['admin-settings'], queryFn: () => api.get<{ allow_registration: boolean }>('/admin/settings') });
-  const { data: users = [], refetch: refetchUsers } = useQuery({
-    queryKey: ['admin-users'],
-    queryFn: () => api.get<{ id: number; email: string; name: string; is_admin: boolean; created_at: string }[]>('/admin/users'),
-  });
-  const { data: me } = useMe();
-  const [inviting, setInviting] = useState(false);
-  const [nu, setNu] = useState({ name: '', email: '', password: '' });
-
-  return (
-    <Page
-      title="Server"
-      back
-      action={
-        <Circle label="Add user" primary onClick={() => setInviting(true)}>
-          <IconUserPlus size={20} />
-        </Circle>
-      }
-    >
-      <RowGroup>
-        <ListRow
-          icon={<IconShieldLock size={18} stroke={1.75} />}
-          title="Open registration"
-          subtitle="Anyone who can reach this server can sign up"
-          chevron={false}
-          right={
-            <Switch
-              checked={!!settings?.allow_registration}
-              onChange={async (e) => {
-                await api.put('/admin/settings', { allow_registration: e.currentTarget.checked });
-                refetch();
-              }}
-              aria-label="Open registration"
-            />
-          }
-        />
-      </RowGroup>
-      <RowGroup title="Users">
-        {users.map((u) => (
-          <ListRow
-            key={u.id}
-            icon={<span style={{ fontSize: 13, fontWeight: 600 }}>{u.name.slice(0, 1).toUpperCase()}</span>}
-            title={u.name}
-            subtitle={`${u.email}${u.is_admin ? ' · admin' : ''}`}
-            chevron={false}
-            right={
-              u.id !== me?.id ? (
-                <Circle
-                  size={36}
-                  label="Delete user"
-                  onClick={() =>
-                    modals.openConfirmModal({
-                      title: `Delete ${u.email}?`,
-                      labels: { confirm: 'Delete', cancel: 'Cancel' },
-                      onConfirm: async () => {
-                        await api.del(`/admin/users/${u.id}`);
-                        refetchUsers();
-                      },
-                    })
-                  }
-                >
-                  <IconTrash size={16} stroke={1.75} />
-                </Circle>
-              ) : undefined
-            }
-          />
-        ))}
-      </RowGroup>
-      <Sheet opened={inviting} onClose={() => setInviting(false)} title="Add user">
-        <Stack>
-          <TextInput label="Name" value={nu.name} onChange={(e) => setNu({ ...nu, name: e.currentTarget.value })} />
-          <TextInput label="Email" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.currentTarget.value })} />
-          <PasswordInput label="Password" value={nu.password} onChange={(e) => setNu({ ...nu, password: e.currentTarget.value })} />
-          <Button
-            size="lg"
-            fullWidth
-            onClick={async () => {
-              try {
-                await api.post('/admin/users', nu);
-                setNu({ name: '', email: '', password: '' });
-                setInviting(false);
-                refetchUsers();
-              } catch (e) {
-                notifications.show({ message: (e as Error).message });
-              }
-            }}
-          >
-            Create user
-          </Button>
-        </Stack>
-      </Sheet>
-    </Page>
-  );
-}
-
 export function SettingsPage() {
   const { tab } = useParams();
-  const { data: me } = useMe();
   switch (tab) {
     case 'accounts':
       return <AccountsPage />;
@@ -994,7 +1201,8 @@ export function SettingsPage() {
     case 'appearance':
       return <AppearancePage Page={Page} />;
     case 'server':
-      return me?.is_admin ? <ServerPage /> : <Overview />;
+    case 'admin':
+      return <Navigate to="/admin" replace />;
     default:
       return <Overview />;
   }

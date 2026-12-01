@@ -9,6 +9,7 @@ import { Logo } from '../components/ui';
 import { IosInstallSteps, usePushState } from '../components/PushCard';
 import { keys, useAccounts, useMe } from '../hooks/data';
 import { api } from '../lib/api';
+import { useAppName } from '../lib/brand';
 import { enablePush } from '../lib/push';
 
 type StepId = 'mailbox' | 'domain' | 'notify';
@@ -37,6 +38,7 @@ const SHARED_DOMAINS = new Set([
 ]);
 
 export function Onboarding() {
+  const appName = useAppName();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const { data: me } = useMe();
@@ -108,8 +110,8 @@ export function Onboarding() {
 
   const copy: Record<StepId, { title: string; text: string }> = {
     mailbox: {
-      title: 'Connect your email',
-      text: 'Pick where your email lives. All you need is your email address and its password.',
+      title: 'Bring your email here',
+      text: `Connect the address you want to read in ${appName}. Use Gmail, Outlook, or any IMAP mailbox — your login password from earlier is only for ${appName}.`,
     },
     domain: {
       title: `Is ${account?.email ?? 'this'} a catch-all address?`,
@@ -117,7 +119,7 @@ export function Onboarding() {
     },
     notify: {
       title: 'Get notified about new mail',
-      text: 'This device will show an alert when new mail arrives, even when PeltyMail is closed.',
+      text: `This device will show an alert when new mail arrives, even when ${appName} is closed.`,
     },
   };
 
@@ -150,7 +152,7 @@ export function Onboarding() {
         <div key={step} className="pm-rise">
           {step === 'mailbox' && (
             <Text fz={15} c="dimmed" mb={4}>
-              Hi {me?.name?.split(' ')[0] || 'there'}, almost done.
+              Hi {me?.name?.split(' ')[0] || 'there'} — your login works. One more step.
             </Text>
           )}
           <Title order={1} fz={32} lh="38px" style={{ letterSpacing: '-0.03em', textWrap: 'balance' }}>
@@ -174,7 +176,7 @@ export function Onboarding() {
           {step === 'domain' && account && (
             <Stack>
               <Text fz={14} c="dimmed">
-                If you answer yes, PeltyMail shows which address each email was sent to, and your replies go out from that same address.
+                If you answer yes, {appName} shows which address each email was sent to, and your replies go out from that same address.
               </Text>
               <Button size="lg" h={56} fullWidth loading={savingCatchAll} onClick={() => setUpCatchAll(account.id)}>
                 Yes, it's a catch-all
@@ -193,7 +195,7 @@ export function Onboarding() {
                 <div className="pm-card" style={{ padding: 20 }}>
                   <Stack gap={12}>
                     <Text fz={15} fw={600}>
-                      On iPhone, add PeltyMail to your Home Screen first
+                      On iPhone, add {appName} to your Home Screen first
                     </Text>
                     <IosInstallSteps />
                   </Stack>

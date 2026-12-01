@@ -209,7 +209,7 @@ pub async fn callback(
                 .get(USER_AGENT)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            match auth::start_session(&state, user_id, ua).await {
+            match auth::start_session(&state, user_id, ua, auth::client_ip(&headers)).await {
                 Ok(cookie) => (jar.add(cookie), Redirect::to(&pending.return_to)),
                 Err(e) => (jar, fail(e.to_string())),
             }
@@ -342,6 +342,7 @@ async fn link_mailbox(
                 is_default: Set(!has_default),
                 created_at: Set(Utc::now()),
                 notify: Set(true),
+                can_send: Set(true),
                 ..Default::default()
             }
             .insert(&state.db)
@@ -433,6 +434,7 @@ async fn login(state: &AppState, p: &Pending, who: oauth::Identity) -> AppResult
             "a user with this email already exists".into(),
         ));
     }
+    let now = Utc::now();
     let u = user::ActiveModel {
         email: Set(email.clone()),
         name: Set(who
@@ -442,7 +444,8 @@ async fn login(state: &AppState, p: &Pending, who: oauth::Identity) -> AppResult
         password_hash: Set(None),
         is_admin: Set(false),
         webauthn_id: Set(uuid::Uuid::new_v4().to_string()),
-        created_at: Set(Utc::now()),
+        created_at: Set(now),
+        email_verified_at: Set(if who.email_verified { Some(now) } else { None }),
         ..Default::default()
     }
     .insert(&state.db)

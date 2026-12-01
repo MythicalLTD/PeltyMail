@@ -7,10 +7,12 @@ import { bumpAvatars } from '../lib/avatars';
 import { usePrefs, useSavePrefs } from '../hooks/data';
 import { applyLook } from '../components/Backdrop';
 import { Group as RowGroup } from '../components/ui';
+import { useAppName } from '../lib/brand';
 
 type PageComp = ComponentType<{ title: string; back?: boolean; children: ReactNode }>;
 
 export function AppearancePage({ Page }: { Page: PageComp }) {
+  const appName = useAppName();
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   const { data: prefs } = usePrefs();
   const savePrefs = useSavePrefs();
@@ -95,7 +97,7 @@ export function AppearancePage({ Page }: { Page: PageComp }) {
 
       <RowGroup
         title="Sender pictures"
-        footer="Looks up Gravatar, Libravatar and company icons through your PeltyMail server, so senders never see your IP. Your own pictures always show."
+        footer={`Looks up Gravatar, Libravatar and company icons through your ${appName} server, so senders never see your IP. Your own pictures always show.`}
       >
         <Box p={16}>
           <Switch

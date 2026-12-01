@@ -1024,7 +1024,7 @@ html[data-style='float'] .pm-card-xl :is(.pm-card, .pm-group) {
   background: var(--pm-sunken) !important;
 }
 html[data-style='float'] .mantine-Button-root[data-variant='default'] {
-  background: var(--pm-sunken) !important;
+  background: var(--pm-surface) !important;
 }
 html[data-style='float'] .mantine-SegmentedControl-root {
   background: var(--pm-sunken) !important;

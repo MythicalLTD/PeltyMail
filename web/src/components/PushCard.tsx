@@ -4,6 +4,7 @@ import { usePrefs, useSavePrefs } from '../hooks/data';
 import { Button, Group, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconBell, IconBellOff, IconShare2, IconSquarePlus, IconX } from '@tabler/icons-react';
+import { useAppName } from '../lib/brand';
 import { enablePush, getPushState, type PushState } from '../lib/push';
 
 const SIDEBAR_DISMISS = LOCAL.pushSidebarDismissed;
@@ -31,9 +32,10 @@ function Step({ n, children }: { n: number; children: React.ReactNode }) {
 }
 
 export function IosInstallSteps() {
+  const appName = useAppName();
   return (
     <Stack gap={10}>
-      <Step n={1}>Open PeltyMail in Safari.</Step>
+      <Step n={1}>Open {appName} in Safari.</Step>
       <Step n={2}>
         Tap <IconShare2 size={14} style={{ verticalAlign: -2 }} /> Share.
       </Step>
@@ -46,6 +48,7 @@ export function IosInstallSteps() {
 
 /** Card that turns on push notifications for this device. */
 export function PushCard({ compact = false, onEnabled }: { compact?: boolean; onEnabled?: () => void }) {
+  const appName = useAppName();
   const { state, refresh } = usePushState();
   const [loading, setLoading] = useState(false);
   const { data: prefs } = usePrefs();
@@ -114,16 +117,16 @@ export function PushCard({ compact = false, onEnabled }: { compact?: boolean; on
       <Stack gap={14}>
         {state === 'ios-needs-install' && (
           <>
-            {head(<IconBell size={18} stroke={1.75} />, 'Notifications on iPhone', 'Install PeltyMail first:')}
+            {head(<IconBell size={18} stroke={1.75} />, 'Notifications on iPhone', `Install ${appName} first:`)}
             <IosInstallSteps />
           </>
         )}
-        {state === 'insecure' && head(<IconBellOff size={18} stroke={1.75} />, 'Notifications need HTTPS', 'Put PeltyMail behind a reverse proxy with a certificate.')}
+        {state === 'insecure' && head(<IconBellOff size={18} stroke={1.75} />, 'Notifications need HTTPS', `Put ${appName} behind a reverse proxy with a certificate.`)}
         {state === 'unsupported' && head(<IconBellOff size={18} stroke={1.75} />, 'Not supported here', 'This browser has no Web Push.')}
         {state === 'denied' && head(<IconBellOff size={18} stroke={1.75} />, 'Notifications are blocked', 'Allow them for this site in your browser or system settings.')}
         {state === 'off' && (
           <>
-            {head(<IconBell size={18} stroke={1.75} />, 'Get notified', compact ? undefined : 'New mail on this device, even when PeltyMail is closed.')}
+            {head(<IconBell size={18} stroke={1.75} />, 'Get notified', compact ? undefined : `New mail on this device, even when ${appName} is closed.`)}
             <Button fullWidth size={compact ? 'sm' : 'md'} loading={loading} onClick={enable}>
               Turn on
             </Button>

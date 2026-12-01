@@ -118,7 +118,7 @@ const PRESETS: Record<PresetKey, Preset> = {
     domain: 'outlook.com',
     imap: ['outlook.office365.com', 993, 'tls'],
     smtp: ['smtp.office365.com', 587, 'starttls'],
-    note: 'Microsoft may block password sign-in. If it fails, ask whoever runs this PeltyMail to turn on Microsoft sign-in.',
+    note: 'Microsoft may block password sign-in. If it fails, ask whoever runs this server to turn on Microsoft sign-in.',
     oauth: 'microsoft',
   },
   icloud: {

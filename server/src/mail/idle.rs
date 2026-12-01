@@ -45,6 +45,11 @@ impl IdleManager {
         self.sync.stop(account_id);
     }
 
+    /// Account ids that currently have an IDLE / watch task.
+    pub fn running_ids(&self) -> Vec<i32> {
+        self.tasks.lock().unwrap().keys().copied().collect()
+    }
+
     pub async fn start_all(&self, state: &AppState) {
         match Account::find().all(&state.db).await {
             Ok(accounts) => {

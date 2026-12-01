@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Anchor, Box, Button, Group, Loader, Menu, Skeleton, Stack, Text, Title, Tooltip, UnstyledButton } from '@mantine/core';
+import { Anchor, Box, Button, Group, Menu, Skeleton, Stack, Text, Title, Tooltip, UnstyledButton } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import {
   IconArchive,
@@ -25,6 +25,7 @@ import {
   IconPencil,
 } from '@tabler/icons-react';
 import { api, type Folder, type Summary } from '../lib/api';
+import { useBrand } from '../lib/brand';
 import { addrFull, addrLabel, fullDate, humanSize, listDate } from '../lib/format';
 import { useMailAction, useMessage, useThread } from '../hooks/data';
 import { SnoozeSheet } from '../components/Snooze';
@@ -450,10 +451,19 @@ export function EmptyReader() {
   );
 }
 
-export function FullLoader() {
+/** Full-screen branded boot while the session / first mailbox paints. */
+export function FullLoader({ label = 'Opening your inbox' }: { label?: string } = {}) {
+  const brand = useBrand();
   return (
-    <Stack h="100dvh" align="center" justify="center">
-      <Loader color="gray" size="sm" />
-    </Stack>
+    <div className="pm-boot pm-boot-live" role="status" aria-live="polite" aria-label={label}>
+      <div className="pm-boot-mark">
+        <img src={brand.icon} alt="" width={72} height={72} />
+      </div>
+      <div className="pm-boot-word">{brand.name}</div>
+      <div className="pm-boot-bar" aria-hidden="true">
+        <i />
+      </div>
+      <span className="pm-boot-hint">{label}</span>
+    </div>
   );
 }

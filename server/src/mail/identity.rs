@@ -96,6 +96,7 @@ mod tests {
             color: "violet".into(),
             is_default: false,
             notify: true,
+            can_send: true,
             created_at: chrono::Utc::now(),
         }
     }

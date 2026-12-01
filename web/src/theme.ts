@@ -63,7 +63,7 @@ export const theme = createTheme({
           return { root: { '--button-bg': 'var(--pm-accent)', '--button-hover': 'var(--pm-accent)', '--button-color': 'var(--pm-on-accent)', '--button-bd': 'none' } };
         }
         if (v === 'default' || v === 'light') {
-          return { root: { '--button-bg': 'var(--pm-sunken)', '--button-hover': 'var(--pm-hover)', '--button-color': 'var(--pm-text)', '--button-bd': 'none' } };
+          return { root: { '--button-bg': 'var(--pm-surface)', '--button-hover': 'var(--pm-hover)', '--button-color': 'var(--pm-text)', '--button-bd': 'none' } };
         }
         return { root: {} };
       },

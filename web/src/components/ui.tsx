@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Drawer, Modal, Stack, Text, useComputedColorScheme } from '@mantine/core';
+import { Drawer, Modal, Text, useComputedColorScheme } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconChevronRight } from '@tabler/icons-react';
 import type { Addr, Identity, IdentityMatch } from '../lib/api';
+import { useBrand } from '../lib/brand';
 import { initials } from '../lib/format';
 import { avatarUrl, markMissing, onAvatarsChanged } from '../lib/avatars';
 
@@ -10,17 +11,14 @@ import { avatarUrl, markMissing, onAvatarsChanged } from '../lib/avatars';
 
 export function Logo({ size = 28, withText = true }: { size?: number; withText?: boolean }) {
   const scheme = useComputedColorScheme('dark');
+  const brand = useBrand();
+  const src = scheme === 'dark' ? brand.logoDark : brand.logoLight;
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-      <img
-        src={scheme === 'dark' ? '/brand/logo-mono-dark.png' : '/brand/logo-mono-light.png'}
-        height={size}
-        alt=""
-        style={{ display: 'block', width: 'auto' }}
-      />
+      <img src={src} height={size} alt="" style={{ display: 'block', width: 'auto' }} />
       {withText && (
         <Text component="span" fw={700} fz={size * 0.62} lh={1} style={{ letterSpacing: '-0.03em' }}>
-          PeltyMail
+          {brand.name}
         </Text>
       )}
     </span>

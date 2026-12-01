@@ -12,6 +12,9 @@ impl MigratorTrait for Migrator {
             Box::new(M0004Jmap),
             Box::new(M0005AccountPosition),
             Box::new(M0006MessageIndex),
+            Box::new(M0007IdentityCanSend),
+            Box::new(M0008Security),
+            Box::new(M0009AdminOps),
         ]
     }
 }
@@ -873,5 +876,181 @@ impl MigrationTrait for M0006MessageIndex {
     async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
         m.drop_table(Table::drop().table(Alias::new("folder_sync")).to_owned()).await?;
         m.drop_table(Table::drop().table(Alias::new("message_index")).to_owned()).await
+    }
+}
+
+struct M0007IdentityCanSend;
+
+impl MigrationName for M0007IdentityCanSend {
+    fn name(&self) -> &str {
+        "m0007_identity_can_send"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0007IdentityCanSend {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("identities"))
+                .add_column(&mut c("can_send").boolean().not_null().default(true).to_owned())
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("identities"))
+                .drop_column(Alias::new("can_send"))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+struct M0008Security;
+
+impl MigrationName for M0008Security {
+    fn name(&self) -> &str {
+        "m0008_security"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0008Security {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        // SQLite: one column per ALTER TABLE
+        for mut col in [
+            c("last_seen_at").timestamp_with_time_zone().null().to_owned(),
+            c("ip").string().null().to_owned(),
+        ] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("sessions"))
+                    .add_column(&mut col)
+                    .to_owned(),
+            )
+            .await?;
+        }
+        for mut col in [
+            c("totp_secret").text().null().to_owned(),
+            c("totp_enabled").boolean().not_null().default(false).to_owned(),
+            c("totp_backup_hashes").text().null().to_owned(),
+        ] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("users"))
+                    .add_column(&mut col)
+                    .to_owned(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for col in ["last_seen_at", "ip"] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("sessions"))
+                    .drop_column(Alias::new(col))
+                    .to_owned(),
+            )
+            .await?;
+        }
+        for col in ["totp_secret", "totp_enabled", "totp_backup_hashes"] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("users"))
+                    .drop_column(Alias::new(col))
+                    .to_owned(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+struct M0009AdminOps;
+
+impl MigrationName for M0009AdminOps {
+    fn name(&self) -> &str {
+        "m0009_admin_ops"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0009AdminOps {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("users"))
+                .add_column(
+                    &mut c("email_verified_at")
+                        .timestamp_with_time_zone()
+                        .null()
+                        .to_owned(),
+                )
+                .to_owned(),
+        )
+        .await?;
+
+        // existing accounts are trusted (setup / admin-created / already in use)
+        m.get_connection()
+            .execute_unprepared(
+                "UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL",
+            )
+            .await?;
+
+        let mut t = Table::create();
+        t.table(Alias::new("invites"))
+            .if_not_exists()
+            .col(&mut id_col())
+            .col(&mut c("email").string().not_null().to_owned())
+            .col(&mut c("name").string().not_null().default("").to_owned())
+            .col(&mut c("token_hash").string().not_null().unique_key().to_owned())
+            .col(&mut c("kind").string().not_null().default("invite").to_owned())
+            .col(&mut c("is_admin").boolean().not_null().default(false).to_owned())
+            .col(&mut c("created_by").integer().null().to_owned())
+            .col(&mut c("expires_at").timestamp_with_time_zone().not_null().to_owned())
+            .col(&mut c("accepted_at").timestamp_with_time_zone().null().to_owned())
+            .col(&mut c("last_sent_at").timestamp_with_time_zone().null().to_owned())
+            .col(
+                &mut c("created_at")
+                    .timestamp_with_time_zone()
+                    .not_null()
+                    .to_owned(),
+            )
+            .foreign_key(
+                ForeignKey::create()
+                    .from(Alias::new("invites"), Alias::new("created_by"))
+                    .to(Users::Table, Users::Id)
+                    .on_delete(ForeignKeyAction::SetNull),
+            );
+        m.create_table(t.to_owned()).await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_invites_email")
+                .table(Alias::new("invites"))
+                .col(Alias::new("email"))
+                .to_owned(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("invites")).to_owned())
+            .await?;
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("users"))
+                .drop_column(Alias::new("email_verified_at"))
+                .to_owned(),
+        )
+        .await
     }
 }

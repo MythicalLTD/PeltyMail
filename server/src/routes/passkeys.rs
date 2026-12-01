@@ -257,6 +257,7 @@ pub async fn login_finish(
             .get(USER_AGENT)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string),
+        auth::client_ip(&headers),
     )
     .await?;
     Ok((jar.add(cookie), Json(me_of(&state, &u).await?)))

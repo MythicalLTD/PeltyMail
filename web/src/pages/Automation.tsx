@@ -20,6 +20,7 @@ import {
 import { api, type ContactInfo, type Rule, type RuleActions, type RuleConditions, type Template, type Webhook } from '../lib/api';
 import { useAccounts, useContacts, useFolders } from '../hooks/data';
 import { Avatar, EmptyState, Group as RowGroup, ListRow, Sheet } from '../components/ui';
+import { useAppName } from '../lib/brand';
 
 type PageComp = ComponentType<{ title: string; back?: boolean; action?: ReactNode; children: ReactNode }>;
 
@@ -584,6 +585,7 @@ interface ApiKeyInfo {
 const SCOPE_INFO: Record<string, string> = { read: 'Read mail, folders and contacts', send: 'Send mail', write: 'Move, flag, archive and snooze' };
 
 export function ApiKeysPage({ Page }: { Page: PageComp }) {
+  const appName = useAppName();
   const qc = useQueryClient();
   const { data: keys = [] } = useQuery({ queryKey: ['api-keys'], queryFn: () => api.get<ApiKeyInfo[]>('/keys') });
   const [creating, setCreating] = useState(false);
@@ -621,7 +623,7 @@ export function ApiKeysPage({ Page }: { Page: PageComp }) {
         Keys power the REST API and the MCP server for Cursor / Claude. Pick only the scopes you need.
       </Text>
       {keys.length === 0 ? (
-        <EmptyState icon={<IconWebhook size={28} stroke={1.5} />} title="No API keys" text="Let scripts, n8n, Home Assistant or Cursor read and send mail through PeltyMail." />
+        <EmptyState icon={<IconWebhook size={28} stroke={1.5} />} title="No API keys" text={`Let scripts, n8n, Home Assistant or Cursor read and send mail through ${appName}.`} />
       ) : (
         <RowGroup>
           {keys.map((k) => (

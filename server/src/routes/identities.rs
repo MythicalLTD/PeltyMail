@@ -31,6 +31,7 @@ pub struct IdentityOut {
     color: String,
     is_default: bool,
     notify: bool,
+    can_send: bool,
     avatar: Option<i64>,
 }
 
@@ -49,6 +50,7 @@ fn identity_out(state: &AppState, i: identity::Model) -> AppResult<IdentityOut> 
         color: i.color,
         is_default: i.is_default,
         notify: i.notify,
+        can_send: i.can_send,
         avatar: crate::media::version(&crate::media::identity_avatar(i.id)),
     })
 }
@@ -71,6 +73,8 @@ pub struct IdentityInput {
     #[serde(default)]
     is_default: bool,
     notify: Option<bool>,
+    /// Defaults to true when omitted (back-compat for older clients).
+    can_send: Option<bool>,
 }
 
 fn validate_pattern(email: &str) -> AppResult<String> {
@@ -117,7 +121,9 @@ pub async fn create(
 ) -> AppResult<Json<IdentityOut>> {
     let acc = owned_account(&state, user.id, input.account_id).await?;
     let email = validate_pattern(&input.email)?;
-    if input.is_default {
+    let can_send = input.can_send.unwrap_or(true);
+    let is_default = input.is_default && can_send;
+    if is_default {
         clear_default(&state, user.id).await?;
     }
     let row = identity::ActiveModel {
@@ -128,9 +134,10 @@ pub async fn create(
         reply_to: Set(input.reply_to.filter(|r| !r.trim().is_empty())),
         signature: Set(seal_signature(&state, input.signature)?),
         color: Set(input.color.unwrap_or_else(|| acc.color.clone())),
-        is_default: Set(input.is_default),
+        is_default: Set(is_default),
         created_at: Set(Utc::now()),
         notify: Set(input.notify.unwrap_or(true)),
+        can_send: Set(can_send),
         ..Default::default()
     }
     .insert(&state.db)
@@ -151,7 +158,9 @@ pub async fn update(
         .ok_or(AppError::NotFound)?;
     let acc = owned_account(&state, user.id, input.account_id).await?;
     let email = validate_pattern(&input.email)?;
-    if input.is_default {
+    let can_send = input.can_send.unwrap_or(true);
+    let is_default = input.is_default && can_send;
+    if is_default {
         clear_default(&state, user.id).await?;
     }
     let mut am = row.into_active_model();
@@ -163,7 +172,8 @@ pub async fn update(
     if let Some(c) = input.color {
         am.color = Set(c);
     }
-    am.is_default = Set(input.is_default);
+    am.is_default = Set(is_default);
+    am.can_send = Set(can_send);
     if let Some(n) = input.notify {
         am.notify = Set(n);
     }

@@ -21,6 +21,7 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 pub fn init(data_dir: &Path) {
     let d = data_dir.join("media");
     let _ = std::fs::create_dir_all(d.join("senders-v2"));
+    let _ = std::fs::create_dir_all(d.join("brand"));
     // v1 cache (before ICO support) is no longer read
     let _ = std::fs::remove_dir_all(d.join("senders"));
     let _ = DIR.set(d);
@@ -40,6 +41,34 @@ pub fn identity_avatar(identity_id: i32) -> PathBuf {
 }
 pub fn background(user_id: i32) -> PathBuf {
     dir().join(format!("background-{user_id}.jpg"))
+}
+
+pub fn brand_logo_light() -> PathBuf {
+    dir().join("brand/logo-light.png")
+}
+pub fn brand_logo_dark() -> PathBuf {
+    dir().join("brand/logo-dark.png")
+}
+pub fn brand_favicon() -> PathBuf {
+    dir().join("brand/favicon.png")
+}
+pub fn brand_icon() -> PathBuf {
+    dir().join("brand/icon.png")
+}
+
+/// Fit logo into `max_edge`×`max_edge`, keep aspect ratio, PNG (alpha preserved).
+pub fn brand_logo_png(bytes: &[u8], max_edge: u32) -> AppResult<Vec<u8>> {
+    let img = decode(bytes)?;
+    let img = if img.width() > max_edge || img.height() > max_edge {
+        img.resize(max_edge, max_edge, FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let mut out = Vec::new();
+    img.to_rgba8()
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(|e| AppError::Internal(e.into()))?;
+    Ok(out)
 }
 
 /// Modification time in seconds, used by the UI as a cache-busting version.

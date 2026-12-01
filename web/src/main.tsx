@@ -24,7 +24,12 @@ const queryClient = new QueryClient({
     queries: {
       staleTime: 20_000,
       refetchOnWindowFocus: true,
-      retry: (count, err) => !(err instanceof ApiError && err.status < 500) && count < 2,
+      refetchOnReconnect: true,
+      retry: (count, err) => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+        if (err instanceof TypeError) return false;
+        return !(err instanceof ApiError && err.status < 500) && count < 2;
+      },
     },
   },
 });

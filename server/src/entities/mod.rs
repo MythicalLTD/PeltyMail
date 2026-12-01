@@ -16,6 +16,42 @@ pub mod user {
         /// Stable random id handed to authenticators for passkeys.
         pub webauthn_id: String,
         pub created_at: DateTimeUtc,
+        /// Encrypted TOTP shared secret (AES), set while enabling / when enabled.
+        #[sea_orm(column_type = "Text", nullable)]
+        pub totp_secret: Option<String>,
+        pub totp_enabled: bool,
+        /// JSON array of argon2 hashes for one-time backup codes.
+        #[sea_orm(column_type = "Text", nullable)]
+        pub totp_backup_hashes: Option<String>,
+        /// Set when the login email was verified (invite accept, verify link, or admin trust).
+        pub email_verified_at: Option<DateTimeUtc>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod invite {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "invites")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub email: String,
+        pub name: String,
+        #[sea_orm(unique)]
+        pub token_hash: String,
+        /// "invite" | "verify"
+        pub kind: String,
+        pub is_admin: bool,
+        pub created_by: Option<i32>,
+        pub expires_at: DateTimeUtc,
+        pub accepted_at: Option<DateTimeUtc>,
+        pub last_sent_at: Option<DateTimeUtc>,
+        pub created_at: DateTimeUtc,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -37,6 +73,8 @@ pub mod session {
         pub user_agent: Option<String>,
         pub created_at: DateTimeUtc,
         pub expires_at: DateTimeUtc,
+        pub last_seen_at: Option<DateTimeUtc>,
+        pub ip: Option<String>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -135,6 +173,8 @@ pub mod identity {
         pub created_at: DateTimeUtc,
         /// Push notifications for mail sent to this address.
         pub notify: bool,
+        /// When false, identity tags inbox mail but cannot be used as From.
+        pub can_send: bool,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -438,6 +478,7 @@ pub use api_key::Entity as ApiKey;
 pub use contact::Entity as Contact;
 pub use folder_sync::Entity as FolderSync;
 pub use identity::Entity as Identity;
+pub use invite::Entity as Invite;
 pub use jmap_id::Entity as JmapId;
 pub use message_index::Entity as MessageIndex;
 pub use outbox::Entity as Outbox;
