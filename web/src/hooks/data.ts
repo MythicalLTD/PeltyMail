@@ -283,6 +283,7 @@ const OFFLINE_PREFS: Prefs = {
   remote_avatars: true,
   confirm_delete: true,
   theme: 'dark',
+  accent: 'blue',
   sidebar_width: 248,
   collapsed_accounts: [],
   last_account: null,

@@ -6,7 +6,7 @@ use axum::{
     http::HeaderMap,
 };
 use axum_extra::extract::CookieJar;
-use rand::RngCore;
+use rand::Rng;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter,
 };
@@ -63,7 +63,7 @@ fn verify_totp(secret_b32: &str, issuer: &str, account: &str, code: &str) -> App
 
 fn generate_backup_codes() -> Vec<String> {
     let mut out = Vec::with_capacity(BACKUP_COUNT);
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     for _ in 0..BACKUP_COUNT {
         let mut bytes = [0u8; 4];
         rng.fill_bytes(&mut bytes);
