@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for a packaged release folder: the binary starts, answers /api/health
+# Smoke test for a packaged release folder: the binary starts, answers /api/ready
 # and serves the bundled web UI.
 #   smoke.sh <extracted-release-dir> [command prefix, e.g. "arch -x86_64"]
 set -euo pipefail
@@ -37,12 +37,12 @@ get() {
 
 ok=
 for _ in $(seq 1 120); do
-  if get /api/health 2>/dev/null | grep -q '"ok"'; then ok=1; break; fi
+  if get /api/ready 2>/dev/null | grep -q '"ready"'; then ok=1; break; fi
   if ! kill -0 "$pid" 2>/dev/null; then break; fi
   sleep 1
 done
 if [[ -z $ok ]]; then
-  echo "::error::server did not become healthy"
+  echo "::error::server did not become ready"
   cat smoke.log
   exit 1
 fi

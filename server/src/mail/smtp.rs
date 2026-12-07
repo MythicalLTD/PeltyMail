@@ -49,9 +49,14 @@ pub async fn test(s: &ServerSettings) -> AppResult<()> {
     }
 }
 
-pub async fn send(s: &ServerSettings, msg: &lettre::Message) -> AppResult<()> {
+/// Send a pre-formatted RFC 5322 body (used when we inject extra headers like MDN).
+pub async fn send_raw(
+    s: &ServerSettings,
+    envelope: &lettre::address::Envelope,
+    raw: &[u8],
+) -> AppResult<()> {
     let t = transport(s)?;
-    t.send(msg.clone())
+    t.send_raw(envelope, raw)
         .await
         .map(|_| ())
         .map_err(|e| AppError::upstream(format!("SMTP send failed: {e}")))

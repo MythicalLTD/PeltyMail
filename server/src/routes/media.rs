@@ -102,6 +102,9 @@ pub async fn avatar(
 pub async fn my_avatar(AuthUser { user, .. }: AuthUser) -> AppResult<Response> {
     file(&media::user_avatar(user.id), "image/png").await
 }
+pub async fn admin_user_avatar(_: crate::auth::AdminUser, Path(id): Path<i32>) -> AppResult<Response> {
+    file(&media::user_avatar(id), "image/png").await
+}
 
 pub async fn put_my_avatar(AuthUser { user, .. }: AuthUser, body: Bytes) -> AppResult<Json<Value>> {
     let png = tokio::task::spawn_blocking(move || media::square_png(&body, 256))

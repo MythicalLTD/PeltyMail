@@ -14,13 +14,14 @@ import {
   IconX,
   IconAlertCircle,
   IconClock,
+  IconTag,
 } from '@tabler/icons-react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { api, type Folder, type Identity, type MailAction, type Summary } from '../lib/api';
 import { addrLabel, encodeFolder, listDate } from '../lib/format';
 import { useConfirmDelete } from '../lib/confirmDelete';
 import { UNIFIED, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { ContextMenu, useContextMenu } from '../components/ContextMenu';
 import { SnoozeSheet } from '../components/Snooze';
@@ -119,6 +120,10 @@ export function MessageList({
   const messages: Summary[] = useMemo(() => data?.pages.flatMap((p) => p.messages) ?? [], [data]);
   const total = data?.pages[0]?.total ?? 0;
   const isTrash = folderInfo?.special === 'trash';
+  const { data: labels = [] } = useQuery({
+    queryKey: ['labels'],
+    queryFn: () => api.get<{ id: number; name: string; color: string; keyword: string }[]>('/labels'),
+  });
 
   useEffect(() => {
     setSelected(new Set());
@@ -302,6 +307,39 @@ export function MessageList({
               <Circle label="Snooze" onClick={() => setSnoozeOpen(true)}>
                 <IconClock size={18} stroke={1.75} />
               </Circle>
+              <Menu position="bottom-end" width={220}>
+                <Menu.Target>
+                  <span>
+                    <Circle label="Label">
+                      <IconTag size={18} stroke={1.75} />
+                    </Circle>
+                  </span>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Label>Apply label</Menu.Label>
+                  {labels.map((l) => (
+                    <Menu.Item
+                      key={l.id}
+                      onClick={async () => {
+                        try {
+                          await api.post(`/accounts/${accountId}/labels/apply`, {
+                            folder,
+                            uids: [...selected],
+                            label_id: l.id,
+                            op: 'add',
+                          });
+                          notifications.show({ message: `Labeled ${selected.size} as ${l.name}` });
+                        } catch (e) {
+                          notifications.show({ message: (e as Error).message });
+                        }
+                      }}
+                    >
+                      {l.name}
+                    </Menu.Item>
+                  ))}
+                  {labels.length === 0 && <Menu.Item disabled>No labels yet</Menu.Item>}
+                </Menu.Dropdown>
+              </Menu>
               <Circle label={isTrash ? 'Delete forever' : 'Delete'} onClick={() => bulk('delete')} primary>
                 <IconTrash size={18} stroke={1.75} />
               </Circle>

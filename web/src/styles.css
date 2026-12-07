@@ -406,7 +406,45 @@ html.pm-wco .pm-desktop-shell > .pm-mail-main {
   display: flex;
   flex: 1;
   min-height: 0;
-  height: 100%;
+  overflow: hidden;
+}
+.pm-admin-root > .pm-mail-main {
+  min-height: 0;
+}
+.pm-admin-root .pm-mail-pane > .pm-admin-detail,
+.pm-admin-root .pm-mail-pane > .pm-admin-list {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+}
+.pm-admin-root .pm-admin-detail {
+  box-sizing: border-box;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+}
+.pm-admin-root .pm-admin-list-head,
+.pm-admin-root .pm-admin-detail-head {
+  flex-shrink: 0;
+}
+.pm-admin-root .pm-admin-list-head + .mantine-Box-root .mantine-Input-input {
+  height: 36px;
+  min-height: 36px;
+  font-size: 13px;
+}
+@media (min-width: 85em) {
+  .pm-admin-root .pm-admin-person-sections {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 16px;
+  }
+  .pm-admin-person-sections > .mantine-Group-root,
+  .pm-admin-person-sections > .pm-settings-group:first-of-type,
+  .pm-admin-person-sections > .pm-settings-group:nth-child(2),
+  .pm-admin-person-sections > .pm-admin-account-summary {
+    grid-column: 1 / -1;
+  }
 }
 .pm-admin-shell .pm-mail-split {
   flex: 1;
@@ -415,6 +453,126 @@ html.pm-wco .pm-desktop-shell > .pm-mail-main {
 .pm-admin-mobile {
   flex: 1;
   min-width: 0;
+}
+.pm-admin-settings {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.pm-admin-settings .pm-admin-detail {
+  padding: 8px clamp(0px, 2vw, 28px) 24px;
+  overflow-y: auto;
+}
+.pm-admin-settings .pm-admin-detail > * {
+  width: 100%;
+  max-width: 880px;
+  flex-shrink: 0;
+}
+.pm-admin-settings .pm-admin-detail-head {
+  padding: 20px 20px 22px;
+}
+.pm-admin-settings .pm-admin-detail-head h2 {
+  font-size: 22px !important;
+  margin-bottom: 4px;
+}
+.pm-admin-settings .pm-admin-detail > .mantine-Stack-root {
+  gap: 18px;
+}
+.pm-admin-settings .pm-admin-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.pm-admin-settings .pm-admin-stat {
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.pm-admin-settings .pm-admin-stat > :last-child {
+  font-size: 20px;
+}
+.pm-admin-settings .pm-listrow {
+  min-height: 52px;
+  padding: 10px 14px;
+  gap: 10px;
+}
+.pm-admin-settings .pm-listrow-title {
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: normal;
+}
+.pm-admin-settings .pm-listrow-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pm-admin-settings .pm-icontile {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+.pm-admin-settings .pm-settings-group-title {
+  padding-left: 2px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.pm-admin-settings .pm-settings-group > .mantine-Text-root {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pm-admin-settings .mantine-Input-input:not([data-variant='unstyled']) {
+  height: 36px;
+  min-height: 36px;
+  font-size: 13px;
+  border-radius: 7px !important;
+}
+.pm-admin-settings textarea.mantine-Input-input {
+  height: auto !important;
+  min-height: 66px !important;
+}
+.pm-admin-settings .mantine-InputWrapper-label {
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+.pm-admin-settings .mantine-InputWrapper-description {
+  font-size: 11px;
+}
+.pm-admin-settings .mantine-SegmentedControl-root {
+  max-width: 300px;
+}
+.pm-branding-names {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 14px;
+}
+.pm-admin-settings .pm-branding-assets {
+  gap: 0;
+  margin-top: 6px;
+}
+.pm-admin-settings .pm-branding-assets > .mantine-Text-root {
+  padding-bottom: 8px;
+}
+.pm-admin-settings .pm-branding-upload {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--pm-border);
+}
+@media (max-width: 40em) {
+  .pm-admin-settings .pm-admin-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pm-branding-names {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pm-admin-settings .pm-admin-detail-head {
+    padding-top: 12px;
+  }
+  .pm-admin-settings .pm-listrow:has(.mantine-Select-root) {
+    flex-wrap: wrap;
+  }
+  .pm-admin-settings .pm-listrow .mantine-Select-root {
+    margin-left: auto;
+    max-width: 100%;
+  }
 }
 .pm-admin-list,
 .pm-admin-detail {
@@ -434,6 +592,192 @@ html.pm-wco .pm-desktop-shell > .pm-mail-main {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+.pm-admin-list-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  border-bottom: 1px solid var(--pm-border);
+}
+.pm-admin-bulkbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--pm-border);
+}
+.pm-audit-events {
+  border: 1px solid var(--pm-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.pm-role-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--pm-border); border-radius: 8px; }
+.pm-role-mobile-back { display: none; }
+.pm-admin-person-role { padding-right: 12px; }
+.pm-admin-root .pm-avatar { flex-shrink: 0; }
+.pm-admin-person-role .mantine-Select-input { height: 34px; min-height: 34px; font-size: 12px; }
+@media (max-width: 62em) { .pm-role-mobile-back { display: block; margin-bottom: 8px; } }
+@media (max-width: 40em) {
+  .pm-admin-selectable-row:has(.pm-admin-person-role) { flex-wrap: wrap; padding-bottom: 10px; }
+  .pm-admin-person-role { width: 100%; padding-left: 28px; }
+}
+.pm-audit-events:empty { display: none; }
+.pm-audit-event {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+}
+.pm-audit-event + .pm-audit-event { border-top: 1px solid var(--pm-border); }
+.pm-audit-event-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pm-admin-selectable-row {
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  margin: 4px 10px;
+  border-radius: 12px;
+  overflow: hidden;
+  transition: background 120ms ease;
+}
+.pm-admin-selectable-row:hover {
+  background: var(--pm-hover);
+}
+.pm-admin-selectable-row[data-active='true'],
+.pm-admin-selectable-row[data-selected='true'] {
+  background: color-mix(in srgb, var(--pm-accent) 12%, var(--pm-canvas));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pm-accent) 28%, transparent);
+}
+.pm-admin-selectable-row .pm-admin-row {
+  flex: 1;
+  min-width: 0;
+  padding-left: 10px;
+}
+.pm-admin-selectable-row .pm-admin-row:is(:hover, [data-active='true']) {
+  background: transparent;
+}
+.pm-admin-root .mantine-Checkbox-input {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px !important;
+  background: var(--pm-canvas);
+  border: 1px solid var(--pm-text-3);
+  cursor: pointer;
+}
+.pm-admin-root .mantine-Checkbox-inner {
+  width: 18px;
+  height: 18px;
+}
+.pm-admin-root .mantine-Checkbox-input:is(:checked, [data-indeterminate]) {
+  background: var(--pm-accent);
+  border-color: var(--pm-accent);
+}
+.pm-admin-root .mantine-Checkbox-icon {
+  color: var(--pm-on-accent);
+}
+.pm-admin-root .mantine-Checkbox-input:focus-visible {
+  outline: 2px solid var(--pm-accent);
+  outline-offset: 3px;
+}
+.pm-admin-selectable-row:focus-within {
+  outline: 2px solid var(--pm-accent);
+  outline-offset: 1px;
+}
+.pm-admin-selectable-row .pm-admin-row:focus-visible {
+  outline: none;
+}
+.pm-admin-root .pm-admin-row:not(.pm-admin-selectable-row .pm-admin-row) {
+  width: calc(100% - 20px);
+  margin: 4px 10px;
+  border-radius: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-admin-selectable-row { transition: none; }
+}
+.pm-admin-list-tools .mantine-Select-root {
+  flex: 1;
+  min-width: 0;
+}
+.pm-admin-list-tools .mantine-Input-input {
+  min-height: 32px;
+  height: 32px;
+  font-size: 12px;
+}
+.pm-admin-row-meta {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--pm-text-3);
+}
+.pm-admin-account-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pm-admin-shell > .pm-mail-split .pm-admin-detail-head {
+  padding: 22px 20px 18px;
+  border-bottom: 1px solid var(--pm-border);
+  margin-bottom: 18px;
+}
+.pm-admin-shell > .pm-mail-split .pm-admin-detail {
+  overflow-y: auto;
+}
+.pm-admin-shell > .pm-mail-split .pm-admin-detail > * {
+  width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.pm-admin-root .pm-admin-detail .mantine-Button-root {
+  height: 32px;
+  padding-inline: 12px;
+  font-size: 12px;
+  border-radius: 7px !important;
+}
+.pm-admin-root .mantine-Button-root:not([data-color='red']) {
+  background: var(--pm-sunken) !important;
+  color: var(--pm-text) !important;
+  border: 1px solid var(--pm-border) !important;
+  box-shadow: none !important;
+}
+.pm-admin-root .mantine-Button-root:not([data-color='red']):hover:not(:disabled):not([data-disabled]) {
+  background: var(--pm-hover) !important;
+}
+.pm-admin-root .mantine-Button-root:not([data-color='red']):is(:disabled, [data-disabled]) {
+  background: var(--pm-sunken) !important;
+  color: var(--pm-text-2) !important;
+  border: 1px solid var(--pm-border) !important;
+  opacity: 0.65;
+}
+.pm-admin-root .pm-admin-detail .pm-listrow {
+  min-height: 52px;
+  padding: 10px 14px;
+}
+.pm-admin-root .pm-admin-detail .pm-listrow-title {
+  font-size: 14px;
+}
+.pm-admin-root .pm-admin-detail .pm-listrow-sub {
+  font-size: 12px;
+}
+.pm-admin-root .pm-admin-detail .mantine-Input-input:not([data-variant='unstyled']) {
+  min-height: 36px;
+  height: 36px;
+  font-size: 13px;
+}
+.pm-admin-root .pm-admin-detail .mantine-InputWrapper-label {
+  font-size: 12px;
+}
+.pm-admin-root .pm-admin-detail .pm-admin-stat {
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.pm-admin-row:focus-visible {
+  outline: 2px solid var(--pm-accent);
+  outline-offset: -2px;
 }
 .pm-admin-row {
   width: 100%;
@@ -664,10 +1008,144 @@ html.pm-wco .pm-desktop-shell > .pm-mail-main {
   max-width: 100%;
 }
 
+.pm-settings-profile-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.pm-settings-profile-name-input {
+  min-width: 0;
+  max-width: 100%;
+  width: min(280px, 100%);
+  margin: 0;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--pm-text);
+  font: inherit;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+  text-align: center;
+  outline: none;
+}
+
+.pm-settings-profile-name-input:hover {
+  background: color-mix(in srgb, var(--pm-text) 5%, transparent);
+}
+
+.pm-settings-profile-name-input:focus {
+  border-color: color-mix(in srgb, var(--pm-accent, #0a84ff) 55%, transparent);
+  background: color-mix(in srgb, var(--pm-text) 4%, transparent);
+}
+
+.pm-settings-profile-save {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--pm-fill-2, color-mix(in srgb, var(--pm-text) 10%, transparent));
+  color: var(--pm-accent, #0a84ff);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pm-settings-profile-save:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .pm-settings-profile-mail {
   font-size: 13px;
   color: var(--pm-text-3);
   max-width: 100%;
+}
+
+.pm-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--pm-hair);
+  border: 1px solid var(--pm-hair);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: 24px;
+}
+.pm-cal-dow {
+  padding: 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pm-text-3);
+  text-align: center;
+  background: var(--pm-raised);
+}
+.pm-cal-cell {
+  min-height: 88px;
+  padding: 6px;
+  border: 0;
+  background: var(--pm-bg);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pm-cal-cell[data-muted] {
+  opacity: 0.45;
+}
+.pm-cal-cell[data-today] .pm-cal-daynum {
+  background: var(--pm-accent, #0a84ff);
+  color: #fff;
+}
+.pm-cal-daynum {
+  width: 22px;
+  height: 22px;
+  border-radius: 99px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+.pm-cal-events {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pm-cal-pill {
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pm-accent, #0a84ff) 22%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-cmd-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  width: 100%;
+}
+.pm-cmd-item:hover {
+  background: color-mix(in srgb, var(--pm-text) 6%, transparent);
+}
+.pm-reader-banner[data-warn] {
+  background: color-mix(in srgb, #ff9f0a 12%, transparent);
 }
 
 .pm-settings-group {
@@ -1560,6 +2038,41 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   background: var(--pm-nav-active);
 }
 
+.pm-account-shared {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--pm-text-3, #8e8e93);
+  vertical-align: middle;
+}
+
+.pm-meeting-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--pm-fill, rgba(120, 120, 128, 0.12));
+  font-size: 13px;
+  text-decoration: none;
+  color: var(--pm-text);
+}
+
+.pm-team-panel {
+  border: 1px solid var(--pm-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.pm-team-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--pm-fill, rgba(120, 120, 128, 0.1));
+  white-space: pre-wrap;
+}
+
 /* ---------- reader ---------- */
 .pm-mail-frame {
   width: 100%;
@@ -2439,6 +2952,10 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
 }
 .pm-avatar[data-img='true'] > .pm-avatar-text {
   visibility: hidden;
+}
+/* selected replaces the photo with a checkmark — keep the glyph visible */
+.pm-avatar[data-selected='true'] > .pm-avatar-text {
+  visibility: visible;
 }
 .pm-avatar[data-img='true'] {
   box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.18);

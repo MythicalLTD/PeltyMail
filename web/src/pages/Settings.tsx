@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ActionIcon, Box, Button, Group, PasswordInput, SegmentedControl, Stack, Switch, Text, TextInput, Title, useMantineColorScheme } from '@mantine/core';
+import { ActionIcon, Box, Button, Group, PasswordInput, SegmentedControl, Select, Stack, Switch, Text, TextInput, Title, useMantineColorScheme } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -30,6 +30,10 @@ import {
   IconTrash,
   IconSearch,
   IconSettings,
+  IconLock,
+  IconRobot,
+  IconTag,
+  IconBeach,
   type Icon,
 } from '@tabler/icons-react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -37,7 +41,18 @@ import { api, oauthStart, type Account, type AuthSession, type ConnectedLogin, t
 import QRCode from 'qrcode';
 import { PROVIDER_NAMES, ProviderIcon } from '../components/OAuth';
 import { fromRelative } from '../lib/format';
-import { clearOffline, countCached, ensureOfflineUser, getStats, prefetchInbox } from '../lib/offline';
+import {
+  clearOffline,
+  countCached,
+  ensureOfflineUser,
+  formatOfflineLimit,
+  getOfflineDownloadLimit,
+  getStats,
+  OFFLINE_LIMIT_OPTIONS,
+  prefetchInbox,
+  setOfflineDownloadLimit,
+  type OfflineDownloadLimit,
+} from '../lib/offline';
 import { currentEndpoint, disablePush } from '../lib/push';
 import { friendlyPasskeyError, passkeysSupported, registerPasskey } from '../lib/webauthn';
 import { keys, useAccounts, useIdentities, useMe, useOAuthProviders, usePrefs } from '../hooks/data';
@@ -49,7 +64,9 @@ import { Circle, Group as RowGroup, ListRow, Sheet, IdentityMark } from '../comp
 import { AvatarEditor } from '../components/AvatarEditor';
 import { useAppName } from '../lib/brand';
 import { AppearancePage } from './Appearance';
-import { ApiKeysPage, ContactsPage, DataPage, RulesPage, TemplatesPage, WebhooksPage, useRules, useTemplates, useWebhooks } from './Automation';
+import { useRules, useTemplates, useWebhooks } from '../hooks/automation';
+import { ApiKeysPage, DataPage, RulesPage, TemplatesPage, WebhooksPage } from './Automation';
+import { SuiteAiPage, SuiteEncryptionPage, SuiteLabelsPage, SuiteVacationPage } from './SuiteSettings';
 
 interface NavItem {
   /** URL segment after /settings ('' = General) */
@@ -68,9 +85,13 @@ const NAV: NavItem[] = [
   { key: 'appearance', title: 'Appearance', tint: '#bf5af2', icon: IconPalette, group: 'You', terms: 'theme dark light floating accent color style' },
   { key: 'notifications', title: 'Notifications', tint: '#ff9f0a', icon: IconBell, group: 'You', terms: 'push devices' },
   { key: 'security', title: 'Security', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in 2fa totp passkey session device' },
+  { key: 'encryption', title: 'Encryption', tint: '#64d2ff', icon: IconLock, group: 'You', terms: 'pgp openpgp encrypt key' },
+  { key: 'ai', title: 'AI assist', tint: '#bf5af2', icon: IconRobot, group: 'You', terms: 'ai summarize reply' },
   { key: 'accounts', title: 'Accounts', tint: '#0a84ff', icon: IconInbox, group: 'Mail', terms: 'mailbox imap gmail connect' },
   { key: 'identities', title: 'Addresses', tint: '#32ade6', icon: IconAt, group: 'Mail', terms: 'identities alias catch-all signature' },
-  { key: 'offline', title: 'Offline mail', tint: '#5ac8fa', icon: IconCloudDownload, group: 'Mail', terms: 'cache download' },
+  { key: 'vacation', title: 'Vacation', tint: '#ff9f0a', icon: IconBeach, group: 'Mail', terms: 'out of office auto reply' },
+  { key: 'labels', title: 'Labels & search', tint: '#ff375f', icon: IconTag, group: 'Mail', terms: 'labels keywords saved search' },
+  { key: 'offline', title: 'Offline mail', tint: '#5ac8fa', icon: IconCloudDownload, group: 'Mail', terms: 'cache download limit all inbox' },
   { key: 'rules', title: 'Rules', tint: '#af52de', icon: IconFilter, group: 'Automation', terms: 'filters sort' },
   { key: 'templates', title: 'Templates', tint: '#34c759', icon: IconTemplate, group: 'Automation', terms: 'replies' },
   { key: 'webhooks', title: 'Webhooks', tint: '#5e5ce6', icon: IconWebhook, group: 'Automation', terms: 'discord' },
@@ -92,6 +113,10 @@ function SettingsNav() {
   const go = (key: string) => {
     if (key === 'admin') {
       navigate('/admin');
+      return;
+    }
+    if (key === 'contacts') {
+      navigate('/contacts');
       return;
     }
     navigate(`/settings${key ? `/${key}` : ''}`);
@@ -209,6 +234,26 @@ function Overview() {
   const { data: templates = [] } = useTemplates();
   const { data: hooks = [] } = useWebhooks();
   const desktop = useIsDesktop();
+  const [name, setName] = useState(me?.name ?? '');
+  const [savingName, setSavingName] = useState(false);
+
+  useEffect(() => {
+    setName(me?.name ?? '');
+  }, [me?.name]);
+
+  const saveName = async () => {
+    const next = name.trim();
+    if (!next || next === me?.name) return;
+    setSavingName(true);
+    try {
+      qc.setQueryData(keys.me, await api.put('/auth/me', { name: next }));
+      notifications.show({ message: 'Name saved' });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setSavingName(false);
+    }
+  };
 
   const logout = async () => {
     await api.post('/auth/logout').catch(() => {});
@@ -217,6 +262,8 @@ function Overview() {
     qc.clear();
     window.location.replace('/');
   };
+
+  const nameDirty = name.trim().length > 0 && name.trim() !== (me?.name ?? '');
 
   return (
     <Page title={desktop ? 'General' : 'Settings'}>
@@ -229,9 +276,32 @@ function Overview() {
           fallback={me?.name?.slice(0, 1).toUpperCase() || '?'}
           onChange={() => qc.invalidateQueries({ queryKey: ['me'] })}
         />
-        <Text className="pm-settings-profile-name" truncate>
-          {me?.name}
-        </Text>
+        <div className="pm-settings-profile-name-row">
+          <input
+            className="pm-settings-profile-name-input"
+            aria-label="Display name"
+            value={name}
+            maxLength={128}
+            spellCheck={false}
+            onChange={(e) => setName(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void saveName();
+              }
+              if (e.key === 'Escape') setName(me?.name ?? '');
+            }}
+            onBlur={() => {
+              if (nameDirty) void saveName();
+              else if (!name.trim()) setName(me?.name ?? '');
+            }}
+          />
+          {nameDirty ? (
+            <button type="button" className="pm-settings-profile-save" disabled={savingName} onMouseDown={(e) => e.preventDefault()} onClick={() => void saveName()}>
+              {savingName ? 'Saving…' : 'Save'}
+            </button>
+          ) : null}
+        </div>
         <Text className="pm-settings-profile-mail" truncate>
           {me?.email}
           {me?.is_admin ? ' · Admin' : ''}
@@ -290,6 +360,20 @@ function Overview() {
             checked={prefs?.confirm_delete ?? true}
             onChange={async (e) => {
               await api.put('/prefs', { confirm_delete: e.currentTarget.checked });
+              refetchPrefs();
+            }}
+          />
+        </Box>
+      </RowGroup>
+
+      <RowGroup title="Read receipts" footer="Opt-in only. Adds a Disposition-Notification-To header when you send. Recipients can still ignore it.">
+        <Box className="pm-settings-switch">
+          <Switch
+            size="md"
+            label="Request a read receipt when sending"
+            checked={!!prefs?.request_read_receipt}
+            onChange={async (e) => {
+              await api.put('/prefs', { request_read_receipt: e.currentTarget.checked });
               refetchPrefs();
             }}
           />
@@ -474,6 +558,11 @@ function OAuthAccountForm({ account, onDone }: { account: Account; onDone: () =>
       <Button variant="default" size="lg" fullWidth leftSection={<ProviderIcon id={account.auth_type} size={18} />} onClick={() => oauthStart(account.auth_type, 'link', '/settings/accounts')}>
         Reconnect {PROVIDER_NAMES[account.auth_type]}
       </Button>
+      {(account.auth_type === 'google' || account.auth_type === 'microsoft') && (
+        <Text fz={12} c="dimmed">
+          Reconnect after calendar/contacts upgrades so PeltyMail can push edits, not only pull.
+        </Text>
+      )}
     </Stack>
   );
 }
@@ -638,6 +727,7 @@ function OfflinePage() {
   const accountId = useCurrentAccountId() ?? accounts.data?.[0]?.id;
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
+  const [limit, setLimit] = useState<OfflineDownloadLimit>(() => getOfflineDownloadLimit());
   const [stats, setStats] = useState<{ details: number; lists: number; folders: number; lastPrefetchAt: number | null } | null>(null);
 
   const refresh = async () => {
@@ -654,6 +744,15 @@ function OfflinePage() {
     void refresh();
   }, []);
 
+  const applyLimit = (next: OfflineDownloadLimit) => {
+    setLimit(next);
+    setOfflineDownloadLimit(next);
+    notifications.show({
+      message: `This browser will keep ${formatOfflineLimit(next)}. Server mail stays complete.`,
+      autoClose: 3500,
+    });
+  };
+
   const download = async () => {
     if (!accountId) {
       notifications.show({ color: 'red', message: 'Connect an account first' });
@@ -662,13 +761,16 @@ function OfflinePage() {
     setBusy(true);
     setProgress('Fetching inbox…');
     try {
-      const { messages, bodies } = await prefetchInbox(accountId, 5, (p) => {
-        if (p.phase === 'lists') setProgress(`Lists ${Math.min(p.done + 1, p.total)}/${p.total}`);
-        else setProgress(`Bodies ${p.done}/${p.total}`);
+      const { messages, bodies } = await prefetchInbox(accountId, {
+        limit,
+        onProgress: (p) => {
+          if (p.phase === 'lists') setProgress(`Lists ${Math.min(p.done + 1, p.total)}/${p.total}`);
+          else setProgress(`Bodies ${p.done}/${p.total}`);
+        },
       });
       notifications.show({
         icon: <IconCloudDownload size={16} />,
-        message: `Cached ${bodies} of ${messages} recent messages`,
+        message: `Cached ${bodies} of ${messages} message${messages === 1 ? '' : 's'} on this browser`,
       });
       await refresh();
     } catch (e) {
@@ -682,7 +784,7 @@ function OfflinePage() {
   const clear = () => {
     modals.openConfirmModal({
       title: 'Clear offline cache?',
-      children: <Text size="sm">Removes the encrypted copy of mail on this device. Your mail on the server is unchanged.</Text>,
+      children: <Text size="sm">Removes the encrypted copy of mail on this browser. Mail on the server and your provider is unchanged.</Text>,
       labels: { confirm: 'Clear', cancel: 'Cancel' },
       confirmProps: { color: 'red' },
       onConfirm: async () => {
@@ -699,15 +801,38 @@ function OfflinePage() {
       ? 'Checking…'
       : stats.details === 0
         ? 'Nothing cached yet'
-        : `${stats.details} message${stats.details === 1 ? '' : 's'} · ${stats.lists} list page${stats.lists === 1 ? '' : 's'}`;
+        : `${stats.details.toLocaleString()} message${stats.details === 1 ? '' : 's'} · ${stats.lists} list page${stats.lists === 1 ? '' : 's'}`;
+
+  const limitValue = limit === 'all' ? 'all' : String(limit);
 
   return (
     <Page title="Offline mail" back>
       <RowGroup
-        title="This device"
-        footer={`${appName} auto-downloads ~200 recent Inbox messages per account (encrypted on this device) when you are online, and refreshes after new mail. Sign-out or Clear wipes the cache. Mail on your provider is unchanged.`}
+        title="How much on this browser"
+        footer={`${appName} always keeps your full mailbox on the server. This setting only controls how much Inbox mail is encrypted and stored in this browser for offline use. Large or “All” downloads use more disk and take longer.`}
       >
+        <Box px={16} py={12}>
+          <Select
+            label="Download up to"
+            description="Encrypted Inbox copy on this browser only"
+            data={OFFLINE_LIMIT_OPTIONS.map((o) => ({
+              value: o.value === 'all' ? 'all' : String(o.value),
+              label: o.value === 'all' ? 'All Inbox mail' : `${o.label} recent messages`,
+            }))}
+            value={limitValue}
+            disabled={busy}
+            allowDeselect={false}
+            onChange={(v) => {
+              if (!v) return;
+              applyLimit(v === 'all' ? 'all' : Number(v));
+            }}
+          />
+        </Box>
+      </RowGroup>
+
+      <RowGroup title="This device">
         <ListRow icon={<IconCloudDownload size={18} stroke={1.75} />} title="Cached mail" subtitle={subtitle} chevron={false} />
+        <ListRow title="Target" subtitle={formatOfflineLimit(limit)} chevron={false} />
         {stats?.lastPrefetchAt ? (
           <ListRow title="Last download" subtitle={fromRelative(Math.floor(stats.lastPrefetchAt / 1000))} chevron={false} />
         ) : null}
@@ -737,7 +862,6 @@ function SecurityPage() {
     queryFn: () => api.get<AuthSession[]>('/auth/sessions'),
   });
   const [adding, setAdding] = useState(false);
-  const [name, setName] = useState(me?.name ?? '');
   const [pw, setPw] = useState({ current: '', next: '' });
   const [pwOpen, setPwOpen] = useState(false);
   const [totpSetup, setTotpSetup] = useState<{ ceremony: string; secret: string; otpauth_url: string; qr: string; code: string } | null>(null);
@@ -1004,15 +1128,6 @@ function SecurityPage() {
 
       <ConnectedLogins />
 
-      <RowGroup title="Profile">
-        <Group p={12} gap={8} wrap="nowrap" align="flex-end">
-          <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} style={{ flex: 1 }} />
-          <Button variant="default" onClick={() => save({ name }, 'Saved')}>
-            Save
-          </Button>
-        </Group>
-      </RowGroup>
-
       <RowGroup title="Password" footer="Changing your password signs out your other devices.">
         <ListRow icon={<IconKey size={18} stroke={1.75} />} title={me?.has_password ? 'Change password' : 'Set a password'} onClick={() => setPwOpen(true)} />
       </RowGroup>
@@ -1197,7 +1312,15 @@ export function SettingsPage() {
     case 'offline':
       return <OfflinePage />;
     case 'contacts':
-      return <ContactsPage Page={Page} />;
+      return <Navigate to="/contacts" replace />;
+    case 'encryption':
+      return <SuiteEncryptionPage Page={Page} />;
+    case 'ai':
+      return <SuiteAiPage Page={Page} />;
+    case 'vacation':
+      return <SuiteVacationPage Page={Page} />;
+    case 'labels':
+      return <SuiteLabelsPage Page={Page} />;
     case 'appearance':
       return <AppearancePage Page={Page} />;
     case 'server':

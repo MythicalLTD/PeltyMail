@@ -28,7 +28,7 @@ pub struct Discovered {
     pub smtp: Option<Server>,
     /// "email" or "localpart": what to log in with
     pub username: Option<&'static str>,
-    /// "autoconfig" | "ispdb" | "dns" | "mx" | "probe"
+    /// "preset" | "autoconfig" | "ispdb" | "dns" | "mx" | "probe"
     pub source: Option<&'static str>,
     /// web preset key when the domain's mail is hosted by a big provider
     pub provider: Option<&'static str>,
@@ -69,6 +69,7 @@ const HOSTED: &[(&str, &str)] = &[
     (".outlook.com", "outlook"),
     (".mail.icloud.com", "icloud"),
     (".yahoodns.net", "yahoo"),
+    (".messagingengine.com", "fastmail"),
 ];
 
 fn hosted_servers(key: &str) -> (Server, Server) {
@@ -90,10 +91,32 @@ fn hosted_servers(key: &str) -> (Server, Server) {
             s("imap.mail.me.com", 993, "tls"),
             s("smtp.mail.me.com", 587, "starttls"),
         ),
+        "fastmail" => (
+            s("imap.fastmail.com", 993, "tls"),
+            s("smtp.fastmail.com", 465, "tls"),
+        ),
+        "aol" => (s("imap.aol.com", 993, "tls"), s("smtp.aol.com", 465, "tls")),
+        "gmx" => (s("imap.gmx.com", 993, "tls"), s("mail.gmx.com", 587, "starttls")),
+        "gmxde" => (s("imap.gmx.net", 993, "tls"), s("mail.gmx.net", 587, "starttls")),
         _ => (
             s("imap.mail.yahoo.com", 993, "tls"),
             s("smtp.mail.yahoo.com", 465, "tls"),
         ),
+    }
+}
+
+fn known_provider(domain: &str) -> Option<&'static str> {
+    match domain {
+        "gmail.com" | "googlemail.com" => Some("gmail"),
+        "outlook.com" | "hotmail.com" | "live.com" | "msn.com" => Some("outlook"),
+        "icloud.com" | "me.com" | "mac.com" => Some("icloud"),
+        "yahoo.com" | "yahoo.co.uk" | "yahoo.de" | "yahoo.fr" | "yahoo.it" | "yahoo.es" | "yahoo.ca" | "yahoo.com.au" | "yahoo.co.in" | "ymail.com" | "rocketmail.com" => Some("yahoo"),
+        "proton.me" | "protonmail.com" | "protonmail.ch" | "pm.me" => Some("proton"),
+        "fastmail.com" | "fastmail.fm" => Some("fastmail"),
+        "aol.com" | "aim.com" => Some("aol"),
+        "gmx.com" | "gmx.us" | "gmx.fr" | "gmx.es" => Some("gmx"),
+        "gmx.de" | "gmx.net" | "gmx.at" | "gmx.ch" => Some("gmxde"),
+        _ => None,
     }
 }
 
@@ -110,6 +133,18 @@ async fn run(email: &str, allow_private_http: bool) -> Discovered {
     };
     let domain = domain.trim().trim_end_matches('.').to_lowercase();
     if !crate::media::valid_domain(&domain) {
+        return out;
+    }
+    if let Some(key) = known_provider(&domain) {
+        out.provider = Some(key);
+        out.source = Some("preset");
+        out.username = Some("email");
+        // Proton requires a locally configured Bridge; never guess public IMAP endpoints.
+        if key != "proton" {
+            let (imap, smtp) = hosted_servers(key);
+            out.imap = Some(imap);
+            out.smtp = Some(smtp);
+        } else { out.username = None; }
         return out;
     }
 
@@ -561,6 +596,23 @@ async fn read_line<S: AsyncBufRead + Unpin>(s: &mut S) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn known_providers_skip_network_and_proton_requires_bridge() {
+        let yahoo = discover("person@YMaiL.com", false).await;
+        assert_eq!(yahoo.provider, Some("yahoo"));
+        assert_eq!(yahoo.imap.unwrap().host, "imap.mail.yahoo.com");
+        let proton = discover("person@pm.me", false).await;
+        assert_eq!(proton.provider, Some("proton"));
+        assert!(proton.imap.is_none() && proton.smtp.is_none());
+        for (domain, provider, smtp) in [("fastmail.com", "fastmail", "smtp.fastmail.com"), ("aol.com", "aol", "smtp.aol.com"), ("gmx.com", "gmx", "mail.gmx.com"), ("gmx.de", "gmxde", "mail.gmx.net")] {
+            let found = discover(&format!("person@{domain}"), false).await;
+            assert_eq!(found.provider, Some(provider));
+            assert_eq!(found.smtp.unwrap().host, smtp);
+        }
+        assert_eq!(known_provider("evil-gmx.com"), None);
+        assert_eq!(known_provider("proton.me.evil.com"), None);
+    }
 
     const XML: &str = r#"<?xml version="1.0"?>
 <clientConfig version="1.1">

@@ -37,6 +37,6 @@ ENV PELTYMAIL_BIND=0.0.0.0:8080 \
 USER peltymail
 VOLUME ["/data"]
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s CMD ["/bin/sh", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3"]
+HEALTHCHECK --interval=30s --timeout=5s CMD ["/bin/sh", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ready <&3"]
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/app/peltymail"]

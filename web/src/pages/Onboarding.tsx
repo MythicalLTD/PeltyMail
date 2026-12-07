@@ -5,7 +5,7 @@ import { IconBell } from '@tabler/icons-react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { AccountForm } from '../components/AccountForm';
-import { Logo } from '../components/ui';
+import { Logo } from '../components/Logo';
 import { IosInstallSteps, usePushState } from '../components/PushCard';
 import { keys, useAccounts, useMe } from '../hooks/data';
 import { api } from '../lib/api';
@@ -27,12 +27,19 @@ const SHARED_DOMAINS = new Set([
   'mac.com',
   'yahoo.com',
   'ymail.com',
+  'rocketmail.com',
+  'yahoo.co.uk', 'yahoo.de', 'yahoo.fr', 'yahoo.it', 'yahoo.es', 'yahoo.ca', 'yahoo.com.au', 'yahoo.co.in',
   'aol.com',
+  'aim.com',
   'gmx.com',
   'gmx.net',
+  'gmx.de', 'gmx.at', 'gmx.ch', 'gmx.us', 'gmx.fr', 'gmx.es',
   'proton.me',
   'protonmail.com',
+  'protonmail.ch',
+  'pm.me',
   'fastmail.com',
+  'fastmail.fm',
   'yandex.com',
   'mail.com',
 ]);

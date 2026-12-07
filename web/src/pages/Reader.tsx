@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { Anchor, Box, Button, Group, Menu, Skeleton, Stack, Text, Title, Tooltip, UnstyledButton } from '@mantine/core';
+import { useMemo, useState } from 'react';
+import { Anchor, Box, Button, Group, Menu, Select, Skeleton, Stack, Text, Textarea, Title, Tooltip, UnstyledButton } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   IconArchive,
   IconX,
@@ -23,17 +24,33 @@ import {
   IconInbox,
   IconClock,
   IconPencil,
+  IconRobot,
+  IconLockOpen,
+  IconShieldCheck,
+  IconShieldX,
+  IconUsers,
+  IconVideo,
 } from '@tabler/icons-react';
 import { api, type Folder, type Summary } from '../lib/api';
 import { useBrand } from '../lib/brand';
 import { addrFull, addrLabel, fullDate, humanSize, listDate } from '../lib/format';
-import { useMailAction, useMessage, useThread } from '../hooks/data';
+import { useAccounts, useMailAction, useMessage, useThread } from '../hooks/data';
 import { SnoozeSheet } from '../components/Snooze';
 import { Avatar, Circle, EmptyState } from '../components/ui';
 import { MailFrame, isSimpleHtml } from '../components/MailFrame';
 import { InviteCard } from '../components/InviteCard';
 import { useCompose, whenLabel } from '../components/Compose';
 import { useConfirmDelete } from '../lib/confirmDelete';
+import {
+  decryptAndVerify,
+  extractPgpArmor,
+  looksClearsigned,
+  looksEncrypted,
+  looksPgpMimeEncrypted,
+  type PgpSigStatus,
+  verifyClearsigned,
+} from '../lib/pgp';
+import { extractListUnsubscribe, lookalikeWarning, meetingLinksFromText } from '../lib/suiteExtras';
 
 export function Reader({
   accountId,
@@ -56,12 +73,40 @@ export function Reader({
   const action = useMailAction(accountId, folder);
   const compose = useCompose();
   const confirmDelete = useConfirmDelete();
+  const { data: accounts = [] } = useAccounts();
+  const account = accounts.find((a) => a.id === accountId);
+  const canWrite = account?.can_write !== false;
+  const canSend = account?.can_send !== false;
+  const { data: features } = useQuery({
+    queryKey: ['features'],
+    queryFn: () => api.get<{ shared_mail?: boolean; pgp?: boolean }>('/features'),
+    staleTime: 60_000,
+  });
   const [remote, setRemote] = useState(false);
   const [snoozing, setSnoozing] = useState(false);
+  const [plain, setPlain] = useState<string | null>(null);
+  const [pgpSig, setPgpSig] = useState<PgpSigStatus | null>(null);
+  const [pgpBusy, setPgpBusy] = useState(false);
+  const [mdnBusy, setMdnBusy] = useState(false);
+  const [mdnLocal, setMdnLocal] = useState<string | null>(null);
+  const qc = useQueryClient();
   const { data: thread = [] } = useThread(accountId, folder, uid);
   const isTrash = folders.find((f) => f.path === folder)?.special === 'trash';
   const isDraft = folders.find((f) => f.path === folder)?.special === 'drafts' || !!m?.draft_id;
   const earlier = thread.filter((t) => t.message_id !== m?.message_id && t.date <= (m?.date ?? 0));
+  const pgpMimeEnc = !!(m && looksPgpMimeEncrypted(m.attachments));
+  const clearsigned = !!(m?.text && looksClearsigned(m.text));
+  const armoredEnc = !!(m?.text && looksEncrypted(m.text));
+  const pgpActionable = pgpMimeEnc || clearsigned || armoredEnc;
+  const unsubscribeUrl = useMemo(() => extractListUnsubscribe(m?.text || m?.html || ''), [m?.text, m?.html]);
+  const lookalikeBanner = useMemo(
+    () => lookalikeWarning(m?.from?.address, [m?.identity?.address?.split('@')[1] || ''].filter(Boolean)),
+    [m?.from?.address, m?.identity?.address],
+  );
+  const meetingLinks = useMemo(
+    () => meetingLinksFromText(`${m?.text || ''}\n${m?.html || ''}`),
+    [m?.text, m?.html],
+  );
 
   const snooze = async (until: Date) => {
     setSnoozing(false);
@@ -84,6 +129,74 @@ export function Reader({
   };
 
   const replyAllPossible = !!m && m.to.length + m.cc.length > 1;
+  const mdnStatus = mdnLocal ?? m?.mdn_status ?? null;
+  const showMdnPrompt =
+    !!m?.disposition_notification_to && !mdnStatus && canSend && canWrite && !m.is_read_receipt;
+
+  const lookupSenderKey = async () => {
+    const email = m?.from?.address;
+    if (!email) return null;
+    try {
+      const k = await api.get<{ armored: string } | null>(`/pgp/keys/lookup?email=${encodeURIComponent(email)}`);
+      return k?.armored ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const openPgp = async () => {
+    if (!m) return;
+    setPgpBusy(true);
+    try {
+      const verifyKey = await lookupSenderKey();
+      if (clearsigned) {
+        const r = await verifyClearsigned(m.text || '', verifyKey);
+        setPlain(r.text);
+        setPgpSig(r.signature);
+        return;
+      }
+      let armor = m.text && looksEncrypted(m.text) ? extractPgpArmor(m.text) : null;
+      if (!armor && pgpMimeEnc) {
+        const part =
+          m.attachments.find((a) => /octet-stream/i.test(a.content_type)) ||
+          m.attachments.find((a) => /encrypted/i.test(a.filename || ''));
+        if (part) {
+          const url = `/api/accounts/${accountId}/messages/${uid}/attachments/${part.index}?folder=${encodeURIComponent(folder)}`;
+          const res = await fetch(url, { credentials: 'same-origin' });
+          if (!res.ok) throw new Error('Could not download encrypted part');
+          const blob = await res.text();
+          armor = extractPgpArmor(blob) || blob;
+        }
+      }
+      if (!armor) throw new Error('No OpenPGP payload found');
+      const r = await decryptAndVerify(armor, verifyKey);
+      setPlain(r.text);
+      setPgpSig(r.signature);
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setPgpBusy(false);
+    }
+  };
+
+  const answerMdn = async (action: 'send' | 'ignore') => {
+    setMdnBusy(true);
+    try {
+      const res = await api.post<{ status: string }>(`/accounts/${accountId}/messages/${uid}/mdn`, {
+        folder,
+        action,
+      });
+      setMdnLocal(res.status);
+      qc.invalidateQueries({ queryKey: ['message', accountId, folder, uid] });
+      notifications.show({
+        message: action === 'send' ? 'Read receipt sent' : 'Read receipt ignored',
+      });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setMdnBusy(false);
+    }
+  };
 
   const toolbar = (
     <Group
@@ -108,7 +221,7 @@ export function Reader({
             <IconArrowLeft size={18} stroke={1.6} />
           </Circle>
         )}
-        {!mobile && !isDraft && (
+        {!mobile && !isDraft && canSend && (
           <>
             <Circle label="Reply" onClick={() => m && compose({ mode: 'reply', accountId, folder, message: m })} disabled={!m} size={40}>
               <IconArrowBackUp size={18} stroke={1.6} />
@@ -124,19 +237,19 @@ export function Reader({
             <span className="pm-reader-sep" aria-hidden />
           </>
         )}
-        <Circle label="Archive" onClick={() => run('archive')} disabled={!m} size={40}>
+        <Circle label="Archive" onClick={() => run('archive')} disabled={!m || !canWrite} size={40}>
           <IconArchive size={18} stroke={1.6} />
         </Circle>
-        <Circle label={isTrash ? 'Delete forever' : 'Delete'} onClick={() => run('delete')} disabled={!m} size={40}>
+        <Circle label={isTrash ? 'Delete forever' : 'Delete'} onClick={() => run('delete')} disabled={!m || !canWrite} size={40}>
           <IconTrash size={18} stroke={1.6} />
         </Circle>
-        <Circle label="Snooze" onClick={() => setSnoozing(true)} disabled={!m} size={40}>
+        <Circle label="Snooze" onClick={() => setSnoozing(true)} disabled={!m || !canWrite} size={40}>
           <IconClock size={18} stroke={1.6} />
         </Circle>
         <Menu position="bottom-start" width={220}>
           <Menu.Target>
             <span>
-              <Circle label="Move to" disabled={!m} size={40}>
+              <Circle label="Move to" disabled={!m || !canWrite} size={40}>
                 <IconFolderSymlink size={18} stroke={1.6} />
               </Circle>
             </span>
@@ -167,11 +280,28 @@ export function Reader({
         </Menu>
       </Group>
       <Group gap={2} wrap="nowrap">
-        <Circle label={m?.seen ? 'Mark unread' : 'Mark read'} onClick={() => run(m?.seen ? 'unread' : 'read')} disabled={!m} size={40}>
+        <Circle label={m?.seen ? 'Mark unread' : 'Mark read'} onClick={() => run(m?.seen ? 'unread' : 'read')} disabled={!m || !canWrite} size={40}>
           {m?.seen ? <IconMail size={18} stroke={1.6} /> : <IconMailOpened size={18} stroke={1.6} />}
         </Circle>
-        <Circle label={m?.flagged ? 'Unstar' : 'Star'} onClick={() => run(m?.flagged ? 'unflag' : 'flag')} disabled={!m} size={40}>
+        <Circle label={m?.flagged ? 'Unstar' : 'Star'} onClick={() => run(m?.flagged ? 'unflag' : 'flag')} disabled={!m || !canWrite} size={40}>
           {m?.flagged ? <IconStarFilled size={18} /> : <IconStar size={18} stroke={1.6} />}
+        </Circle>
+        <Circle
+          label="Summarize with AI"
+          disabled={!m}
+          size={40}
+          onClick={async () => {
+            if (!m) return;
+            try {
+              const text = m.text || m.subject || '';
+              const r = await api.post<{ text: string }>('/ai/complete', { action: 'summarize', text });
+              notifications.show({ title: 'Summary', message: r.text.slice(0, 400), autoClose: 12000 });
+            } catch (e) {
+              notifications.show({ message: (e as Error).message });
+            }
+          }}
+        >
+          <IconRobot size={18} stroke={1.6} />
         </Circle>
       </Group>
     </Group>
@@ -266,6 +396,46 @@ export function Reader({
           </div>
         )}
 
+        {m.is_read_receipt && (
+          <Group justify="space-between" wrap="nowrap" gap="sm" className="pm-reader-banner">
+            <Group gap={10} wrap="nowrap">
+              <IconMailOpened size={18} stroke={1.6} color="var(--pm-text-3)" />
+              <Text fz={13} c="dimmed">
+                This is a read receipt
+              </Text>
+            </Group>
+          </Group>
+        )}
+
+        {showMdnPrompt && (
+          <Group justify="space-between" wrap="nowrap" gap="sm" className="pm-reader-banner">
+            <Text fz={13} c="dimmed">
+              Sender asked for a read receipt
+            </Text>
+            <Group gap={8} wrap="nowrap">
+              <button type="button" className="pm-reader-details" disabled={mdnBusy} onClick={() => answerMdn('ignore')}>
+                Ignore
+              </button>
+              <Button size="compact-sm" loading={mdnBusy} onClick={() => answerMdn('send')}>
+                Send receipt
+              </Button>
+            </Group>
+          </Group>
+        )}
+
+        {meetingLinks.length > 0 && (
+          <Group gap={8} className="pm-reader-block" wrap="wrap">
+            {meetingLinks.map((l) => (
+              <Anchor key={l.url} href={l.url} target="_blank" rel="noreferrer" className="pm-meeting-chip">
+                <IconVideo size={14} stroke={1.7} />
+                {l.label}
+              </Anchor>
+            ))}
+          </Group>
+        )}
+
+        {features?.shared_mail ? <TeamPanel accountId={accountId} folder={folder} uid={uid} /> : null}
+
         {earlier.length > 0 && (
           <div className="pm-reader-thread">
             <div className="pm-reader-thread-label">{earlier.length} earlier</div>
@@ -297,7 +467,58 @@ export function Reader({
           </Group>
         )}
 
-        {m.html ? (
+        {lookalikeBanner && (
+          <Group justify="space-between" wrap="nowrap" gap="sm" className="pm-reader-banner" data-warn>
+            <Group gap={10} wrap="nowrap">
+              <IconAlertCircle size={18} stroke={1.6} color="#ff9f0a" />
+              <Text fz={13}>{lookalikeBanner}</Text>
+            </Group>
+          </Group>
+        )}
+
+        {unsubscribeUrl && (
+          <Group justify="space-between" wrap="nowrap" gap="sm" className="pm-reader-banner">
+            <Text fz={13} c="dimmed">
+              This looks like a mailing list
+            </Text>
+            <Anchor href={unsubscribeUrl} target="_blank" rel="noreferrer" fz={13}>
+              Unsubscribe
+            </Anchor>
+          </Group>
+        )}
+
+        {pgpActionable && (
+          <div className="pm-reader-block">
+            <Group gap={8} wrap="wrap">
+              <Button leftSection={<IconLockOpen size={16} />} variant="default" loading={pgpBusy} onClick={openPgp}>
+                {clearsigned && !armoredEnc && !pgpMimeEnc ? 'Verify PGP signature' : 'Decrypt PGP message'}
+              </Button>
+              {pgpSig === 'valid' && (
+                <Text fz={13} c="teal" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <IconShieldCheck size={16} stroke={1.7} /> Signature verified
+                </Text>
+              )}
+              {pgpSig === 'invalid' && (
+                <Text fz={13} c="red" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <IconShieldX size={16} stroke={1.7} /> Bad signature
+                </Text>
+              )}
+              {pgpSig === 'unsigned' && (
+                <Text fz={13} c="dimmed">
+                  Decrypted · unsigned
+                </Text>
+              )}
+              {pgpSig === 'unknown' && (
+                <Text fz={13} c="dimmed">
+                  Signed · no public key on file for sender
+                </Text>
+              )}
+            </Group>
+            {plain ? <Text className="pm-text-body" mt={12}>{plain}</Text> : null}
+          </div>
+        )}
+
+        {plain ? null : m.html ? (
           <div className="pm-reader-frame" data-adapted={isSimpleHtml(m.html) || undefined}>
             <MailFrame html={m.html} allowRemote={remote} />
           </div>
@@ -344,7 +565,7 @@ export function Reader({
       </div>
 
       <SnoozeSheet opened={snoozing} onClose={() => setSnoozing(false)} onPick={snooze} />
-      {mobile && !isDraft && (
+      {mobile && !isDraft && canSend && (
         <Group
           className="pm-glass"
           gap={8}
@@ -367,6 +588,107 @@ export function Reader({
         </Group>
       )}
     </Box>
+  );
+}
+
+function TeamPanel({ accountId, folder, uid }: { accountId: number; folder: string; uid: number }) {
+  const qc = useQueryClient();
+  const q = `folder=${encodeURIComponent(folder)}`;
+  const { data: assignment, refetch: refetchAssign } = useQuery({
+    queryKey: ['assignment', accountId, folder, uid],
+    queryFn: () =>
+      api.get<{ assignee_id: number; status: string; updated_at: number } | null>(
+        `/accounts/${accountId}/messages/${uid}/assignment?${q}`,
+      ),
+  });
+  const { data: notes = [], refetch: refetchNotes } = useQuery({
+    queryKey: ['notes', accountId, folder, uid],
+    queryFn: () =>
+      api.get<{ id: number; author_id: number; body: string; created_at: string }[]>(
+        `/accounts/${accountId}/messages/${uid}/notes?${q}`,
+      ),
+  });
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const setStatus = async (status: string) => {
+    setBusy(true);
+    try {
+      await api.put(`/accounts/${accountId}/messages/${uid}/assignment`, {
+        folder,
+        status,
+        assignee_id: assignment?.assignee_id,
+      });
+      await refetchAssign();
+      void qc.invalidateQueries({ queryKey: ['assignment', accountId, folder, uid] });
+    } catch (e) {
+      notifications.show({ color: 'red', message: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addNote = async () => {
+    const body = note.trim();
+    if (!body) return;
+    setBusy(true);
+    try {
+      await api.post(`/accounts/${accountId}/messages/${uid}/notes`, { folder, body });
+      setNote('');
+      await refetchNotes();
+    } catch (e) {
+      notifications.show({ color: 'red', message: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="pm-reader-block pm-team-panel">
+      <Group gap={8} mb={8}>
+        <IconUsers size={16} stroke={1.7} />
+        <Text fz={13} fw={600}>
+          Team
+        </Text>
+      </Group>
+      <Select
+        size="xs"
+        label="Assignment"
+        data={[
+          { value: 'open', label: 'Open' },
+          { value: 'waiting', label: 'Waiting' },
+          { value: 'done', label: 'Done' },
+        ]}
+        value={assignment?.status ?? 'open'}
+        disabled={busy}
+        allowDeselect={false}
+        onChange={(v) => v && void setStatus(v)}
+        mb={10}
+      />
+      <Stack gap={6} mb={10}>
+        {notes.map((n) => (
+          <Text key={n.id} fz={13} className="pm-team-note">
+            {n.body}
+          </Text>
+        ))}
+        {notes.length === 0 && (
+          <Text fz={12} c="dimmed">
+            No internal notes yet
+          </Text>
+        )}
+      </Stack>
+      <Textarea
+        size="xs"
+        minRows={2}
+        placeholder="Add an internal note…"
+        value={note}
+        onChange={(e) => setNote(e.currentTarget.value)}
+        disabled={busy}
+      />
+      <Button size="compact-sm" mt={8} loading={busy} onClick={addNote} disabled={!note.trim()}>
+        Add note
+      </Button>
+    </div>
   );
 }
 

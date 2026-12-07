@@ -235,9 +235,12 @@ pub async fn run_rule(
             let decisions: Vec<_> = list
                 .iter()
                 .map(|s| (s.uid, automation::decide(std::slice::from_ref(&r), s)))
-                .filter(|(_, d)| d.move_to.is_some() || d.mark_read || d.star)
+                .filter(|(_, d)| {
+                    d.move_to.is_some() || d.mark_read || d.star || !d.label_ids.is_empty()
+                })
                 .collect();
             matched += decisions.len();
+            crate::routes::suite::apply_rule_labels(&state, &acc, "INBOX", &decisions).await?;
             crate::jmap::apply(&state, &acc, &decisions).await?;
             continue;
         }
@@ -275,10 +278,13 @@ pub async fn run_rule(
         let decisions: Vec<_> = list
             .iter()
             .map(|s| (s.uid, automation::decide(std::slice::from_ref(&r), s)))
-            .filter(|(_, d)| d.move_to.is_some() || d.mark_read || d.star)
+            .filter(|(_, d)| {
+                d.move_to.is_some() || d.mark_read || d.star || !d.label_ids.is_empty()
+            })
             .collect();
         matched += decisions.len();
         if !decisions.is_empty() {
+            crate::routes::suite::apply_rule_labels(&state, &acc, "INBOX", &decisions).await?;
             automation::apply(&mut sess, &decisions).await?;
         }
         imap::logout(sess).await;

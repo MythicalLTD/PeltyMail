@@ -10,7 +10,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::accounts::owned_account;
+use super::accounts::accessible_account;
 use crate::{
     auth::AuthUser,
     entities::{Identity, account, identity},
@@ -44,7 +44,7 @@ pub async fn folders(
     AuthUser { user, .. }: AuthUser,
     Path(id): Path<i32>,
 ) -> AppResult<Json<Value>> {
-    let acc = owned_account(&state, user.id, id).await?;
+    let acc = accessible_account(&state, user.id, id).await?.account;
     if mail::is_jmap(&acc) {
         return Ok(Json(
             json!({ "folders": crate::jmap::folders(&state, &acc).await? }),
@@ -117,7 +117,7 @@ pub async fn messages(
     Path(id): Path<i32>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Value>> {
-    let acc = owned_account(&state, user.id, id).await?;
+    let acc = accessible_account(&state, user.id, id).await?.account;
     let identities = account_identities(&state, acc.id).await?;
     let folder = q.folder.clone().unwrap_or_else(|| "INBOX".into());
     let page = q.page.unwrap_or(0);
@@ -176,7 +176,7 @@ pub async fn messages(
             } else {
                 let start = end.saturating_sub(size - 1).max(1);
                 let f: Vec<_> = sess
-                    .fetch(format!("{start}:{end}"), "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)")
+                    .fetch(format!("{start}:{end}"), "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.65536>)")
                     .await?
                     .try_collect()
                     .await?;
@@ -197,7 +197,7 @@ pub async fn messages(
                 (total, vec![])
             } else {
                 let f: Vec<_> = sess
-                    .uid_fetch(slice.join(","), "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)")
+                    .uid_fetch(slice.join(","), "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.65536>)")
                     .await?
                     .try_collect()
                     .await?;
@@ -289,9 +289,11 @@ pub async fn message(
     Path((id, uid)): Path<(i32, u32)>,
     Query(q): Query<FolderQuery>,
 ) -> AppResult<Json<parse::Detail>> {
-    let acc = owned_account(&state, user.id, id).await?;
+    let access = accessible_account(&state, user.id, id).await?;
+    let acc = access.account;
     let identities = account_identities(&state, acc.id).await?;
     let folder = q.folder.unwrap_or_else(|| "INBOX".into());
+    let allow_mark = access.can_write && q.mark_seen.unwrap_or(true);
     if mail::is_jmap(&acc) {
         let (raw, flags, idate) = crate::jmap::raw(&state, &acc, uid).await?;
         let was_seen = flags.seen;
@@ -309,7 +311,12 @@ pub async fn message(
                 detail.invite_status = Some(s);
             }
         }
-        if !was_seen && q.mark_seen.unwrap_or(true) {
+        if detail.disposition_notification_to.is_some() {
+            detail.mdn_status = state
+                .get_setting(&super::transfer::mdn_key(user.id, acc.id, &folder, uid))
+                .await;
+        }
+        if !was_seen && allow_mark {
             crate::jmap::mark_seen(&state, &acc, uid).await?;
             detail.summary.seen = true;
             state.events.send(
@@ -336,7 +343,12 @@ pub async fn message(
             detail.invite_status = Some(s);
         }
     }
-    if !was_seen && q.mark_seen.unwrap_or(true) {
+    if detail.disposition_notification_to.is_some() {
+        detail.mdn_status = state
+            .get_setting(&super::transfer::mdn_key(user.id, acc.id, &folder, uid))
+            .await;
+    }
+    if !was_seen && allow_mark {
         let s = sess
             .uid_store(uid.to_string(), "+FLAGS.SILENT (\\Seen)")
             .await?;
@@ -365,7 +377,7 @@ pub async fn attachment(
     Path((id, uid, index)): Path<(i32, u32, u32)>,
     Query(q): Query<AttachmentQuery>,
 ) -> AppResult<Response> {
-    let acc = owned_account(&state, user.id, id).await?;
+    let acc = accessible_account(&state, user.id, id).await?.account;
     let (raw, _, _) = load_raw(&state, &acc, q.folder.as_deref().unwrap_or("INBOX"), uid).await?;
     let (name, ct, bytes) = parse::attachment(&raw, index).ok_or(AppError::NotFound)?;
 
@@ -457,7 +469,9 @@ pub async fn action(
     if input.uids.len() > 1000 {
         return Err(AppError::bad("too many messages at once"));
     }
-    let acc = owned_account(&state, user.id, id).await?;
+    let access = accessible_account(&state, user.id, id).await?;
+    access.require_write()?;
+    let acc = access.account;
     if mail::is_jmap(&acc) {
         crate::jmap::action(
             &state,
@@ -609,7 +623,7 @@ pub fn group_threads(list: Vec<parse::Summary>) -> Vec<parse::Summary> {
 }
 
 const LIST_FETCH: &str =
-    "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)";
+    "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.65536>)";
 
 fn summaries(
     fetched: &[async_imap::types::Fetch],
@@ -660,7 +674,7 @@ pub async fn thread(
     Path((id, uid)): Path<(i32, u32)>,
     Query(q): Query<FolderQuery>,
 ) -> AppResult<Json<Vec<parse::Summary>>> {
-    let acc = owned_account(&state, user.id, id).await?;
+    let acc = accessible_account(&state, user.id, id).await?.account;
     let identities = account_identities(&state, acc.id).await?;
     let folder = q.folder.unwrap_or_else(|| "INBOX".into());
     if mail::is_jmap(&acc) {
@@ -885,7 +899,9 @@ pub async fn snooze(
     if input.uids.is_empty() || input.uids.len() > 200 {
         return Err(AppError::bad("select between 1 and 200 messages"));
     }
-    let acc = owned_account(&state, user.id, id).await?;
+    let access = accessible_account(&state, user.id, id).await?;
+    access.require_write()?;
+    let acc = access.account;
     if mail::is_jmap(&acc) {
         let mut moved = vec![];
         for uid in &input.uids {

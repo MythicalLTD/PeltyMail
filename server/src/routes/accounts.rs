@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{
     auth::AuthUser,
-    entities::{Account, Identity, account, identity},
+    entities::{Account, Identity, SharedMailbox, account, identity, shared_mailbox},
     error::{AppError, AppResult},
     mail::{
         imap::{self, Security, ServerSettings},
@@ -40,6 +40,10 @@ pub struct AccountOut {
     /// "password" | "google" | "microsoft"
     auth_type: String,
     position: i32,
+    /// True when this mailbox is shared to the caller (not owned).
+    shared: bool,
+    can_write: bool,
+    can_send: bool,
 }
 
 impl From<account::Model> for AccountOut {
@@ -61,8 +65,82 @@ impl From<account::Model> for AccountOut {
             notify: a.notify,
             auth_type: a.auth_type,
             position: a.position,
+            shared: false,
+            can_write: true,
+            can_send: true,
         }
     }
+}
+
+/// Access to an account for the current user (owner or shared membership).
+pub struct AccountAccess {
+    pub account: account::Model,
+    pub shared: bool,
+    pub can_write: bool,
+    pub can_send: bool,
+}
+
+impl AccountAccess {
+    pub fn require_write(&self) -> AppResult<()> {
+        if self.can_write {
+            Ok(())
+        } else {
+            Err(AppError::bad("this shared mailbox is read-only"))
+        }
+    }
+
+    pub fn require_send(&self) -> AppResult<()> {
+        if self.can_send {
+            Ok(())
+        } else {
+            Err(AppError::bad("you cannot send from this shared mailbox"))
+        }
+    }
+}
+
+async fn feature_shared_mail(state: &AppState) -> bool {
+    state
+        .get_setting("feature_shared_mail")
+        .await
+        .as_deref()
+        == Some("true")
+}
+
+/// Owner always has full access; otherwise check shared_mailbox membership.
+pub async fn accessible_account(
+    state: &AppState,
+    user_id: i32,
+    id: i32,
+) -> AppResult<AccountAccess> {
+    if let Ok(account) = owned_account(state, user_id, id).await {
+        return Ok(AccountAccess {
+            account,
+            shared: false,
+            can_write: true,
+            can_send: true,
+        });
+    }
+    if !feature_shared_mail(state).await {
+        return Err(AppError::NotFound);
+    }
+    let Some(s) = SharedMailbox::find()
+        .filter(shared_mailbox::Column::AccountId.eq(id))
+        .filter(shared_mailbox::Column::UserId.eq(user_id))
+        .one(&state.db)
+        .await?
+    else {
+        return Err(AppError::NotFound);
+    };
+    let account = Account::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok(AccountAccess {
+        account,
+        shared: true,
+        can_write: s.can_write,
+        can_send: s.can_send,
+    })
 }
 
 async fn next_position(state: &AppState, user_id: i32) -> AppResult<i32> {
@@ -171,7 +249,26 @@ pub async fn list(
         .order_by_asc(account::Column::Id)
         .all(&state.db)
         .await?;
-    Ok(Json(rows.into_iter().map(Into::into).collect()))
+    let mut out: Vec<AccountOut> = rows.into_iter().map(Into::into).collect();
+    if feature_shared_mail(&state).await {
+        let shares = SharedMailbox::find()
+            .filter(shared_mailbox::Column::UserId.eq(user.id))
+            .all(&state.db)
+            .await?;
+        for s in shares {
+            if out.iter().any(|a| a.id == s.account_id) {
+                continue;
+            }
+            if let Some(acc) = Account::find_by_id(s.account_id).one(&state.db).await? {
+                let mut row = AccountOut::from(acc);
+                row.shared = true;
+                row.can_write = s.can_write;
+                row.can_send = s.can_send;
+                out.push(row);
+            }
+        }
+    }
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]

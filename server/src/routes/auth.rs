@@ -28,6 +28,8 @@ pub struct Me {
     pub email: String,
     pub name: String,
     pub is_admin: bool,
+    pub admin_role: String,
+    pub permissions: Vec<String>,
     pub has_password: bool,
     pub passkeys: u64,
     pub totp_enabled: bool,
@@ -49,6 +51,8 @@ pub async fn me_of(state: &AppState, u: &user::Model) -> AppResult<Me> {
         email: u.email.clone(),
         name: u.name.clone(),
         is_admin: u.is_admin,
+        admin_role: crate::rbac::role(u).to_string(),
+        permissions: crate::rbac::permissions(&state.db, u).await?,
         has_password: u.password_hash.is_some(),
         passkeys,
         totp_enabled: u.totp_enabled,
@@ -193,6 +197,9 @@ pub async fn register(
     jar: CookieJar,
     Json(input): Json<RegisterInput>,
 ) -> AppResult<(CookieJar, Json<Me>)> {
+    if state.rate_limited("register", 20, Duration::from_secs(300)) {
+        return Err(AppError::TooManyRequests);
+    }
     if state.get_setting("allow_registration").await.as_deref() != Some("true") {
         return Err(AppError::Forbidden(
             "registration is disabled on this server".into(),
@@ -495,6 +502,9 @@ pub async fn invite_accept(
     Path(token): Path<String>,
     Json(input): Json<AcceptInvite>,
 ) -> AppResult<(CookieJar, Json<Me>)> {
+    if state.rate_limited("invite-accept", 30, Duration::from_secs(300)) {
+        return Err(AppError::TooManyRequests);
+    }
     let row = crate::system_mail::find_valid_token(&state, &token, Some(crate::system_mail::KIND_INVITE))
         .await?;
     let email = if row.email.is_empty() {

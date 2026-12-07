@@ -1,5 +1,6 @@
 # PeltyMail: docker compose up -d
 # Then open https://your-domain (push notifications and passkeys need HTTPS).
+# Production checklist: docs/enterprise.md
 services:
   peltymail:
     image: ghcr.io/mythicalltd/peltymail:latest  # or :nightly; remove "build: ." to only pull
@@ -10,8 +11,9 @@ services:
     env_file: .env
     volumes:
       - ./data:/data
+    # HEALTHCHECK is in the image (/api/ready)
 
-  # Optional: use PostgreSQL instead of the built-in SQLite.
+  # Recommended for production: PostgreSQL instead of SQLite.
   # 1. uncomment this service
   # 2. set PELTYMAIL_DATABASE_URL=postgres://peltymail:change-me@postgres/peltymail in .env
   # postgres:

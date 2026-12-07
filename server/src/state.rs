@@ -76,6 +76,7 @@ impl AppState {
     }
 
     /// Simple fixed-window limiter: max `limit` hits per `window` for a key.
+    /// In-memory and per-process only — not shared across replicas (single-tenant deploy).
     pub fn rate_limited(&self, key: &str, limit: u32, window: Duration) -> bool {
         let mut map = self.limiter.lock().unwrap();
         if map.len() > 10_000 {

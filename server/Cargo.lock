@@ -3565,7 +3565,7 @@ dependencies = [
 
 [[package]]
 name = "peltymail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "ammonia",
@@ -3587,6 +3587,7 @@ dependencies = [
  "lettre",
  "mail-parser",
  "rand 0.10.4",
+ "regex",
  "reqwest",
  "rustls",
  "sea-orm",

@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { IconArrowBackUp, IconCalendarTime, IconClockHour4, IconCloudDownload, IconInfoCircle, IconRefresh, IconRocket } from '@tabler/icons-react';
 import { api } from '../lib/api';
 import { fromRelative } from '../lib/format';
+import { useMe } from '../hooks/data';
 import { Group as RowGroup, ListRow, Sheet } from './ui';
 
 type Channel = 'stable' | 'nightly';
@@ -55,6 +56,8 @@ const ago = (iso: string) => fromRelative(Math.floor(Date.parse(iso) / 1000));
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : '');
 
 export function UpdatesSection() {
+  const { data: me } = useMe();
+  const readOnly = !me?.is_admin && !me?.permissions?.includes('server.manage');
   // While an update runs (and the server restarts) poll quickly; otherwise rarely.
   const [polling, setPolling] = useState(false);
   const { data: info, refetch } = useQuery({
@@ -162,6 +165,7 @@ export function UpdatesSection() {
 
   return (
     <>
+      <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: 'contents' }}>
       <RowGroup
         title="Updates"
         footer={
@@ -260,6 +264,7 @@ export function UpdatesSection() {
         />
       </RowGroup>
 
+      </fieldset>
       <Sheet opened={notesOpen} onClose={() => setNotesOpen(false)} title={latest?.name ?? 'Release'}>
         <Stack>
           <Text size="sm" c="dimmed">

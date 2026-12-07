@@ -1,5 +1,7 @@
 pub mod accounts;
 pub mod admin;
+pub mod audit;
+pub mod enterprise;
 pub mod auth;
 pub mod automation;
 pub mod branding;
@@ -13,17 +15,19 @@ pub mod media;
 pub mod oauth;
 pub mod passkeys;
 pub mod push;
+pub mod suite;
 pub mod transfer;
 pub mod twofa;
 pub mod update;
 
 use axum::{
     Json, Router,
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderValue, StatusCode, header},
     routing::{delete, get, post, put},
 };
-use serde_json::json;
+use sea_orm::ConnectionTrait;
+use serde_json::{Value, json};
 use tower_http::{
     compression::CompressionLayer,
     services::{ServeDir, ServeFile},
@@ -33,9 +37,28 @@ use tower_http::{
 
 use crate::state::AppState;
 
+/// Cheap liveness — process is up (used by orchestrators that only need a TCP/HTTP poke).
+async fn health() -> Json<Value> {
+    Json(json!({"ok": true}))
+}
+
+/// Readiness — DB answers and the data directory is writable.
+async fn ready(State(state): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    if state.db.execute_unprepared("SELECT 1").await.is_err() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let probe = state.cfg.data_dir.join(".ready-probe");
+    if std::fs::write(&probe, b"ok").is_err() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let _ = std::fs::remove_file(&probe);
+    Ok(Json(json!({"ok": true, "ready": true})))
+}
+
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
-        .route("/health", get(|| async { Json(json!({"ok": true})) }))
+        .route("/health", get(health))
+        .route("/ready", get(ready))
         // setup + auth
         .route("/setup/status", get(auth::status))
         .route("/setup", post(auth::setup))
@@ -127,6 +150,7 @@ pub fn router(state: AppState) -> Router {
             get(transfer::invite_ics),
         )
         .route("/accounts/{id}/messages/{uid}/rsvp", post(transfer::rsvp))
+        .route("/accounts/{id}/messages/{uid}/mdn", post(transfer::mdn))
         .route(
             "/accounts/{id}/messages/{uid}/raw",
             get(transfer::raw_message),
@@ -196,6 +220,49 @@ pub fn router(state: AppState) -> Router {
         .route("/push/devices/{id}", delete(push::delete_device))
         .route("/push/test", post(push::test))
         .route("/events", get(events::stream))
+        // suite: calendar, search, labels, vacation, pgp, ai, team
+        .route("/features", get(suite::features))
+        .route("/calendars", get(suite::list_calendars).post(suite::create_calendar))
+        .route(
+            "/calendars/{id}",
+            put(suite::update_calendar).delete(suite::delete_calendar),
+        )
+        .route("/calendars/{id}/events", get(suite::list_events).post(suite::create_event))
+        .route("/calendars/{id}/sync", post(suite::sync_calendar))
+        .route("/events/{id}", put(suite::update_event).delete(suite::delete_event))
+        .route(
+            "/contact-sources",
+            get(suite::list_contact_sources).post(suite::create_contact_source),
+        )
+        .route("/contact-sources/{id}/sync", post(suite::sync_contact_source))
+        .route("/search", get(suite::search_mail))
+        .route(
+            "/saved-searches",
+            get(suite::list_saved_searches).post(suite::create_saved_search),
+        )
+        .route("/saved-searches/{id}", delete(suite::delete_saved_search))
+        .route("/labels", get(suite::list_labels).post(suite::create_label))
+        .route("/labels/{id}", delete(suite::delete_label))
+        .route("/accounts/{id}/labels/apply", post(suite::apply_label))
+        .route(
+            "/accounts/{id}/vacation",
+            get(suite::get_vacation).put(suite::put_vacation),
+        )
+        .route("/pgp/keys", get(suite::list_pgp_keys).put(suite::put_pgp_key))
+        .route("/pgp/keys/lookup", get(suite::lookup_pgp_key))
+        .route("/pgp/keys/{id}", delete(suite::delete_pgp_key))
+        .route("/ai/settings", get(suite::get_ai_settings))
+        .route("/ai/opt-in", put(suite::put_ai_opt_in))
+        .route("/ai/complete", post(suite::ai_complete))
+        .route("/shared-mailboxes", get(suite::list_my_shared))
+        .route(
+            "/accounts/{id}/messages/{uid}/assignment",
+            get(suite::get_assignment).put(suite::put_assignment),
+        )
+        .route(
+            "/accounts/{id}/messages/{uid}/notes",
+            get(suite::list_notes).post(suite::create_note),
+        )
         // public branding assets (no auth — login / PWA / SEO)
         .route("/branding/{kind}", get(branding::get_asset))
         // admin
@@ -203,6 +270,12 @@ pub fn router(state: AppState) -> Router {
             "/admin/settings",
             get(admin::get_settings).put(admin::put_settings),
         )
+        .route("/admin/ai", put(suite::put_ai_settings))
+        .route(
+            "/admin/shared-mailboxes",
+            get(suite::list_shared_admin).post(suite::create_shared),
+        )
+        .route("/admin/shared-mailboxes/{id}", delete(suite::delete_shared))
         .route(
             "/admin/branding/{kind}",
             put(branding::put_asset)
@@ -246,8 +319,14 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/update/apply", post(update::apply))
         .route("/admin/update/rollback", post(update::rollback))
         .route("/admin/restart", post(update::restart))
+        .route("/admin/audit", get(audit::list))
+        .route("/admin/roles", get(enterprise::roles).post(enterprise::create_role))
+        .route("/admin/users/{id}/role", put(enterprise::assign_role))
+        .route("/admin/users/{id}/avatar", get(media::admin_user_avatar))
+        .route("/admin/sso", get(enterprise::sso).put(enterprise::save_sso))
         .nest("/v1", v1())
         .fallback(|| async { crate::error::AppError::NotFound })
+        .layer(axum::middleware::from_fn_with_state(state.clone(), audit::record))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

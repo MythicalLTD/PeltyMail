@@ -37,6 +37,23 @@ pub struct Conditions {
     /// substring of the subject
     pub subject: Option<String>,
     pub has_attachment: Option<bool>,
+    /// substring of the body excerpt (falls back to list preview)
+    pub body: Option<String>,
+    /// substring of the List-Id header
+    pub list_id: Option<String>,
+    /// header name to match (e.g. "List-Id"); value matched via `header_contains`
+    pub header_name: Option<String>,
+    /// substring that must appear in `header_name`
+    pub header_contains: Option<String>,
+    /// message size (bytes) must be greater than this
+    pub size_gt: Option<u32>,
+    /// addressed only to one of the user's identities (single To, empty Cc)
+    pub to_me_only: Option<bool>,
+    /// Regex matched against subject, body excerpt, and/or from (see `regex_field`).
+    /// Invalid patterns never match (fail closed).
+    pub regex: Option<String>,
+    /// "subject" | "body" | "from" | "any" (default)
+    pub regex_field: Option<String>,
 }
 
 fn yes() -> bool {
@@ -53,6 +70,9 @@ pub struct Actions {
     /// "never" | "always"; absent = normal behaviour
     pub notify: Option<String>,
     pub webhook_id: Option<i32>,
+    /// PeltyMail label ids to apply (add-only).
+    #[serde(default)]
+    pub label_ids: Vec<i32>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -62,6 +82,7 @@ pub struct Decision {
     pub star: bool,
     pub notify: Option<String>,
     pub webhooks: Vec<i32>,
+    pub label_ids: Vec<i32>,
 }
 
 fn contains(hay: &str, needle: &str) -> bool {
@@ -78,6 +99,66 @@ fn recipients(s: &Summary) -> Vec<String> {
         v.push(m.address.to_lowercase());
     }
     v
+}
+
+fn header_value(s: &Summary, name: &str) -> Option<String> {
+    let key = name.trim().to_ascii_lowercase();
+    if let Some(v) = s.headers.get(&key) {
+        return Some(v.clone());
+    }
+    if key == "list-id" {
+        return s.list_id.clone();
+    }
+    None
+}
+
+fn to_me_only(s: &Summary) -> bool {
+    let Some(me) = s.identity.as_ref() else {
+        return false;
+    };
+    if s.to.len() != 1 || !s.cc.is_empty() {
+        return false;
+    }
+    s.to.first()
+        .is_some_and(|a| a.address.eq_ignore_ascii_case(&me.address))
+}
+
+fn body_text(s: &Summary) -> &str {
+    if !s.body_excerpt.is_empty() {
+        s.body_excerpt.as_str()
+    } else {
+        s.preview.as_str()
+    }
+}
+
+fn regex_matches(pattern: &str, field: Option<&str>, s: &Summary) -> bool {
+    let Ok(re) = regex::RegexBuilder::new(pattern.trim())
+        .case_insensitive(true)
+        .size_limit(1 << 20)
+        .dfa_size_limit(1 << 20)
+        .build()
+    else {
+        return false; // invalid pattern never fires
+    };
+    let from = s.from.as_ref().map(|a| {
+        format!(
+            "{} {}",
+            a.name.as_deref().unwrap_or(""),
+            a.address
+        )
+    });
+    let body = body_text(s);
+    let field = field.unwrap_or("any").trim().to_ascii_lowercase();
+    match field.as_str() {
+        "subject" => re.is_match(&s.subject),
+        "body" => re.is_match(body),
+        "from" => from.as_deref().is_some_and(|f| re.is_match(f)),
+        _ => {
+            re.is_match(&s.subject)
+                || re.is_match(body)
+                || from.as_deref().is_some_and(|f| re.is_match(f))
+        }
+    }
 }
 
 pub fn condition_matches(c: &Conditions, s: &Summary) -> bool {
@@ -102,6 +183,32 @@ pub fn condition_matches(c: &Conditions, s: &Summary) -> bool {
     }
     if let Some(a) = c.has_attachment {
         checks.push(s.has_attachments == a);
+    }
+    if let Some(b) = c.body.as_deref().filter(|t| !t.trim().is_empty()) {
+        checks.push(contains(body_text(s), b));
+    }
+    if let Some(lid) = c.list_id.as_deref().filter(|t| !t.trim().is_empty()) {
+        checks.push(s.list_id.as_deref().is_some_and(|v| contains(v, lid)));
+    }
+    if let Some(name) = c.header_name.as_deref().filter(|t| !t.trim().is_empty()) {
+        let needle = c.header_contains.as_deref().unwrap_or("").trim();
+        let hit = header_value(s, name).is_some_and(|v| {
+            if needle.is_empty() {
+                !v.is_empty()
+            } else {
+                contains(&v, needle)
+            }
+        });
+        checks.push(hit);
+    }
+    if let Some(min) = c.size_gt {
+        checks.push(s.size > min);
+    }
+    if let Some(want) = c.to_me_only {
+        checks.push(to_me_only(s) == want);
+    }
+    if let Some(pat) = c.regex.as_deref().filter(|t| !t.trim().is_empty()) {
+        checks.push(regex_matches(pat, c.regex_field.as_deref(), s));
     }
     if checks.is_empty() {
         return false; // a rule without conditions never fires
@@ -140,6 +247,11 @@ pub fn decide(rules: &[rule::Model], s: &Summary) -> Decision {
         if let Some(w) = a.webhook_id {
             if !d.webhooks.contains(&w) {
                 d.webhooks.push(w);
+            }
+        }
+        for id in a.label_ids {
+            if id > 0 && !d.label_ids.contains(&id) {
+                d.label_ids.push(id);
             }
         }
     }
@@ -267,10 +379,16 @@ pub async fn process_new(
         .await?;
 
     let decisions: Vec<(u32, Decision)> = list.iter().map(|s| (s.uid, decide(&rules, s))).collect();
-    if decisions
-        .iter()
-        .any(|(_, d)| d.mark_read || d.star || d.move_to.is_some())
-    {
+    let needs_apply = decisions.iter().any(|(_, d)| {
+        d.mark_read || d.star || d.move_to.is_some() || !d.label_ids.is_empty()
+    });
+    if needs_apply {
+        // Labels before move so INBOX UIDs still match.
+        if let Err(e) =
+            crate::routes::suite::apply_rule_labels(state, acc, "INBOX", &decisions).await
+        {
+            tracing::warn!("account {}: applying rule labels failed: {e}", acc.id);
+        }
         let res = match applier {
             Applier::Imap(sess) => apply(sess, &decisions).await.map(|_| ()),
             Applier::Jmap => crate::jmap::apply(state, acc, &decisions).await,
@@ -555,11 +673,14 @@ mod tests {
                 address: to.into(),
             }),
             preview: String::new(),
+            body_excerpt: String::new(),
             message_id: None,
             thread_root: None,
             thread_count: 1,
             account_id: None,
             folder: None,
+            list_id: None,
+            headers: Default::default(),
         }
     }
 
@@ -589,7 +710,7 @@ mod tests {
             from: from.map(Into::into),
             to: to.map(Into::into),
             subject: subject.map(Into::into),
-            has_attachment: None,
+            ..Default::default()
         };
         assert!(condition_matches(&c(Some("stripe"), None, None, true), &m));
         assert!(condition_matches(
@@ -616,6 +737,56 @@ mod tests {
             !condition_matches(&Conditions::default(), &m),
             "empty rule never fires"
         );
+
+        let mut rich = m.clone();
+        rich.preview = "Invoice total $42 due Friday".into();
+        rich.list_id = Some("<news.stripe.com>".into());
+        rich.size = 50_000;
+        assert!(condition_matches(
+            &Conditions {
+                match_all: true,
+                body: Some("invoice".into()),
+                list_id: Some("stripe.com".into()),
+                size_gt: Some(10_000),
+                to_me_only: Some(true),
+                ..Default::default()
+            },
+            &rich
+        ));
+        assert!(condition_matches(
+            &Conditions {
+                match_all: true,
+                header_name: Some("List-Id".into()),
+                header_contains: Some("news.stripe".into()),
+                ..Default::default()
+            },
+            &rich
+        ));
+        assert!(!condition_matches(
+            &Conditions {
+                match_all: true,
+                size_gt: Some(100_000),
+                ..Default::default()
+            },
+            &rich
+        ));
+        assert!(condition_matches(
+            &Conditions {
+                match_all: true,
+                regex: Some(r"invoice\s+total".into()),
+                regex_field: Some("body".into()),
+                ..Default::default()
+            },
+            &rich
+        ));
+        assert!(!condition_matches(
+            &Conditions {
+                match_all: true,
+                regex: Some(r"(unclosed".into()),
+                ..Default::default()
+            },
+            &rich
+        ));
     }
 
     #[test]
@@ -662,9 +833,47 @@ mod tests {
                 mark_read: true,
                 star: true,
                 notify: Some("never".into()),
-                webhooks: vec![7]
+                webhooks: vec![7],
+                label_ids: vec![],
             }
         );
+    }
+
+    #[test]
+    fn decisions_merge_label_ids() {
+        let m = mail("a@b.com", "me@x.com", "Hi");
+        let rules = vec![
+            r(
+                1,
+                0,
+                Conditions {
+                    match_all: true,
+                    from: Some("a@b.com".into()),
+                    ..Default::default()
+                },
+                Actions {
+                    label_ids: vec![3, 5],
+                    ..Default::default()
+                },
+            ),
+            r(
+                2,
+                1,
+                Conditions {
+                    match_all: true,
+                    subject: Some("Hi".into()),
+                    ..Default::default()
+                },
+                Actions {
+                    label_ids: vec![5, 9],
+                    mark_read: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+        let d = decide(&rules, &m);
+        assert_eq!(d.label_ids, vec![3, 5, 9]);
+        assert!(d.mark_read);
     }
 
     #[test]

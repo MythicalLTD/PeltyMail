@@ -1,18 +1,22 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, FileButton, Group, Menu, Stack, TagsInput, Text, TextInput, UnstyledButton } from '@mantine/core';
+import { Button, Checkbox, FileButton, Group, Menu, Stack, TagsInput, Text, TextInput, UnstyledButton } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RichTextEditor } from '@mantine/tiptap';
 import { useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
-import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconPaperclip, IconTemplate, IconTrash, IconX } from '@tabler/icons-react';
-import { stripHtml, useTemplates } from '../pages/Automation';
-import { api, type Detail, type Identity, type SendInput } from '../lib/api';
+import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconLock, IconPencilPlus, IconPaperclip, IconTemplate, IconTrash, IconUsers, IconX } from '@tabler/icons-react';
+import { stripHtml, useTemplates } from '../hooks/automation';
+import { api, type ContactInfo, type Detail, type Identity, type SendInput } from '../lib/api';
 import { addrFull, escapeHtml, fullDate, htmlToText, humanSize } from '../lib/format';
 import { useAccounts, useContacts, useIdentities, usePrefs } from '../hooks/data';
+import { buildPgpMimeEncrypted, encryptText, loadLocalKey, signAndEncrypt, signText } from '../lib/pgp';
+import { mailMerge } from '../lib/suiteExtras';
 import { ListRow, Sheet, SuccessCheck, IdentityMark } from './ui';
+
+const MERGE_CAP = 50;
 
 type Mode = 'new' | 'reply' | 'replyAll' | 'forward' | 'draft' | 'restore';
 
@@ -23,6 +27,11 @@ export interface ComposeOptions {
   /** reply/forward source, or the draft being continued */
   message?: Detail;
   to?: string[];
+  /** Prefill for share-target / mail-merge starters */
+  subject?: string;
+  bodyHtml?: string;
+  bodyText?: string;
+  attachments?: FileItem[];
   /** 'restore': content returned by "Undo send" */
   restore?: SendInput;
 }
@@ -207,7 +216,10 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
 
   const initial = useMemo(() => {
     if (r) return { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, html: r.html || htmlFromText(r.text) };
-    if (!m) return { to: opts.to ?? [], cc: [] as string[], bcc: [] as string[], subject: '', html: '' };
+    if (!m) {
+      const html = opts.bodyHtml || (opts.bodyText ? htmlFromText(opts.bodyText) : '');
+      return { to: opts.to ?? [], cc: [] as string[], bcc: [] as string[], subject: opts.subject ?? '', html };
+    }
     if (opts.mode === 'draft')
       return { to: m.to.map(addrFull), cc: m.cc.map(addrFull), bcc: m.bcc.map(addrFull), subject: m.subject, html: m.html || htmlFromText(m.text || '') };
     const replyTarget = (m.reply_to.length ? m.reply_to : m.from ? [m.from] : []).map(addrFull);
@@ -226,17 +238,39 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   const [showCc, setShowCc] = useState(initial.cc.length + initial.bcc.length > 0);
   const [subject, setSubject] = useState(initial.subject);
   const [files, setFiles] = useState<FileItem[]>(
-    r ? r.attachments.map((a) => ({ filename: a.filename, content_type: a.content_type, data: a.data, size: base64Size(a.data) })) : [],
+    r
+      ? r.attachments.map((a) => ({ filename: a.filename, content_type: a.content_type || 'application/octet-stream', data: a.data, size: base64Size(a.data) }))
+      : opts.attachments
+        ? opts.attachments.map((a) => ({ ...a, content_type: a.content_type || 'application/octet-stream' }))
+        : [],
   );
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState<{ scheduled?: Date } | null>(null);
   const [picker, setPicker] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeIds, setMergeIds] = useState<number[]>([]);
+  const [mergeFilter, setMergeFilter] = useState('');
   const [customOpen, setCustomOpen] = useState(false);
   const [customAt, setCustomAt] = useState(() => toLocalInput(new Date(Date.now() + 3600_000)));
   const [draftId, setDraftId] = useState<string | undefined>(r?.draft_id || (opts.mode === 'draft' ? m?.draft_id || undefined : undefined));
   const [draftState, setDraftState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [edits, setEdits] = useState(0);
+  const [encrypt, setEncrypt] = useState(false);
+  const [sign, setSign] = useState(false);
   const savedVersion = useRef(0);
+  const primaryTo = to[0]?.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0]?.toLowerCase() ?? '';
+  const { data: features } = useQuery({
+    queryKey: ['features'],
+    queryFn: () => api.get<{ pgp?: boolean }>('/features'),
+    staleTime: 60_000,
+  });
+  const { data: recipientKey } = useQuery({
+    queryKey: ['pgp-lookup', primaryTo],
+    queryFn: () =>
+      api.get<{ email: string; armored: string } | null>(`/pgp/keys/lookup?email=${encodeURIComponent(primaryTo)}`),
+    enabled: !!primaryTo && !!features?.pgp,
+    staleTime: 30_000,
+  });
 
   // threading headers survive undo/draft round trips
   const threadRef = useRef<Pick<SendInput, 'in_reply_to' | 'references' | 'reply'>>(
@@ -336,7 +370,14 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
       setDraftId(res.draft_id);
       savedVersion.current = version;
       setDraftState('saved');
-    } catch {
+    } catch (e) {
+      const { isOfflineError, enqueueCompose } = await import('../lib/offline');
+      if (isOfflineError(e)) {
+        await enqueueCompose('draft', body);
+        savedVersion.current = version;
+        setDraftState('saved');
+        return;
+      }
       setDraftState('idle');
     }
   };
@@ -370,7 +411,36 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     if (identity.wildcard && !localPart.trim()) return notifications.show({ message: 'Type the address to send from.' });
     if (to.length + cc.length + bcc.length === 0) return notifications.show({ message: 'Add at least one recipient.' });
     if (at && at.getTime() < Date.now() + 60_000) return notifications.show({ message: 'Pick a time at least a minute from now.' });
+    if (encrypt && !recipientKey?.armored) {
+      return notifications.show({ message: 'No public key for the first To recipient. Save their key under Encryption, or turn Encrypt off.' });
+    }
+    if ((encrypt || sign) && !loadLocalKey()) {
+      return notifications.show({ message: 'Create a PGP key under Settings → Encryption first.' });
+    }
     const body = buildBody()!;
+    if (encrypt || sign) {
+      try {
+        const plain = body.text;
+        if (encrypt && recipientKey?.armored) {
+          const armored = sign
+            ? await signAndEncrypt(plain, recipientKey.armored)
+            : await encryptText(plain, recipientKey.armored);
+          const mime = buildPgpMimeEncrypted(armored);
+          body.text = 'This message is OpenPGP/MIME encrypted.';
+          body.html = undefined;
+          body.attachments = [];
+          body.mime_content_type = mime.contentType;
+          body.mime_body = mime.body;
+        } else if (sign) {
+          body.text = await signText(plain);
+          body.html = undefined;
+          body.mime_content_type = undefined;
+          body.mime_body = undefined;
+        }
+      } catch (e) {
+        return notifications.show({ color: 'red', message: (e as Error).message || 'OpenPGP failed' });
+      }
+    }
     if (at) body.send_at = Math.floor(at.getTime() / 1000);
     setSending(true);
     try {
@@ -407,6 +477,14 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
       setSent({ scheduled: res.scheduled ? at : undefined });
       setTimeout(onClose, 1500);
     } catch (e) {
+      const { isOfflineError, enqueueCompose } = await import('../lib/offline');
+      if (isOfflineError(e) && !at) {
+        await enqueueCompose('send', body);
+        savedVersion.current = edits;
+        notifications.show({ message: 'Will send when online' });
+        onClose();
+        return;
+      }
       notifications.show({ title: 'Not sent', message: (e as Error).message, autoClose: 10000 });
     } finally {
       setSending(false);
@@ -414,6 +492,88 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   };
 
   useHotkeys([['mod+Enter', () => !sending && send()]], [], true);
+
+  const mergeContacts = useMemo(() => {
+    const q = mergeFilter.trim().toLowerCase();
+    const list = !q
+      ? contacts
+      : contacts.filter(
+          (c) => c.email.toLowerCase().includes(q) || (c.name || '').toLowerCase().includes(q),
+        );
+    return list.slice(0, 200);
+  }, [contacts, mergeFilter]);
+
+  const toggleMerge = (id: number) => {
+    setMergeIds((cur) => {
+      if (cur.includes(id)) return cur.filter((x) => x !== id);
+      if (cur.length >= MERGE_CAP) {
+        notifications.show({ message: `Mail merge is limited to ${MERGE_CAP} contacts` });
+        return cur;
+      }
+      return [...cur, id];
+    });
+  };
+
+  const sendMerge = async () => {
+    if (!identity) return notifications.show({ message: 'Choose who to send from.' });
+    if (identity.wildcard && !localPart.trim()) return notifications.show({ message: 'Type the address to send from.' });
+    if (encrypt || sign) return notifications.show({ message: 'Turn off Encrypt/Sign before mail merge.' });
+    const selected = contacts.filter((c) => mergeIds.includes(c.id));
+    if (selected.length === 0) return notifications.show({ message: 'Pick at least one contact.' });
+    const base = buildBody();
+    if (!base) return;
+    setMergeOpen(false);
+    setSending(true);
+    const { setBatchSendActivity, isOfflineError, enqueueCompose } = await import('../lib/offline');
+    setBatchSendActivity({ done: 0, total: selected.length, label: 'Mail merge' });
+    let ok = 0;
+    let failed = 0;
+    try {
+      for (let i = 0; i < selected.length; i++) {
+        const c = selected[i]!;
+        const vars = { name: c.name || c.email.split('@')[0] || '', email: c.email };
+        const body: SendInput = {
+          ...base,
+          to: [c.name ? `${c.name} <${c.email}>` : c.email],
+          cc: [],
+          bcc: [],
+          subject: mailMerge(base.subject, vars),
+          text: mailMerge(base.text, vars),
+          html: base.html ? mailMerge(base.html, vars) : undefined,
+          draft_id: i === 0 ? base.draft_id : undefined,
+        };
+        try {
+          if (!navigator.onLine) {
+            await enqueueCompose('send', body);
+          } else {
+            await api.post('/send', body);
+          }
+          ok += 1;
+        } catch (e) {
+          if (isOfflineError(e)) {
+            await enqueueCompose('send', body);
+            ok += 1;
+          } else {
+            failed += 1;
+          }
+        }
+        setBatchSendActivity({ done: i + 1, total: selected.length, label: 'Mail merge' });
+      }
+      savedVersion.current = edits;
+      qc.invalidateQueries({ queryKey: ['messages'] });
+      qc.invalidateQueries({ queryKey: ['outbox'] });
+      notifications.show({
+        message:
+          failed === 0
+            ? `Sent ${ok} personalized message${ok === 1 ? '' : 's'}`
+            : `Sent ${ok}, failed ${failed}`,
+      });
+      onClose();
+    } finally {
+      setBatchSendActivity(null);
+      setSending(false);
+    }
+  };
 
   const suggestions = useMemo(() => contacts.map((c) => (c.name ? `${c.name} <${c.email}>` : c.email)), [contacts]);
   const recipientProps = {
@@ -593,8 +753,47 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                     >
                       Save as template
                     </Menu.Item>
+                    <Menu.Divider />
+                    <Menu.Item
+                      leftSection={<IconUsers size={16} />}
+                      onClick={() => {
+                        setMergeIds([]);
+                        setMergeFilter('');
+                        setMergeOpen(true);
+                      }}
+                    >
+                      Mail merge…
+                    </Menu.Item>
                   </Menu.Dropdown>
                 </Menu>
+                {features?.pgp !== false && (
+                  <>
+                    <button
+                      type="button"
+                      className="pm-compose-icon"
+                      aria-label="Sign with OpenPGP"
+                      title={loadLocalKey() ? 'Sign with your PGP key' : 'Sign (create a key under Encryption)'}
+                      aria-pressed={sign}
+                      data-active={sign || undefined}
+                      onClick={() => setSign((v) => !v)}
+                      style={sign ? { color: 'var(--mantine-color-teal-6)' } : undefined}
+                    >
+                      <IconPencilPlus size={18} stroke={1.75} />
+                    </button>
+                    <button
+                      type="button"
+                      className="pm-compose-icon"
+                      aria-label="Encrypt with OpenPGP"
+                      title={recipientKey ? 'Encrypt for first To recipient (PGP/MIME)' : 'Encrypt (needs recipient public key)'}
+                      aria-pressed={encrypt}
+                      data-active={encrypt || undefined}
+                      onClick={() => setEncrypt((v) => !v)}
+                      style={encrypt ? { color: 'var(--mantine-color-teal-6)' } : undefined}
+                    >
+                      <IconLock size={18} stroke={1.75} />
+                    </button>
+                  </>
+                )}
                 <button type="button" className="pm-compose-icon" onClick={discard} aria-label="Discard draft" title="Discard draft">
                   <IconTrash size={18} stroke={1.75} />
                 </button>
@@ -643,6 +842,58 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
             }}
           >
             Schedule
+          </Button>
+        </Stack>
+      </Sheet>
+      <Sheet opened={mergeOpen} onClose={() => setMergeOpen(false)} title="Mail merge" size="auto" width={440}>
+        <Stack>
+          <Text fz={13} c="dimmed">
+            Uses {'{{name}}'} and {'{{email}}'} in the subject and body. Each contact gets their own message.
+          </Text>
+          <TextInput
+            placeholder="Filter contacts"
+            value={mergeFilter}
+            onChange={(e) => setMergeFilter(e.currentTarget.value)}
+          />
+          <Group gap="xs">
+            <Button
+              variant="subtle"
+              size="compact-sm"
+              onClick={() =>
+                setMergeIds(
+                  mergeContacts.slice(0, MERGE_CAP).map((c) => c.id),
+                )
+              }
+            >
+              Select visible
+            </Button>
+            <Button variant="subtle" size="compact-sm" onClick={() => setMergeIds([])}>
+              Clear
+            </Button>
+            <Text fz={12} c="dimmed" ml="auto">
+              {mergeIds.length} selected
+            </Text>
+          </Group>
+          <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none', maxHeight: 320, overflow: 'auto' }}>
+            {mergeContacts.length === 0 ? (
+              <Text fz={14} c="dimmed" p="md">
+                No contacts yet. Send mail once or add people in Contacts.
+              </Text>
+            ) : (
+              mergeContacts.map((c: ContactInfo) => (
+                <ListRow
+                  key={c.id}
+                  title={c.name || c.email}
+                  subtitle={c.name ? c.email : undefined}
+                  chevron={false}
+                  onClick={() => toggleMerge(c.id)}
+                  right={<Checkbox checked={mergeIds.includes(c.id)} readOnly tabIndex={-1} />}
+                />
+              ))
+            )}
+          </div>
+          <Button size="lg" fullWidth leftSection={<IconUsers size={18} />} loading={sending} onClick={sendMerge} disabled={mergeIds.length === 0}>
+            Send {mergeIds.length || ''} personalized
           </Button>
         </Stack>
       </Sheet>

@@ -189,8 +189,30 @@ impl FromRequestParts<AppState> for AdminUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let u = <AuthUser as FromRequestParts<AppState>>::from_request_parts(parts, state).await?;
-        if !u.user.is_admin {
-            return Err(AppError::Forbidden("admin only".into()));
+        let path = parts.extensions.get::<axum::extract::OriginalUri>()
+            .map(|uri| uri.0.path()).unwrap_or(parts.uri.path());
+        let read = matches!(parts.method.as_str(), "GET" | "HEAD");
+        let is_settings = path.strip_prefix("/api").unwrap_or(path).trim_end_matches('/') == "/admin/settings";
+        if is_settings && crate::rbac::permissions(&state.db, &u.user).await?.iter().any(|p| p == "branding.manage") {
+            // Shared settings payloads are checked field-by-field by the update handler.
+        } else {
+            crate::rbac::require(&state.db, &u.user, crate::rbac::required(path, read)).await?;
+        }
+        // Delegated administrators cannot change credentials, sessions or profiles of privileged users.
+        if !read && !u.user.is_admin {
+            let path = path.strip_prefix("/api").unwrap_or(path);
+            if let Some(id) = path.strip_prefix("/admin/invites/").and_then(|p| p.split('/').next()).and_then(|s| s.parse::<i32>().ok()) {
+                let invitation = crate::entities::Invite::find_by_id(id).one(&state.db).await?.ok_or(AppError::NotFound)?;
+                if invitation.is_admin {
+                    return Err(AppError::Forbidden("only administrators can manage administrator invitations".into()));
+                }
+            }
+            if let Some(id) = path.strip_prefix("/admin/users/").and_then(|p| p.split('/').next()).and_then(|s| s.parse::<i32>().ok()) {
+                let target = User::find_by_id(id).one(&state.db).await?.ok_or(AppError::NotFound)?;
+                if target.is_admin || target.admin_role != "member" {
+                    return Err(AppError::Forbidden("only an administrator can modify privileged accounts".into()));
+                }
+            }
         }
         Ok(AdminUser(u.user))
     }
@@ -316,6 +338,7 @@ fn path_allowed_during_2fa_setup(path: &str) -> bool {
             | "/auth/2fa/setup/confirm"
             | "/auth/2fa/disable"
             | "/auth/2fa/backup-codes"
+            | "/auth/logins"
             | "/passkeys"
             | "/passkeys/register/start"
             | "/passkeys/register/finish"
@@ -331,6 +354,7 @@ fn path_allowed_during_2fa_setup(path: &str) -> bool {
             | "/push/key"
             | "/events"
     ) || p.starts_with("/auth/sessions/")
+        || p.starts_with("/auth/logins/")
         || p.starts_with("/passkeys/")
         || p.starts_with("/admin/")
 }

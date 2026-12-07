@@ -12,6 +12,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 use crate::{
     auth::{self, AuthUser},
@@ -33,7 +34,7 @@ pub struct LoginProvider {
     name: String,
 }
 
-pub async fn providers(State(state): State<AppState>) -> Json<Value> {
+pub async fn providers(State(state): State<AppState>) -> AppResult<Json<Value>> {
     let c = &state.cfg;
     let mut link = vec![];
     if c.google.is_some() {
@@ -67,7 +68,9 @@ pub async fn providers(State(state): State<AppState>) -> Json<Value> {
             name: o.name.clone(),
         });
     }
-    Json(json!({ "link": link, "login": login }))
+    let policy = super::enterprise::policy(&state).await?;
+    login.retain(|p| policy.enabled.iter().any(|id| id == p.id));
+    Ok(Json(json!({ "link": link, "login": login })))
 }
 
 // ------------------------------------------------------------------- start
@@ -97,7 +100,11 @@ pub async fn start(
     Query(q): Query<StartQuery>,
     user: Option<AuthUser>,
 ) -> AppResult<Redirect> {
+    if state.rate_limited("oauth-start", 60, Duration::from_secs(60)) {
+        return Err(AppError::TooManyRequests);
+    }
     let provider = ProviderId::parse(&provider)?;
+    super::enterprise::check_provider(&state, provider, &q.purpose).await?;
     let user_id = match q.purpose {
         Purpose::Login => None,
         Purpose::Link | Purpose::Connect => Some(user.ok_or(AppError::Unauthorized)?.user.id),
@@ -177,8 +184,15 @@ pub async fn callback(
     };
 
     let result = async {
+        super::enterprise::check_provider(&state, pending.provider, &pending.purpose).await?;
         let tokens = oauth::exchange_code(&state, &pending, &code).await?;
         let who = oauth::identity(&state, &pending, &tokens).await?;
+        if pending.purpose != Purpose::Link {
+            let policy = super::enterprise::policy(&state).await?;
+            if !super::enterprise::domain_allowed(&policy.allowed_domains, who.email.as_deref(), who.email_verified) {
+                return Err(AppError::Forbidden("your verified email domain is not allowed by the SSO policy".into()));
+            }
+        }
         match pending.purpose {
             Purpose::Link => link_mailbox(&state, &pending, tokens, who)
                 .await
@@ -412,9 +426,9 @@ async fn login(state: &AppState, p: &Pending, who: oauth::Identity) -> AppResult
             return Ok(u.id);
         }
     }
-    let registration_open =
-        state.get_setting("allow_registration").await.as_deref() == Some("true");
-    if !(state.cfg.sso_auto_register || registration_open) {
+    let registration_open = state.get_setting("allow_registration").await.as_deref() == Some("true")
+        && state.get_setting("invite_only").await.as_deref() != Some("true");
+    if !(super::enterprise::policy(state).await?.auto_register || registration_open) {
         return Err(AppError::Forbidden(
             "No PeltyMail account is connected to this login. Sign in with your password or passkey and connect it in Settings → Security.".into(),
         ));

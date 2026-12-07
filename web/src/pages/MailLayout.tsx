@@ -53,6 +53,24 @@ export function MailLayout() {
 
   useEffect(() => {
     if (search.get('compose') === '1') compose({ mode: 'new', accountId });
+    if (search.get('share') === '1') {
+      void (async () => {
+        const { takePendingShare, shareToCompose } = await import('../lib/shareTarget');
+        const pending = await takePendingShare();
+        if (!pending) {
+          compose({ mode: 'new', accountId });
+          return;
+        }
+        const { subject, bodyText } = shareToCompose(pending);
+        compose({
+          mode: 'new',
+          accountId,
+          subject,
+          bodyText,
+          attachments: pending.files,
+        });
+      })();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

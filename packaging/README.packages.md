@@ -19,7 +19,17 @@ your configuration and data.
 | `peltymail.service` | systemd unit, runs as user `peltymail` |
 
 After changing the configuration: `sudo systemctl restart peltymail`.
-Back up `/var/lib/peltymail/secret.key` — without it encrypted data cannot be read.
+Back up `/var/lib/peltymail` (especially `secret.key`) — without the key, sealed mailbox credentials cannot be read. Use the repo scripts:
+
+```sh
+PELTYMAIL_DATA_DIR=/var/lib/peltymail sudo -E ./scripts/backup.sh /var/backups/peltymail-$(date +%F).tar.gz
+# restore (stop the service first):
+sudo systemctl stop peltymail
+PELTYMAIL_DATA_DIR=/var/lib/peltymail sudo -E ./scripts/restore.sh /var/backups/peltymail-YYYY-MM-DD.tar.gz
+sudo systemctl start peltymail
+```
+
+For Postgres, set `PELTYMAIL_DATABASE_URL` so `backup.sh` / `restore.sh` also run `pg_dump` / `psql`. See [docs/enterprise.md](../docs/enterprise.md).
 
 ## Upgrades
 

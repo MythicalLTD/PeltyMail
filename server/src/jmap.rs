@@ -455,6 +455,9 @@ fn summarize(e: &Value, uid: u32, identities: &[identity::Model]) -> Summary {
     );
     if let Some(p) = e["preview"].as_str() {
         s.preview = p.chars().take(160).collect();
+        if s.body_excerpt.is_empty() {
+            s.body_excerpt = p.to_string();
+        }
     }
     if e["hasAttachment"].as_bool() == Some(true) {
         s.has_attachments = true;
@@ -564,6 +567,19 @@ pub async fn raw(
     let e = get_one(&c, &id, &["id", "blobId", "keywords", "receivedAt"]).await?;
     let blob = e["blobId"].as_str().ok_or(AppError::NotFound)?;
     Ok((c.download(blob).await?, flags(&e["keywords"]), received(&e)))
+}
+
+/// Patch email keywords / mailboxIds from a pre-built Email/set update map.
+pub async fn set_keywords(
+    state: &AppState,
+    acc: &account::Model,
+    update: serde_json::Map<String, Value>,
+) -> AppResult<()> {
+    if update.is_empty() {
+        return Ok(());
+    }
+    let c = client(state, acc).await?;
+    set(&c, update, vec![]).await
 }
 
 async fn set(
@@ -770,7 +786,12 @@ pub async fn import(
         .ok_or_else(|| upstream("import returned no id"))
 }
 
-pub async fn send(state: &AppState, acc: &account::Model, msg: &lettre::Message) -> AppResult<()> {
+pub async fn send_raw(
+    state: &AppState,
+    acc: &account::Model,
+    msg: &lettre::Message,
+    raw: &[u8],
+) -> AppResult<()> {
     let c = client(state, acc).await?;
     if !c.can_submit {
         return Err(AppError::bad(
@@ -787,8 +808,7 @@ pub async fn send(state: &AppState, acc: &account::Model, msg: &lettre::Message)
         .iter()
         .map(|a| json!({"email": a.to_string()}))
         .collect();
-    let raw = msg.formatted();
-    let email_id = import(state, acc, "sent", raw, &["$seen"], None).await?;
+    let email_id = import(state, acc, "sent", raw.to_vec(), &["$seen"], None).await?;
     // the identity whose address matches the sender (or the domain wildcard); else the first one
     let r = c
         .call(vec![(

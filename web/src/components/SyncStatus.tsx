@@ -1,12 +1,12 @@
 import { useSyncExternalStore } from 'react';
-import { IconCloudDownload, IconRefresh } from '@tabler/icons-react';
-import { getSyncActivity, subscribeSyncActivity } from '../lib/offline';
+import { IconCloudDownload, IconRefresh, IconSend } from '@tabler/icons-react';
+import { getOutboxActivity, getSyncActivity, subscribeOutboxActivity, subscribeSyncActivity } from '../lib/offline';
 import { getServerSync, subscribeServerSync } from '../lib/syncProgress';
 import type { Account } from '../lib/api';
 
 interface Line {
   key: string;
-  icon: 'sync' | 'download';
+  icon: 'sync' | 'download' | 'outbox';
   label: string;
   detail: string;
   done: number;
@@ -28,6 +28,7 @@ function folderName(path: string): string {
 export function SyncStatus({ accounts }: { accounts: Account[] }) {
   const server = useSyncExternalStore(subscribeServerSync, getServerSync, getServerSync);
   const offline = useSyncExternalStore(subscribeSyncActivity, getSyncActivity, getSyncActivity);
+  const outbox = useSyncExternalStore(subscribeOutboxActivity, getOutboxActivity, getOutboxActivity);
   const email = (id: number) => accounts.find((a) => a.id === id)?.email ?? 'mailbox';
 
   const lines: Line[] = server.map((s) => ({
@@ -51,13 +52,25 @@ export function SyncStatus({ accounts }: { accounts: Account[] }) {
       indeterminate: lists,
     });
   }
+  if (outbox) {
+    const base = outbox.label || 'Sending queued mail';
+    lines.push({
+      key: 'outbox',
+      icon: 'outbox',
+      label: `${base} ${outbox.done.toLocaleString()} of ${outbox.total.toLocaleString()}`,
+      detail: outbox.label ? 'Mail merge' : 'Offline compose',
+      done: outbox.done,
+      total: outbox.total,
+      indeterminate: outbox.total === 0,
+    });
+  }
   if (!lines.length) return null;
 
   return (
     <div className="pm-sync" role="status" aria-live="polite">
       {lines.map((l) => {
         const pct = l.total > 0 ? Math.min(100, Math.floor((l.done / l.total) * 100)) : 0;
-        const Icon = l.icon === 'sync' ? IconRefresh : IconCloudDownload;
+        const Icon = l.icon === 'sync' ? IconRefresh : l.icon === 'outbox' ? IconSend : IconCloudDownload;
         return (
           <div key={l.key} className="pm-sync-item">
             <div className="pm-sync-row">

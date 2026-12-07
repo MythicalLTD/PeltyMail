@@ -31,6 +31,8 @@ import {
   IconShieldLock,
   IconSun,
   IconTrash,
+  IconCalendar,
+  IconAddressBook,
 } from '@tabler/icons-react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { api, type Account, type Folder } from '../lib/api';
@@ -41,7 +43,8 @@ import { keys, useAccounts, useFolders, useIdentities, useMe, useOutbox, usePref
 import { applyLook } from './Backdrop';
 import { useCompose } from './Compose';
 import { ContextMenu, useContextMenu } from './ContextMenu';
-import { ListRow, Logo, Sheet, IdentityMark, SelfAvatar } from './ui';
+import { Logo } from './Logo';
+import { ListRow, Sheet, IdentityMark, SelfAvatar } from './ui';
 import { PushCard, usePushState } from './PushCard';
 import { getOfflineStatus, subscribeOfflineStatus, type OfflineStatus } from '../lib/offline';
 import { enablePush } from '../lib/push';
@@ -246,6 +249,7 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
           </UnstyledButton>
           <UnstyledButton className="pm-account-title" onClick={toggle} aria-expanded={!collapsed}>
             {account.name}
+            {account.shared ? <span className="pm-account-shared">Shared</span> : null}
           </UnstyledButton>
           {collapsed && unread > 0 ? <span className="pm-count">{unread}</span> : null}
         </div>
@@ -400,7 +404,7 @@ function UserMenu() {
         <Menu.Item leftSection={<IconSettings size={16} />} onClick={() => navigate('/settings')}>
           Settings
         </Menu.Item>
-        {me?.is_admin && (
+        {(me?.is_admin || !!me?.permissions?.length) && (
           <Menu.Item leftSection={<IconShieldLock size={16} />} onClick={() => navigate('/admin')}>
             Admin
           </Menu.Item>
@@ -465,6 +469,14 @@ export function Sidebar() {
           ))}
         </Stack>
         <Stack gap={1} mt={10}>
+          <button className="pm-navitem" data-active={location.pathname === '/calendar'} onClick={() => navigate('/calendar')}>
+            <IconCalendar size={17} stroke={1.6} />
+            Calendar
+          </button>
+          <button className="pm-navitem" data-active={location.pathname === '/contacts'} onClick={() => navigate('/contacts')}>
+            <IconAddressBook size={17} stroke={1.6} />
+            Contacts
+          </button>
           <button className="pm-navitem" data-active={location.pathname === '/outbox'} onClick={() => navigate('/outbox')}>
             <IconClock size={17} stroke={1.6} />
             Scheduled
@@ -616,7 +628,7 @@ export function TopBar({ onFolders, searchMode }: { onFolders?: () => void; sear
 
 const PROMO_KEY = LOCAL.promoDismissed;
 
-/** Dismissible card at the top of the inbox (turn on notifications / install on iPhone). */
+/** Dismissible card: notifications, iOS home screen, or browser “Install app” (PWA). */
 export function PromoCard() {
   const { state, refresh } = usePushState();
   const { data: prefs } = usePrefs();
@@ -628,9 +640,27 @@ export function PromoCard() {
       return false;
     }
   });
+  const [installEvt, setInstallEvt] = useState<{ prompt: () => Promise<void> } | null>(null);
   const dismissed = localDismissed || !!prefs?.dismissed?.includes(DISMISS.promo);
   const [busy, setBusy] = useState(false);
-  if (dismissed || !state || !['off', 'ios-needs-install'].includes(state)) return null;
+  const standalone = typeof window !== 'undefined' && (window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone);
+
+  useEffect(() => {
+    const onBip = (e: Event) => {
+      e.preventDefault();
+      const ev = e as Event & { prompt: () => Promise<void> };
+      setInstallEvt({ prompt: () => ev.prompt() });
+    };
+    window.addEventListener('beforeinstallprompt', onBip);
+    return () => window.removeEventListener('beforeinstallprompt', onBip);
+  }, []);
+
+  if (dismissed) return null;
+  const ios = state === 'ios-needs-install';
+  const showPush = state === 'off';
+  const showInstall = !standalone && (!!installEvt || ios);
+  if (!showPush && !showInstall) return null;
+
   const close = () => {
     setDismissed(true);
     writeLocal(PROMO_KEY, '1');
@@ -638,7 +668,6 @@ export function PromoCard() {
     list.add(DISMISS.promo);
     void savePrefs({ dismissed: [...list] }).catch(() => {});
   };
-  const ios = state === 'ios-needs-install';
   const turnOn = async () => {
     setBusy(true);
     try {
@@ -651,24 +680,39 @@ export function PromoCard() {
       refresh();
     }
   };
+  const install = async () => {
+    if (!installEvt) return;
+    setBusy(true);
+    try {
+      await installEvt.prompt();
+      setInstallEvt(null);
+      close();
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="pm-promo pm-rise">
       <span className="pm-promo-art" aria-hidden>
-        {ios ? <IconShare2 size={20} stroke={1.75} /> : <IconBell size={20} stroke={1.75} />}
+        {ios || installEvt ? <IconShare2 size={20} stroke={1.75} /> : <IconBell size={20} stroke={1.75} />}
       </span>
       <div style={{ flex: 1, minWidth: 0 }}>
         <Text fz={15} fw={600} lh="20px" truncate>
-          {ios ? 'Add to Home Screen' : 'Get notified'}
+          {ios ? 'Add to Home Screen' : installEvt ? 'Install app' : 'Get notified'}
         </Text>
         <Text fz={13} c="dimmed" lh="18px" truncate>
-          {ios ? 'Share → Add to Home Screen' : 'New mail on this device'}
+          {ios ? 'Share → Add to Home Screen' : installEvt ? 'Install as a PWA on this device' : 'New mail on this device'}
         </Text>
       </div>
-      {!ios && (
+      {installEvt && !ios ? (
+        <Button size="xs" radius="xl" loading={busy} onClick={install}>
+          Install
+        </Button>
+      ) : showPush ? (
         <Button size="xs" radius="xl" loading={busy} onClick={turnOn}>
           Turn on
         </Button>
-      )}
+      ) : null}
       <button className="pm-promo-close" onClick={close} aria-label="Dismiss">
         <IconX size={16} />
       </button>
@@ -680,11 +724,11 @@ export function PromoCard() {
 
 /** Page frame for non-mail pages: sidebar on desktop, tab bar on phones. */
 /** One-line status when the network is down or mail is served from the sealed device cache. */
-export function OfflineBanner() {
+export function OfflineBanner({ context = 'mail' }: { context?: 'mail' | 'admin' }) {
   const [status, setStatus] = useState<OfflineStatus>(() => getOfflineStatus());
   useEffect(() => subscribeOfflineStatus(setStatus), []);
-  if (status.online && !status.fromCache) return null;
-  const label = !status.online ? (status.fromCache ? 'Offline · cached' : 'Offline') : 'Showing cached mail';
+  if (status.online && (context === 'admin' || !status.fromCache)) return null;
+  const label = context === 'admin' ? 'Offline · reconnect to manage this server' : !status.online ? (status.fromCache ? 'Offline · cached' : 'Offline') : 'Showing cached mail';
   return (
     <div className="pm-offline-banner" role="status">
       {label}
@@ -762,6 +806,7 @@ function FolderGroup({ account, showName, onPick }: { account: Account; showName
           </UnstyledButton>
           <UnstyledButton className="pm-account-title" onClick={toggle} aria-expanded={!collapsed}>
             {account.name}
+            {account.shared ? <span className="pm-account-shared">Shared</span> : null}
           </UnstyledButton>
           {collapsed && unread > 0 ? <span className="pm-count">{unread}</span> : null}
         </div>

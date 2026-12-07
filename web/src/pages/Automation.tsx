@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { ActionIcon, Button, Code, CopyButton, FileButton, Group, SegmentedControl, Select, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
+import { ActionIcon, Button, Code, CopyButton, FileButton, Group, MultiSelect, SegmentedControl, Select, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,6 +18,7 @@ import {
   IconWebhook,
 } from '@tabler/icons-react';
 import { api, type ContactInfo, type Rule, type RuleActions, type RuleConditions, type Template, type Webhook } from '../lib/api';
+import { stripHtml, useRules, useTemplates, useWebhooks } from '../hooks/automation';
 import { useAccounts, useContacts, useFolders } from '../hooks/data';
 import { Avatar, EmptyState, Group as RowGroup, ListRow, Sheet } from '../components/ui';
 import { useAppName } from '../lib/brand';
@@ -26,9 +27,7 @@ type PageComp = ComponentType<{ title: string; back?: boolean; action?: ReactNod
 
 const err = (e: unknown) => notifications.show({ message: (e as Error).message });
 
-export const useRules = () => useQuery({ queryKey: ['rules'], queryFn: () => api.get<Rule[]>('/rules') });
-export const useTemplates = () => useQuery({ queryKey: ['templates'], queryFn: () => api.get<Template[]>('/templates'), staleTime: 60_000 });
-export const useWebhooks = () => useQuery({ queryKey: ['webhooks'], queryFn: () => api.get<Webhook[]>('/webhooks') });
+export { useRules, useTemplates, useWebhooks, stripHtml } from '../hooks/automation';
 
 function AddButton({ onClick, label }: { onClick: () => void; label: string }) {
   return (
@@ -40,13 +39,28 @@ function AddButton({ onClick, label }: { onClick: () => void; label: string }) {
 
 // ================================================================== rules
 
-export function describeRule(r: Rule): string {
+export function describeRule(r: Rule, labels: { id: number; name: string }[] = []): string {
   const c = r.conditions;
   const parts: string[] = [];
   if (c.from) parts.push(`from “${c.from}”`);
   if (c.to) parts.push(`to ${c.to}`);
   if (c.subject) parts.push(`subject has “${c.subject}”`);
   if (c.has_attachment) parts.push('has attachments');
+  if (c.body) parts.push(`body has “${c.body}”`);
+  if (c.list_id) parts.push(`List-Id has “${c.list_id}”`);
+  if (c.header_name) {
+    parts.push(
+      c.header_contains
+        ? `header ${c.header_name} has “${c.header_contains}”`
+        : `has header ${c.header_name}`,
+    );
+  }
+  if (c.size_gt) parts.push(`larger than ${Math.round(c.size_gt / 1024)} KB`);
+  if (c.to_me_only) parts.push('to me only');
+  if (c.regex) {
+    const field = c.regex_field && c.regex_field !== 'any' ? ` in ${c.regex_field}` : '';
+    parts.push(`regex /${c.regex}/${field}`);
+  }
   const a = r.actions;
   const acts: string[] = [];
   if (a.move_to) acts.push(`move to ${a.move_to}`);
@@ -55,11 +69,19 @@ export function describeRule(r: Rule): string {
   if (a.notify === 'never') acts.push('no notification');
   if (a.notify === 'always') acts.push('always notify');
   if (a.webhook_id) acts.push('webhook');
-  return `${parts.join(c.match_all ? ' and ' : ' or ')} → ${acts.join(', ')}`;
+  if (a.label_ids?.length) {
+    const names = a.label_ids.map((id) => labels.find((l) => l.id === id)?.name ?? `#${id}`);
+    acts.push(`label ${names.join(', ')}`);
+  }
+  return `${parts.join(c.match_all ? ' and ' : ' or ')} → ${acts.join(', ') || 'no actions'}`;
 }
 
 export function RulesPage({ Page }: { Page: PageComp }) {
   const { data: rules = [] } = useRules();
+  const { data: labels = [] } = useQuery({
+    queryKey: ['labels'],
+    queryFn: () => api.get<{ id: number; name: string; color: string; keyword: string }[]>('/labels'),
+  });
   const qc = useQueryClient();
   const [editing, setEditing] = useState<Rule | 'new' | null>(null);
 
@@ -92,7 +114,7 @@ export function RulesPage({ Page }: { Page: PageComp }) {
                   {!r.enabled && <Text span c="dimmed" fz={13}> · off</Text>}
                 </>
               }
-              subtitle={describeRule(r)}
+              subtitle={describeRule(r, labels)}
               onClick={() => setEditing(r)}
               chevron={false}
               right={
@@ -110,13 +132,23 @@ export function RulesPage({ Page }: { Page: PageComp }) {
         </RowGroup>
       )}
       <Sheet opened={editing !== null} onClose={() => setEditing(null)} title={editing === 'new' ? 'New rule' : 'Edit rule'}>
-        {editing !== null && <RuleForm rule={editing === 'new' ? undefined : editing} onDone={() => setEditing(null)} />}
+        {editing !== null && (
+          <RuleForm rule={editing === 'new' ? undefined : editing} labels={labels} onDone={() => setEditing(null)} />
+        )}
       </Sheet>
     </Page>
   );
 }
 
-function RuleForm({ rule, onDone }: { rule?: Rule; onDone: () => void }) {
+function RuleForm({
+  rule,
+  labels,
+  onDone,
+}: {
+  rule?: Rule;
+  labels: { id: number; name: string }[];
+  onDone: () => void;
+}) {
   const qc = useQueryClient();
   const { data: accounts = [] } = useAccounts();
   const { data: hooks = [] } = useWebhooks();
@@ -124,7 +156,7 @@ function RuleForm({ rule, onDone }: { rule?: Rule; onDone: () => void }) {
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
   const [accountId, setAccountId] = useState<string>(rule?.account_id ? String(rule.account_id) : 'all');
   const [c, setC] = useState<RuleConditions>(rule?.conditions ?? { match_all: true });
-  const [a, setA] = useState<RuleActions>(rule?.actions ?? { mark_read: false, star: false });
+  const [a, setA] = useState<RuleActions>(rule?.actions ?? { mark_read: false, star: false, label_ids: [] });
   const [busy, setBusy] = useState(false);
   const folderAccount = accountId === 'all' ? accounts[0]?.id : Number(accountId);
   const { data: folders = [] } = useFolders(folderAccount);
@@ -202,7 +234,54 @@ function RuleForm({ rule, onDone }: { rule?: Rule; onDone: () => void }) {
         onChange={(e) => setC({ ...c, to: e.currentTarget.value || null })}
       />
       <TextInput label="Subject contains" placeholder="invoice" value={c.subject ?? ''} onChange={(e) => setC({ ...c, subject: e.currentTarget.value || null })} />
+      <TextInput label="Body contains" placeholder="unsubscribe" value={c.body ?? ''} onChange={(e) => setC({ ...c, body: e.currentTarget.value || null })} />
+      <TextInput label="List-Id contains" placeholder="news.example.com" value={c.list_id ?? ''} onChange={(e) => setC({ ...c, list_id: e.currentTarget.value || null })} />
+      <Group grow align="flex-end">
+        <TextInput
+          label="Header"
+          placeholder="List-Id"
+          value={c.header_name ?? ''}
+          onChange={(e) => setC({ ...c, header_name: e.currentTarget.value || null })}
+        />
+        <TextInput
+          label="Header contains"
+          placeholder="optional value"
+          value={c.header_contains ?? ''}
+          onChange={(e) => setC({ ...c, header_contains: e.currentTarget.value || null })}
+        />
+      </Group>
+      <TextInput
+        label="Larger than (KB)"
+        type="number"
+        min={0}
+        placeholder="e.g. 500"
+        value={c.size_gt != null ? String(Math.round(c.size_gt / 1024)) : ''}
+        onChange={(e) => {
+          const n = Number(e.currentTarget.value);
+          setC({ ...c, size_gt: Number.isFinite(n) && n > 0 ? Math.round(n * 1024) : null });
+        }}
+      />
       <Switch label="Has attachments" checked={!!c.has_attachment} onChange={(e) => setC({ ...c, has_attachment: e.currentTarget.checked ? true : null })} />
+      <Switch label="Sent only to me" checked={!!c.to_me_only} onChange={(e) => setC({ ...c, to_me_only: e.currentTarget.checked ? true : null })} />
+      <TextInput
+        label="Regex"
+        placeholder="invoice\s+\d+"
+        description="Invalid patterns never match. Case-insensitive."
+        value={c.regex ?? ''}
+        onChange={(e) => setC({ ...c, regex: e.currentTarget.value || null })}
+      />
+      <Select
+        label="Regex field"
+        allowDeselect={false}
+        value={c.regex_field ?? 'any'}
+        onChange={(v) => setC({ ...c, regex_field: !v || v === 'any' ? null : v })}
+        data={[
+          { value: 'any', label: 'Subject, body, or from' },
+          { value: 'subject', label: 'Subject only' },
+          { value: 'body', label: 'Body text' },
+          { value: 'from', label: 'From only' },
+        ]}
+      />
 
       <Text className="pm-eyebrow" mt={4}>
         Then
@@ -210,6 +289,17 @@ function RuleForm({ rule, onDone }: { rule?: Rule; onDone: () => void }) {
       <Select label="Move to folder" searchable value={a.move_to ?? ''} onChange={(v) => setA({ ...a, move_to: v || null })} data={folderOptions} />
       <Switch label="Mark as read" checked={a.mark_read} onChange={(e) => setA({ ...a, mark_read: e.currentTarget.checked })} />
       <Switch label="Star it" checked={a.star} onChange={(e) => setA({ ...a, star: e.currentTarget.checked })} />
+      {labels.length > 0 && (
+        <MultiSelect
+          label="Apply labels"
+          description="Add-only — matching mail gets these labels"
+          searchable
+          clearable
+          data={labels.map((l) => ({ value: String(l.id), label: l.name }))}
+          value={(a.label_ids ?? []).map(String)}
+          onChange={(vals) => setA({ ...a, label_ids: vals.map(Number).filter((n) => n > 0) })}
+        />
+      )}
       <Text fz={14} fw={500}>
         Notification
       </Text>
@@ -282,7 +372,6 @@ export function TemplatesPage({ Page }: { Page: PageComp }) {
   );
 }
 
-export const stripHtml = (h: string) => new DOMParser().parseFromString(h, 'text/html').body.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 const textToHtml = (t: string) =>
   t
     .split(/\n{2,}/)

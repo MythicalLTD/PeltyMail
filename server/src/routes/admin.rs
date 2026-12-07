@@ -9,7 +9,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use crate::{
     auth::AdminUser,
@@ -39,6 +39,10 @@ pub async fn get_settings(State(state): State<AppState>, AdminUser(me): AdminUse
         "allow_registration": state.get_setting("allow_registration").await.as_deref() == Some("true"),
         "invite_only": state.get_setting("invite_only").await.as_deref() == Some("true"),
         "require_2fa": state.get_setting("require_2fa").await.as_deref() == Some("true"),
+        "feature_calendar": state.get_setting("feature_calendar").await.as_deref() != Some("false"),
+        "feature_ai": state.get_setting("feature_ai").await.as_deref() == Some("true"),
+        "feature_pgp": state.get_setting("feature_pgp").await.as_deref() != Some("false"),
+        "feature_shared_mail": state.get_setting("feature_shared_mail").await.as_deref() == Some("true"),
         "system_mail_account_id": system_mail_account_id,
         "my_accounts": my_accounts,
         "app_name": brand.app_name,
@@ -61,6 +65,14 @@ pub struct SettingsInput {
     invite_only: bool,
     #[serde(default)]
     require_2fa: bool,
+    #[serde(default)]
+    feature_calendar: Option<bool>,
+    #[serde(default)]
+    feature_ai: Option<bool>,
+    #[serde(default)]
+    feature_pgp: Option<bool>,
+    #[serde(default)]
+    feature_shared_mail: Option<bool>,
     /// When present in JSON (including null), updates the mailbox used for invites.
     #[serde(default)]
     system_mail_account_id: Option<i32>,
@@ -81,6 +93,23 @@ pub async fn put_settings(
     AdminUser(me): AdminUser,
     Json(input): Json<SettingsInput>,
 ) -> AppResult<Json<Value>> {
+    if state.rate_limited(&format!("admin-settings:{}", me.id), 60, Duration::from_secs(60)) {
+        return Err(AppError::TooManyRequests);
+    }
+    let grants = crate::rbac::permissions(&state.db, &me).await?;
+    let can_access = grants.iter().any(|p| p == "access.manage");
+    if input.app_name.is_some() || input.short_name.is_some() || input.description.is_some() || input.accent.is_some() {
+        crate::rbac::require(&state.db, &me, "branding.manage").await?;
+    }
+    if !can_access {
+        let current_allow = state.get_setting("allow_registration").await.as_deref() == Some("true");
+        let current_invite = state.get_setting("invite_only").await.as_deref() == Some("true");
+        let current_2fa = state.get_setting("require_2fa").await.as_deref() == Some("true");
+        if input.allow_registration != current_allow || input.invite_only != current_invite || input.require_2fa != current_2fa || input.set_system_mail {
+            return Err(AppError::Forbidden("missing permission: access.manage".into()));
+        }
+    }
+    if can_access {
     state
         .set_setting(
             "allow_registration",
@@ -103,6 +132,18 @@ pub async fn put_settings(
             if input.require_2fa { "true" } else { "false" },
         )
         .await?;
+    for (key, val) in [
+        ("feature_calendar", input.feature_calendar),
+        ("feature_ai", input.feature_ai),
+        ("feature_pgp", input.feature_pgp),
+        ("feature_shared_mail", input.feature_shared_mail),
+    ] {
+        if let Some(v) = val {
+            state
+                .set_setting(key, if v { "true" } else { "false" })
+                .await?;
+        }
+    }
 
     if input.set_system_mail {
         match input.system_mail_account_id {
@@ -124,6 +165,7 @@ pub async fn put_settings(
         }
     }
 
+    }
     if let Some(name) = input.app_name {
         let name = branding::validate_app_name(&name)?;
         branding::set_or_clear(&state, KEY_APP_NAME, &name).await?;
@@ -155,6 +197,8 @@ pub struct UserOut {
     email: String,
     name: String,
     is_admin: bool,
+    admin_role: String,
+    avatar: Option<i64>,
     accounts: i64,
     email_verified: bool,
     created_at: chrono::DateTime<chrono::Utc>,
@@ -166,6 +210,8 @@ fn user_out(u: &user::Model, accounts: i64) -> UserOut {
         email: u.email.clone(),
         name: u.name.clone(),
         is_admin: u.is_admin,
+        admin_role: crate::rbac::role(u).to_string(),
+        avatar: crate::media::version(&crate::media::user_avatar(u.id)),
         accounts,
         email_verified: u.email_verified_at.is_some(),
         created_at: u.created_at,
@@ -352,6 +398,7 @@ pub async fn patch_user(
         am.name = Set(name.to_string());
     }
     if let Some(is_admin) = input.is_admin {
+        if !me.is_admin { return Err(AppError::Forbidden("only administrators can change roles".into())); }
         if id == me.id && !is_admin {
             return Err(AppError::bad("you cannot remove your own admin role"));
         }
@@ -388,9 +435,10 @@ pub struct NewUser {
 
 pub async fn create_user(
     State(state): State<AppState>,
-    _a: AdminUser,
+    AdminUser(me): AdminUser,
     Json(input): Json<NewUser>,
 ) -> AppResult<Json<UserOut>> {
+    if input.is_admin && !me.is_admin { return Err(AppError::Forbidden("only administrators can create administrators".into())); }
     let u = super::auth::create_user_admin(
         &state,
         &input.name,
@@ -562,6 +610,10 @@ pub async fn create_invite(
     AdminUser(me): AdminUser,
     Json(input): Json<NewInvite>,
 ) -> AppResult<Json<Value>> {
+    if state.rate_limited(&format!("admin-invite:{}", me.id), 30, Duration::from_secs(300)) {
+        return Err(AppError::TooManyRequests);
+    }
+    if input.is_admin && !me.is_admin { return Err(AppError::Forbidden("only administrators can invite administrators".into())); }
     let email_raw = input.email.trim().to_lowercase();
     let email = if email_raw.is_empty() {
         String::new()
@@ -721,6 +773,8 @@ pub async fn resend_user_invite(
         attachments: vec![],
         send_at: None,
         draft_id: None,
+        mime_content_type: None,
+        mime_body: None,
     };
     crate::outbox::deliver(&state, acc.user_id, &input).await?;
     Ok(Json(json!({ "ok": true })))

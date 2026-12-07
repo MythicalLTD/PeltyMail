@@ -119,12 +119,23 @@ pub fn mail_servers(cfg: &Config, p: ProviderId) -> MailServers {
     }
 }
 
+/// Microsoft Graph delegated scopes for calendar + contacts (separate audience from IMAP).
+pub const MS_GRAPH_SCOPES: &str =
+    "offline_access https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite";
+
 fn scopes(p: ProviderId, purpose: &Purpose, cfg: &Config) -> String {
     let link = *purpose == Purpose::Link;
     match p {
-        ProviderId::Google if link => "openid email profile https://mail.google.com/".into(),
+        // Mail + Calendar + People write so one mailbox link powers suite sync and push-back
+        // (re-consent once for accounts that linked under the older read-only scopes).
+        ProviderId::Google if link => {
+            "openid email profile https://mail.google.com/ https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts".into()
+        }
         ProviderId::Microsoft if link => {
-            "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send".into()
+            format!(
+                "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send {}",
+                MS_GRAPH_SCOPES
+            )
         }
         ProviderId::Google | ProviderId::Microsoft => "openid email profile".into(),
         ProviderId::Github => "read:user user:email".into(),
@@ -472,10 +483,29 @@ static REFRESH_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Returns a valid access token for an OAuth mailbox, refreshing it when it is about to expire.
 pub async fn access_token(state: &AppState, acc: &account::Model) -> AppResult<String> {
+    refresh_access(state, acc, None).await
+}
+
+/// Access token for Microsoft Graph (calendar/contacts). Google reuses the mailbox token.
+pub async fn graph_access_token(state: &AppState, acc: &account::Model) -> AppResult<String> {
+    match ProviderId::parse(&acc.auth_type) {
+        Ok(ProviderId::Microsoft) => refresh_access(state, acc, Some(MS_GRAPH_SCOPES)).await,
+        Ok(ProviderId::Google) => access_token(state, acc).await,
+        _ => Err(AppError::bad("link a Google or Microsoft mailbox first")),
+    }
+}
+
+async fn refresh_access(
+    state: &AppState,
+    acc: &account::Model,
+    scope_override: Option<&str>,
+) -> AppResult<String> {
+    // Graph tokens must not reuse the cached IMAP access token (different audience).
+    let use_cache = scope_override.is_none();
     let fresh = |a: &account::Model| {
         a.oauth_access.is_some() && a.oauth_expires.unwrap_or(0) > Utc::now().timestamp() + 90
     };
-    if fresh(acc) {
+    if use_cache && fresh(acc) {
         return Ok(state
             .cipher
             .decrypt(acc.oauth_access.as_deref().unwrap_or_default())?);
@@ -486,7 +516,7 @@ pub async fn access_token(state: &AppState, acc: &account::Model) -> AppResult<S
         .one(&state.db)
         .await?
         .ok_or(AppError::NotFound)?;
-    if fresh(&acc) {
+    if use_cache && fresh(&acc) {
         return Ok(state
             .cipher
             .decrypt(acc.oauth_access.as_deref().unwrap_or_default())?);
@@ -500,17 +530,37 @@ pub async fn access_token(state: &AppState, acc: &account::Model) -> AppResult<S
         .transpose()?
         .ok_or_else(|| AppError::upstream("this account needs to be reconnected"))?;
     let ep = endpoints(state, provider).await?;
-    let tokens = token_request(
-        &ep,
-        &[("grant_type", "refresh_token"), ("refresh_token", &refresh)],
-    )
-    .await
+    let tokens = if let Some(scope) = scope_override {
+        token_request(
+            &ep,
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refresh),
+                ("scope", scope),
+            ],
+        )
+        .await
+    } else {
+        token_request(
+            &ep,
+            &[("grant_type", "refresh_token"), ("refresh_token", &refresh)],
+        )
+        .await
+    }
     .map_err(|e| {
         AppError::upstream(format!(
-            "{e}. Reconnect the account in Settings → Accounts."
+            "{e}. Reconnect the account in Settings → Accounts (calendar/contacts need a fresh consent)."
         ))
     })?;
-    store_tokens(state, acc, &tokens).await?;
+    // Only persist the mailbox token cache for the default (mail) refresh.
+    if use_cache {
+        store_tokens(state, acc, &tokens).await?;
+    } else if let Some(r) = &tokens.refresh_token {
+        // Provider may rotate the refresh token even on a scoped Graph refresh.
+        let mut am = acc.into_active_model();
+        am.oauth_refresh = Set(Some(state.cipher.encrypt(r)?));
+        am.update(&state.db).await?;
+    }
     Ok(tokens.access_token)
 }
 

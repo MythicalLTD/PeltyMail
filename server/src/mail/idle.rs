@@ -180,7 +180,7 @@ async fn check_new(
     let fetched: Vec<_> = sess
         .uid_fetch(
             batch.join(","),
-            "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)",
+            "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.65536>)",
         )
         .await?
         .try_collect()
@@ -207,12 +207,19 @@ async fn check_new(
         state,
         acc,
         crate::automation::Applier::Imap(sess),
-        summaries,
+        summaries.clone(),
         new.len(),
     )
     .await
     {
         tracing::warn!("account {}: automation failed: {e}", acc.id);
+    }
+    for s in &summaries {
+        if let Some(from) = s.from.as_ref().map(|a| a.address.as_str()) {
+            if let Err(e) = crate::routes::suite::maybe_vacation_reply(state, acc, from).await {
+                tracing::debug!("vacation reply skipped: {e}");
+            }
+        }
     }
 
     // (mail that rules moved elsewhere is picked up by the next full pass)

@@ -1,7 +1,43 @@
-/* PeltyMail service worker: push notifications, notification clicks, app badge, offline shell. */
-const CACHE = 'peltymail-shell-v5';
+/* PeltyMail service worker: push notifications, notification clicks, app badge, offline shell, share target. */
+const CACHE = 'peltymail-shell-v6';
+const SHARE_CACHE = 'peltymail-share-v1';
+const SHARE_KEY = '/__pending_share';
 const SHELL = ['/', '/icons/icon-192.png', '/icons/badge-96.png', '/brand/logo-mono-dark.png', '/brand/logo-mono-light.png'];
 const CF_JUNK = /\/cdn-cgi\/zaraz\/|rocket-loader/i;
+
+function bufToB64(buf) {
+  const u8 = new Uint8Array(buf);
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < u8.length; i += chunk) {
+    s += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+  }
+  return btoa(s);
+}
+
+async function storeSharePayload(formData) {
+  const files = [];
+  for (const entry of formData.getAll('files')) {
+    if (!(entry instanceof File) || !entry.size) continue;
+    // Cap a single shared attachment at 8 MB so we don't blow IDB/cache.
+    if (entry.size > 8 * 1024 * 1024) continue;
+    const data = bufToB64(await entry.arrayBuffer());
+    files.push({
+      filename: entry.name || 'shared',
+      content_type: entry.type || 'application/octet-stream',
+      data,
+      size: entry.size,
+    });
+  }
+  const payload = {
+    title: String(formData.get('title') || ''),
+    text: String(formData.get('text') || ''),
+    url: String(formData.get('url') || ''),
+    files,
+  };
+  const cache = await caches.open(SHARE_CACHE);
+  await cache.put(SHARE_KEY, new Response(JSON.stringify(payload), { headers: { 'content-type': 'application/json' } }));
+}
 
 function blockedScript() {
   // new Response every time — a body can only be read once
@@ -52,6 +88,22 @@ self.addEventListener('fetch', (event) => {
   // Cloudflare Zaraz + Rocket Loader: drop at the SW so they never run
   if (url.origin === self.location.origin && CF_JUNK.test(url.pathname + url.search)) {
     event.respondWith(blockedScript());
+    return;
+  }
+
+  // Web Share Target: stash multipart payload, then open Compose.
+  if (url.origin === self.location.origin && url.pathname === '/share' && req.method === 'POST') {
+    event.respondWith(
+      (async () => {
+        try {
+          const formData = await req.formData();
+          await storeSharePayload(formData);
+        } catch (e) {
+          /* still redirect so the app opens */
+        }
+        return Response.redirect('/?share=1', 303);
+      })(),
+    );
     return;
   }
 

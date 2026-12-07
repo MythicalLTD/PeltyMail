@@ -1,4 +1,39 @@
 //! Database entities (SeaORM). The same schema runs on SQLite and PostgreSQL.
+pub mod custom_role {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "custom_roles")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        #[sea_orm(unique)]
+        pub name: String,
+        pub description: String,
+        #[sea_orm(column_type = "Text")]
+        pub permissions: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod audit_log {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "audit_logs")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub actor_id: i32,
+        pub actor_email: String,
+        pub method: String,
+        pub path: String,
+        pub status: Option<i32>,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
 
 pub mod user {
     use sea_orm::entity::prelude::*;
@@ -13,6 +48,7 @@ pub mod user {
         pub name: String,
         pub password_hash: Option<String>,
         pub is_admin: bool,
+        pub admin_role: String,
         /// Stable random id handed to authenticators for passkeys.
         pub webauthn_id: String,
         pub created_at: DateTimeUtc,
@@ -324,6 +360,14 @@ pub mod contact {
         pub name: Option<String>,
         pub times: i32,
         pub last_used: i64,
+        pub phone: Option<String>,
+        pub org: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub notes: Option<String>,
+        pub avatar_url: Option<String>,
+        pub source: String,
+        pub external_id: Option<String>,
+        pub source_id: Option<i32>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -445,8 +489,264 @@ pub mod message_index {
         pub flagged: bool,
         #[sea_orm(column_type = "Text")]
         pub data: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub search_text: Option<String>,
+        pub msg_date: Option<i64>,
+        pub has_attachment: bool,
+        pub from_addr: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub to_addrs: Option<String>,
     }
 
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod calendar {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "calendars")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        pub name: String,
+        pub color: String,
+        pub source: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub external_url: Option<String>,
+        pub external_id: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub sync_token: Option<String>,
+        pub account_id: Option<i32>,
+        pub auth_user: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub auth_pass: Option<String>,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod event {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "events")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub calendar_id: i32,
+        pub uid: String,
+        pub summary: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub description: Option<String>,
+        pub location: Option<String>,
+        pub start_at: i64,
+        pub end_at: i64,
+        pub all_day: bool,
+        pub tzid: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub rrule: Option<String>,
+        #[sea_orm(column_type = "Text")]
+        pub attendees: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub raw_ics: Option<String>,
+        pub updated_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod contact_source {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "contact_sources")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        pub kind: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub url: Option<String>,
+        pub account_id: Option<i32>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub sync_token: Option<String>,
+        pub auth_user: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub auth_pass: Option<String>,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod label {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "labels")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        pub account_id: Option<i32>,
+        pub name: String,
+        pub color: String,
+        pub keyword: String,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod message_label {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "message_labels")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub folder: String,
+        pub uid: i64,
+        pub label_id: i32,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod pgp_pubkey {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "pgp_pubkeys")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        pub email: String,
+        pub fingerprint: String,
+        #[sea_orm(column_type = "Text")]
+        pub armored: String,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod shared_mailbox {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "shared_mailboxes")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub user_id: i32,
+        pub can_write: bool,
+        pub can_send: bool,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod message_assignment {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "message_assignments")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub folder: String,
+        pub uid: i64,
+        pub assignee_id: i32,
+        pub status: String,
+        pub updated_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod message_note {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "message_notes")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub folder: String,
+        pub uid: i64,
+        pub author_id: i32,
+        #[sea_orm(column_type = "Text")]
+        pub body: String,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod saved_search {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "saved_searches")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        pub name: String,
+        #[sea_orm(column_type = "Text")]
+        pub query: String,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod vacation_setting {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "vacation_settings")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub enabled: bool,
+        pub subject: String,
+        #[sea_orm(column_type = "Text")]
+        pub body: String,
+        pub start_at: Option<i64>,
+        pub end_at: Option<i64>,
+        pub reply_interval_hours: i32,
+        pub updated_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod vacation_reply {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "vacation_replies")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub sender_email: String,
+        pub last_at: i64,
+    }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
@@ -475,20 +775,32 @@ pub mod folder_sync {
 
 pub use account::Entity as Account;
 pub use api_key::Entity as ApiKey;
+pub use calendar::Entity as Calendar;
 pub use contact::Entity as Contact;
+pub use contact_source::Entity as ContactSource;
+pub use event::Entity as Event;
 pub use folder_sync::Entity as FolderSync;
 pub use identity::Entity as Identity;
 pub use invite::Entity as Invite;
 pub use jmap_id::Entity as JmapId;
+pub use label::Entity as Label;
+pub use message_assignment::Entity as MessageAssignment;
 pub use message_index::Entity as MessageIndex;
+pub use message_label::Entity as MessageLabel;
+pub use message_note::Entity as MessageNote;
 pub use outbox::Entity as Outbox;
 pub use passkey::Entity as Passkey;
+pub use pgp_pubkey::Entity as PgpPubkey;
 pub use push_subscription::Entity as PushSubscription;
 pub use rule::Entity as Rule;
+pub use saved_search::Entity as SavedSearch;
 pub use session::Entity as Session;
 pub use setting::Entity as Setting;
+pub use shared_mailbox::Entity as SharedMailbox;
 pub use snooze::Entity as Snooze;
 pub use template::Entity as Template;
 pub use user::Entity as User;
 pub use user_login::Entity as UserLogin;
+pub use vacation_reply::Entity as VacationReply;
+pub use vacation_setting::Entity as VacationSetting;
 pub use webhook::Entity as Webhook;

@@ -36,7 +36,7 @@ use crate::{
     state::AppState,
 };
 
-const LIST_FETCH: &str = "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)";
+const LIST_FETCH: &str = "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.65536>)";
 /// Messages fetched per IMAP round trip during the initial download.
 const BATCH: usize = 100;
 /// How often every folder is re-checked even without a trigger.
@@ -393,6 +393,8 @@ async fn sync_folder(
             );
             s.thread_count = 1;
             let data = state.cipher.seal(&serde_json::to_string(&s).map_err(anyhow::Error::from)?)?;
+            let (search_text, msg_date, has_attachment, from_addr, to_addrs) =
+                super::fts::index_fields(&s);
             rows.push(message_index::ActiveModel {
                 id: NotSet,
                 account_id: Set(acc.id),
@@ -401,6 +403,11 @@ async fn sync_folder(
                 seen: Set(s.seen),
                 flagged: Set(s.flagged),
                 data: Set(data),
+                search_text: Set(Some(search_text)),
+                msg_date: Set(Some(msg_date)),
+                has_attachment: Set(has_attachment),
+                from_addr: Set(Some(from_addr).filter(|s| !s.is_empty())),
+                to_addrs: Set(Some(to_addrs).filter(|s| !s.is_empty())),
             });
         }
         let n = rows.len() as u64;
@@ -424,6 +431,10 @@ async fn sync_folder(
         if big {
             report(state, acc, folder, counter).await;
         }
+    }
+
+    if changed {
+        let _ = super::fts::reindex_folder(&state.db, acc.id, folder).await;
     }
 
     // mark the folder as served-from-index

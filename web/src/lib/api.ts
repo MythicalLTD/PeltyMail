@@ -48,6 +48,8 @@ export interface Me {
   email: string;
   name: string;
   is_admin: boolean;
+  admin_role?: string;
+  permissions?: string[];
   has_password: boolean;
   passkeys: number;
   totp_enabled: boolean;
@@ -83,6 +85,8 @@ export interface AdminUser {
   email: string;
   name: string;
   is_admin: boolean;
+  admin_role?: string;
+  avatar?: number | null;
   accounts: number;
   email_verified: boolean;
   created_at: string;
@@ -93,6 +97,8 @@ export interface AdminUserDetail {
   email: string;
   name: string;
   is_admin: boolean;
+  admin_role?: string;
+  avatar?: number | null;
   accounts: number;
   email_verified: boolean;
   created_at: string;
@@ -140,6 +146,10 @@ export interface AdminSettings {
   allow_registration: boolean;
   invite_only: boolean;
   require_2fa: boolean;
+  feature_calendar?: boolean;
+  feature_ai?: boolean;
+  feature_pgp?: boolean;
+  feature_shared_mail?: boolean;
   system_mail_account_id: number | null;
   my_accounts: { id: number; name: string; email: string }[];
   app_name: string;
@@ -187,6 +197,10 @@ export interface Account {
   notify: boolean;
   auth_type: 'password' | 'google' | 'microsoft' | 'jmap';
   position: number;
+  /** Shared to the current user (not owned). */
+  shared?: boolean;
+  can_write?: boolean;
+  can_send?: boolean;
 }
 
 export interface OAuthProviders {
@@ -281,6 +295,7 @@ export interface Summary {
   thread_count?: number;
   account_id?: number;
   folder?: string;
+  list_id?: string | null;
 }
 
 export interface MessagePage {
@@ -314,6 +329,9 @@ export interface Detail extends Summary {
   draft_id: string | null;
   invite?: Invite;
   invite_status?: string | null;
+  disposition_notification_to?: string | null;
+  mdn_status?: string | null;
+  is_read_receipt?: boolean;
 }
 
 export interface InviteAttendee {
@@ -390,6 +408,8 @@ export interface Prefs {
   last_account: number | null;
   /** hints the user closed ("promo", "push-sidebar") */
   dismissed: string[];
+  /** opt-in Disposition-Notification-To on send */
+  request_read_receipt?: boolean;
 }
 
 export interface PasskeyInfo {
@@ -421,6 +441,10 @@ export interface SendInput {
   attachments: { filename: string; content_type: string; data: string }[];
   send_at?: number;
   draft_id?: string;
+  /** PGP/MIME Content-Type (incl. boundary) */
+  mime_content_type?: string;
+  /** PGP/MIME body matching mime_content_type */
+  mime_body?: string;
 }
 
 export type MailAction = 'read' | 'unread' | 'flag' | 'unflag' | 'move' | 'delete' | 'archive' | 'spam';
@@ -433,6 +457,15 @@ export interface RuleConditions {
   to?: string | null;
   subject?: string | null;
   has_attachment?: boolean | null;
+  body?: string | null;
+  list_id?: string | null;
+  header_name?: string | null;
+  header_contains?: string | null;
+  size_gt?: number | null;
+  to_me_only?: boolean | null;
+  regex?: string | null;
+  /** subject | body | from | any */
+  regex_field?: string | null;
 }
 
 export interface RuleActions {
@@ -441,6 +474,8 @@ export interface RuleActions {
   star: boolean;
   notify?: 'never' | 'always' | null;
   webhook_id?: number | null;
+  /** PeltyMail label ids to apply (add-only). */
+  label_ids?: number[];
 }
 
 export interface Rule {

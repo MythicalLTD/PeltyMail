@@ -1,4 +1,5 @@
 pub mod discover;
+pub mod fts;
 pub mod identity;
 pub mod idle;
 pub mod imap;

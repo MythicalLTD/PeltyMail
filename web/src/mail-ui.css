@@ -936,13 +936,28 @@ html[data-style='float'] .pm-mail-split[data-reader='closed'] .pm-mail-pane-read
   justify-self: start;
 }
 .pm-prefs-page .pm-settings-profile-name,
+.pm-prefs-page .pm-settings-profile-name-row,
 .pm-prefs-page .pm-settings-profile-mail {
   grid-column: 2;
 }
-.pm-prefs-page .pm-settings-profile-name {
+.pm-prefs-page .pm-settings-profile-name,
+.pm-prefs-page .pm-settings-profile-name-row {
   margin: 0;
   align-self: end;
+  justify-content: flex-start;
+}
+.pm-prefs-page .pm-settings-profile-name,
+.pm-prefs-page .pm-settings-profile-name-input {
   font-size: 19px;
+  text-align: left;
+}
+.pm-prefs-page .pm-settings-profile-name-input {
+  width: min(320px, 100%);
+  padding-left: 0;
+}
+.pm-prefs-page .pm-settings-profile-name-input:hover,
+.pm-prefs-page .pm-settings-profile-name-input:focus {
+  padding-left: 6px;
 }
 .pm-prefs-page .pm-settings-profile-mail {
   align-self: start;

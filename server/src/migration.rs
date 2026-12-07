@@ -15,7 +15,557 @@ impl MigratorTrait for Migrator {
             Box::new(M0007IdentityCanSend),
             Box::new(M0008Security),
             Box::new(M0009AdminOps),
+            Box::new(M0010AuditLogs),
+            Box::new(M0011Roles),
+            Box::new(M0012CustomRoles),
+            Box::new(M0013Suite),
+            Box::new(M0014FtsDav),
         ]
+    }
+}
+
+struct M0014FtsDav;
+
+impl MigrationName for M0014FtsDav {
+    fn name(&self) -> &str {
+        "m0014_fts_dav"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0014FtsDav {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for mut col in [
+            c("msg_date").big_integer().null().to_owned(),
+            c("has_attachment").boolean().not_null().default(false).to_owned(),
+            c("from_addr").string().null().to_owned(),
+            c("to_addrs").text().null().to_owned(),
+        ] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("message_index"))
+                    .add_column(&mut col)
+                    .to_owned(),
+            )
+            .await?;
+        }
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_message_index_msg_date")
+                .table(Alias::new("message_index"))
+                .col(Alias::new("account_id"))
+                .col(Alias::new("msg_date"))
+                .to_owned(),
+        )
+        .await?;
+
+        for mut col in [
+            c("auth_user").string().null().to_owned(),
+            c("auth_pass").text().null().to_owned(),
+        ] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("calendars"))
+                    .add_column(&mut col)
+                    .to_owned(),
+            )
+            .await?;
+        }
+        for mut col in [
+            c("auth_user").string().null().to_owned(),
+            c("auth_pass").text().null().to_owned(),
+        ] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("contact_sources"))
+                    .add_column(&mut col)
+                    .to_owned(),
+            )
+            .await?;
+        }
+
+        // SQLite FTS5; Postgres uses message_index columns + ILIKE / plain SQL filters.
+        let backend = m.get_database_backend();
+        if matches!(backend, sea_orm::DatabaseBackend::Sqlite) {
+            m.get_connection()
+                .execute_unprepared(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
+                        search_text,
+                        account_id UNINDEXED,
+                        folder UNINDEXED,
+                        uid UNINDEXED,
+                        seen UNINDEXED,
+                        has_attachment UNINDEXED,
+                        msg_date UNINDEXED,
+                        from_addr UNINDEXED,
+                        to_addrs UNINDEXED
+                    )",
+                )
+                .await?;
+            m.get_connection()
+                .execute_unprepared(
+                    "INSERT INTO message_fts(
+                        rowid, search_text, account_id, folder, uid, seen, has_attachment, msg_date, from_addr, to_addrs
+                     )
+                     SELECT id, coalesce(search_text, ''), account_id, folder, uid, CASE WHEN seen THEN 1 ELSE 0 END,
+                            0, NULL, '', ''
+                     FROM message_index
+                     WHERE NOT EXISTS (SELECT 1 FROM message_fts WHERE rowid = message_index.id)",
+                )
+                .await
+                .ok();
+        }
+        Ok(())
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        if matches!(m.get_database_backend(), sea_orm::DatabaseBackend::Sqlite) {
+            m.get_connection()
+                .execute_unprepared("DROP TABLE IF EXISTS message_fts")
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+struct M0013Suite;
+
+impl MigrationName for M0013Suite {
+    fn name(&self) -> &str {
+        "m0013_suite"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0013Suite {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        table(
+            m,
+            "calendars",
+            vec![
+                c("name").string().not_null().to_owned(),
+                c("color").string().not_null().default("#0a84ff").to_owned(),
+                c("source").string().not_null().default("local").to_owned(),
+                c("external_url").text().null().to_owned(),
+                c("external_id").string().null().to_owned(),
+                c("sync_token").text().null().to_owned(),
+                c("account_id").integer().null().to_owned(),
+                ts("created_at"),
+            ],
+        )
+        .await?;
+
+        m.create_table(
+            Table::create()
+                .table(Alias::new("events"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("calendar_id").integer().not_null().to_owned())
+                .col(&mut c("uid").string().not_null().to_owned())
+                .col(&mut c("summary").string().not_null().to_owned())
+                .col(&mut c("description").text().null().to_owned())
+                .col(&mut c("location").string().null().to_owned())
+                .col(&mut c("start_at").big_integer().not_null().to_owned())
+                .col(&mut c("end_at").big_integer().not_null().to_owned())
+                .col(&mut c("all_day").boolean().not_null().default(false).to_owned())
+                .col(&mut c("tzid").string().null().to_owned())
+                .col(&mut c("rrule").text().null().to_owned())
+                .col(&mut c("attendees").text().not_null().to_owned())
+                .col(&mut c("raw_ics").text().null().to_owned())
+                .col(&mut c("updated_at").big_integer().not_null().to_owned())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("events"), Alias::new("calendar_id"))
+                        .to(Alias::new("calendars"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_events_cal_uid")
+                .table(Alias::new("events"))
+                .col(Alias::new("calendar_id"))
+                .col(Alias::new("uid"))
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_events_range")
+                .table(Alias::new("events"))
+                .col(Alias::new("calendar_id"))
+                .col(Alias::new("start_at"))
+                .to_owned(),
+        )
+        .await?;
+
+        table(
+            m,
+            "contact_sources",
+            vec![
+                c("kind").string().not_null().to_owned(),
+                c("url").text().null().to_owned(),
+                c("account_id").integer().null().to_owned(),
+                c("sync_token").text().null().to_owned(),
+                ts("created_at"),
+            ],
+        )
+        .await?;
+
+        for mut col in [
+            c("phone").string().null().to_owned(),
+            c("org").string().null().to_owned(),
+            c("notes").text().null().to_owned(),
+            c("avatar_url").string().null().to_owned(),
+            c("source").string().not_null().default("local").to_owned(),
+            c("external_id").string().null().to_owned(),
+            c("source_id").integer().null().to_owned(),
+        ] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("contacts"))
+                    .add_column(&mut col)
+                    .to_owned(),
+            )
+            .await?;
+        }
+
+        table(
+            m,
+            "labels",
+            vec![
+                c("account_id").integer().null().to_owned(),
+                c("name").string().not_null().to_owned(),
+                c("color").string().not_null().default("#8e8e93").to_owned(),
+                c("keyword").string().not_null().to_owned(),
+                ts("created_at"),
+            ],
+        )
+        .await?;
+
+        m.create_table(
+            Table::create()
+                .table(Alias::new("message_labels"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("account_id").integer().not_null().to_owned())
+                .col(&mut c("folder").string().not_null().to_owned())
+                .col(&mut c("uid").big_integer().not_null().to_owned())
+                .col(&mut c("label_id").integer().not_null().to_owned())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("message_labels"), Alias::new("label_id"))
+                        .to(Alias::new("labels"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_message_labels_unique")
+                .table(Alias::new("message_labels"))
+                .col(Alias::new("account_id"))
+                .col(Alias::new("folder"))
+                .col(Alias::new("uid"))
+                .col(Alias::new("label_id"))
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+
+        table(
+            m,
+            "pgp_pubkeys",
+            vec![
+                c("email").string().not_null().to_owned(),
+                c("fingerprint").string().not_null().to_owned(),
+                c("armored").text().not_null().to_owned(),
+                ts("created_at"),
+            ],
+        )
+        .await?;
+
+        m.create_table(
+            Table::create()
+                .table(Alias::new("shared_mailboxes"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("account_id").integer().not_null().to_owned())
+                .col(&mut c("user_id").integer().not_null().to_owned())
+                .col(&mut c("can_write").boolean().not_null().default(true).to_owned())
+                .col(&mut c("can_send").boolean().not_null().default(true).to_owned())
+                .col(
+                    &mut c("created_at")
+                        .timestamp_with_time_zone()
+                        .not_null()
+                        .to_owned(),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("shared_mailboxes"), Alias::new("account_id"))
+                        .to(Alias::new("accounts"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("shared_mailboxes"), Alias::new("user_id"))
+                        .to(Users::Table, Users::Id)
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_shared_mailboxes_unique")
+                .table(Alias::new("shared_mailboxes"))
+                .col(Alias::new("account_id"))
+                .col(Alias::new("user_id"))
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+
+        m.create_table(
+            Table::create()
+                .table(Alias::new("message_assignments"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("account_id").integer().not_null().to_owned())
+                .col(&mut c("folder").string().not_null().to_owned())
+                .col(&mut c("uid").big_integer().not_null().to_owned())
+                .col(&mut c("assignee_id").integer().not_null().to_owned())
+                .col(&mut c("status").string().not_null().default("open").to_owned())
+                .col(&mut c("updated_at").big_integer().not_null().to_owned())
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_message_assignments_unique")
+                .table(Alias::new("message_assignments"))
+                .col(Alias::new("account_id"))
+                .col(Alias::new("folder"))
+                .col(Alias::new("uid"))
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+
+        m.create_table(
+            Table::create()
+                .table(Alias::new("message_notes"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("account_id").integer().not_null().to_owned())
+                .col(&mut c("folder").string().not_null().to_owned())
+                .col(&mut c("uid").big_integer().not_null().to_owned())
+                .col(&mut c("author_id").integer().not_null().to_owned())
+                .col(&mut c("body").text().not_null().to_owned())
+                .col(
+                    &mut c("created_at")
+                        .timestamp_with_time_zone()
+                        .not_null()
+                        .to_owned(),
+                )
+                .to_owned(),
+        )
+        .await?;
+
+        table(
+            m,
+            "saved_searches",
+            vec![
+                c("name").string().not_null().to_owned(),
+                c("query").text().not_null().to_owned(),
+                ts("created_at"),
+            ],
+        )
+        .await?;
+
+        m.create_table(
+            Table::create()
+                .table(Alias::new("vacation_settings"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("account_id").integer().not_null().unique_key().to_owned())
+                .col(&mut c("enabled").boolean().not_null().default(false).to_owned())
+                .col(&mut c("subject").string().not_null().default("").to_owned())
+                .col(&mut c("body").text().not_null().to_owned())
+                .col(&mut c("start_at").big_integer().null().to_owned())
+                .col(&mut c("end_at").big_integer().null().to_owned())
+                .col(
+                    &mut c("reply_interval_hours")
+                        .integer()
+                        .not_null()
+                        .default(24)
+                        .to_owned(),
+                )
+                .col(&mut c("updated_at").big_integer().not_null().to_owned())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("vacation_settings"), Alias::new("account_id"))
+                        .to(Alias::new("accounts"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+
+        m.create_table(
+            Table::create()
+                .table(Alias::new("vacation_replies"))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("account_id").integer().not_null().to_owned())
+                .col(&mut c("sender_email").string().not_null().to_owned())
+                .col(&mut c("last_at").big_integer().not_null().to_owned())
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_vacation_replies_unique")
+                .table(Alias::new("vacation_replies"))
+                .col(Alias::new("account_id"))
+                .col(Alias::new("sender_email"))
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("message_index"))
+                .add_column(&mut c("search_text").text().null().to_owned())
+                .to_owned(),
+        )
+        .await?;
+
+        for (k, v) in [
+            ("feature_calendar", "true"),
+            ("feature_ai", "false"),
+            ("feature_pgp", "true"),
+            ("feature_shared_mail", "false"),
+        ] {
+            m.get_connection()
+                .execute_unprepared(&format!(
+                    "INSERT INTO settings (key, value) SELECT '{k}', '{v}' WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = '{k}')"
+                ))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for t in [
+            "vacation_replies",
+            "vacation_settings",
+            "saved_searches",
+            "message_notes",
+            "message_assignments",
+            "shared_mailboxes",
+            "pgp_pubkeys",
+            "message_labels",
+            "labels",
+            "contact_sources",
+            "events",
+            "calendars",
+        ] {
+            m.drop_table(Table::drop().table(Alias::new(t)).if_exists().to_owned())
+                .await?;
+        }
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("message_index"))
+                .drop_column(Alias::new("search_text"))
+                .to_owned(),
+        )
+        .await?;
+        for col in [
+            "phone",
+            "org",
+            "notes",
+            "avatar_url",
+            "source",
+            "external_id",
+            "source_id",
+        ] {
+            m.alter_table(
+                Table::alter()
+                    .table(Alias::new("contacts"))
+                    .drop_column(Alias::new(col))
+                    .to_owned(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+struct M0010AuditLogs;
+struct M0012CustomRoles;
+impl MigrationName for M0012CustomRoles {
+    fn name(&self) -> &str { "m0012_custom_roles" }
+}
+#[async_trait]
+impl MigrationTrait for M0012CustomRoles {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(Table::create().table(Alias::new("custom_roles"))
+            .col(&mut c("id").string().not_null().primary_key().to_owned())
+            .col(&mut c("name").string().not_null().unique_key().to_owned())
+            .col(&mut c("description").string().not_null().to_owned())
+            .col(&mut c("permissions").text().not_null().to_owned()).to_owned()).await
+    }
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("custom_roles")).to_owned()).await
+    }
+}
+struct M0011Roles;
+impl MigrationName for M0011Roles {
+    fn name(&self) -> &str { "m0011_roles" }
+}
+#[async_trait]
+impl MigrationTrait for M0011Roles {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(Table::alter().table(Alias::new("users"))
+            .add_column(&mut c("admin_role").string().not_null().default("member").to_owned()).to_owned()).await
+    }
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(Table::alter().table(Alias::new("users")).drop_column(Alias::new("admin_role")).to_owned()).await
+    }
+}
+impl MigrationName for M0010AuditLogs {
+    fn name(&self) -> &str { "m0010_audit_logs" }
+}
+#[async_trait]
+impl MigrationTrait for M0010AuditLogs {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(Table::create().table(Alias::new("audit_logs"))
+            .col(&mut id_col())
+            .col(&mut c("actor_id").integer().not_null().to_owned())
+            .col(&mut c("actor_email").string().not_null().to_owned())
+            .col(&mut c("method").string().not_null().to_owned())
+            .col(&mut c("path").string().not_null().to_owned())
+            .col(&mut c("status").integer().null().to_owned())
+            .col(&mut c("created_at").timestamp_with_time_zone().not_null().to_owned())
+            .to_owned()).await?;
+        m.create_index(Index::create().name("idx_audit_created").table(Alias::new("audit_logs"))
+            .col(Alias::new("created_at")).col(Alias::new("id")).to_owned()).await
+    }
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("audit_logs")).to_owned()).await
     }
 }
 

@@ -145,6 +145,8 @@ pub async fn send_token_mail(
         attachments: vec![],
         send_at: None,
         draft_id: None,
+        mime_content_type: None,
+        mime_body: None,
     };
     // send as the mailbox owner so SMTP/OAuth credentials match
     outbox::deliver(state, acc.user_id, &input).await?;

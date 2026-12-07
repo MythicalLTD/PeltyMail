@@ -51,6 +51,7 @@ tar = "0.4.46"
 self-replace = "1.5.1"
 semver = "1.0.28"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+regex = { version = "1.13.2", features = ["unicode"] }
 
 [profile.release]
 lto = "thin"

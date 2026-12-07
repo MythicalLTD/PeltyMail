@@ -1,17 +1,20 @@
 import { useEffect, useState } from 'react';
-import { Anchor, Button, Divider, PasswordInput, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Anchor, Box, Button, Divider, PasswordInput, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { IconFingerprint } from '@tabler/icons-react';
+import { IconFingerprint, IconKey } from '@tabler/icons-react';
 import { useNavigate, useParams } from 'react-router';
+import QRCode from 'qrcode';
 import { api, type LoginNeeds2fa, type Me } from '../lib/api';
-import { friendlyPasskeyError, loginWithPasskey, passkeysSupported } from '../lib/webauthn';
-import { Logo } from '../components/ui';
+import { friendlyPasskeyError, loginWithPasskey, passkeysSupported, registerPasskey } from '../lib/webauthn';
+import { Logo } from '../components/Logo';
+import { Sheet } from '../components/ui';
 import { LoginProviderButtons, OAuthResult } from '../components/OAuth';
 import { useMe, useOAuthProviders } from '../hooks/data';
 import { keys, useStatus } from '../hooks/data';
 import { useAppName } from '../lib/brand';
+import { markServingCache } from '../lib/offline';
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
@@ -418,5 +421,178 @@ export function VerifyGate({ children }: { children: React.ReactNode }) {
         Resend verification email
       </Button>
     </Shell>
+  );
+}
+
+/** Blocks the mail app until the server-required 2FA / passkey is set up. */
+export function TwoFaRequiredGate({ children }: { children: React.ReactNode }) {
+  const { data: me } = useMe();
+  const appName = useAppName();
+  const qc = useQueryClient();
+  const [busy2fa, setBusy2fa] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [totpSetup, setTotpSetup] = useState<{ ceremony: string; secret: string; otpauth_url: string; qr: string; code: string } | null>(null);
+  const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    if (me?.requires_2fa_setup) markServingCache(false);
+  }, [me?.requires_2fa_setup]);
+
+  if (!me?.requires_2fa_setup) return children;
+
+  const startTotp = async () => {
+    setBusy2fa(true);
+    try {
+      const r = await api.post<{ ceremony: string; secret: string; otpauth_url: string }>('/auth/2fa/setup/start');
+      const qr = await QRCode.toDataURL(r.otpauth_url, { width: 200, margin: 2 });
+      setTotpSetup({ ...r, qr, code: '' });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setBusy2fa(false);
+    }
+  };
+
+  const confirmTotp = async () => {
+    if (!totpSetup) return;
+    setBusy2fa(true);
+    try {
+      const r = await api.post<{ backup_codes: string[]; me: Me }>('/auth/2fa/setup/confirm', {
+        ceremony: totpSetup.ceremony,
+        code: totpSetup.code,
+      });
+      qc.setQueryData(keys.me, r.me);
+      setBackupCodes(r.backup_codes);
+      setTotpSetup(null);
+      notifications.show({ message: 'Two-factor authentication enabled' });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    } finally {
+      setBusy2fa(false);
+    }
+  };
+
+  const addPasskey = async () => {
+    setAdding(true);
+    try {
+      await registerPasskey();
+      const next = await api.get<Me>('/auth/me');
+      qc.setQueryData(keys.me, next);
+      notifications.show({ icon: <IconFingerprint size={16} />, message: 'Passkey added' });
+    } catch (e) {
+      notifications.show({ title: 'Passkey not added', message: friendlyPasskeyError(e) });
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const logout = async () => {
+    await api.post('/auth/logout').catch(() => {});
+    const { clearOffline } = await import('../lib/offline');
+    await clearOffline().catch(() => {});
+    qc.clear();
+    window.location.replace('/');
+  };
+
+  return (
+    <>
+      <Shell>
+        <div>
+          <Title order={1} fz={32} style={{ letterSpacing: '-0.03em' }}>
+            Security required
+          </Title>
+          <Text fz={15} c="dimmed" mt={8}>
+            {appName} needs two-factor authentication or a passkey before you can use mail on this server.
+          </Text>
+        </div>
+      </Shell>
+
+      <Sheet
+        opened={!totpSetup && !backupCodes}
+        onClose={() => {}}
+        title="Set up 2FA or a passkey"
+        closeOnClickOutside={false}
+        closeOnEscape={false}
+        withCloseButton={false}
+      >
+        <Stack gap="md">
+          <Text fz={15} c="dimmed">
+            This server requires two-factor authentication or a passkey before you can use mail.
+          </Text>
+          <Button size="lg" fullWidth leftSection={<IconKey size={18} />} loading={busy2fa} onClick={startTotp}>
+            Turn on authenticator app
+          </Button>
+          {passkeysSupported() && (
+            <Button size="lg" fullWidth variant="default" leftSection={<IconFingerprint size={18} />} loading={adding} onClick={addPasskey}>
+              Add a passkey
+            </Button>
+          )}
+          <Button size="lg" fullWidth variant="subtle" color="gray" onClick={logout}>
+            Sign out
+          </Button>
+        </Stack>
+      </Sheet>
+
+      <Sheet opened={!!totpSetup} onClose={() => setTotpSetup(null)} title="Set up authenticator" closeOnClickOutside={false}>
+        {totpSetup && (
+          <Stack>
+            <Text size="sm" c="dimmed">
+              Scan this with your authenticator app, or enter the key manually.
+            </Text>
+            <Box ta="center">
+              <img src={totpSetup.qr} alt="Authenticator QR code" width={200} height={200} style={{ borderRadius: 12 }} />
+            </Box>
+            <TextInput label="Secret key" value={totpSetup.secret} readOnly onFocus={(e) => e.currentTarget.select()} />
+            <TextInput
+              label="Verification code"
+              placeholder="123456"
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              value={totpSetup.code}
+              onChange={(e) => setTotpSetup({ ...totpSetup, code: e.currentTarget.value })}
+            />
+            <Button size="lg" fullWidth loading={busy2fa} disabled={totpSetup.code.trim().length < 6} onClick={confirmTotp}>
+              Enable 2FA
+            </Button>
+          </Stack>
+        )}
+      </Sheet>
+
+      <Sheet opened={!!backupCodes} onClose={() => setBackupCodes(null)} title="Backup codes" closeOnClickOutside={false} withCloseButton={false} closeOnEscape={false}>
+        {backupCodes && (
+          <Stack>
+            <Text size="sm" c="dimmed">
+              Save these somewhere safe. Each code works once if you lose your authenticator.
+            </Text>
+            <Box
+              p={12}
+              style={{
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: 15,
+                lineHeight: 1.7,
+                background: 'var(--pm-fill)',
+                borderRadius: 12,
+              }}
+            >
+              {backupCodes.map((c) => (
+                <div key={c}>{c}</div>
+              ))}
+            </Box>
+            <Button
+              variant="default"
+              onClick={async () => {
+                await navigator.clipboard.writeText(backupCodes.join('\n'));
+                notifications.show({ message: 'Copied' });
+              }}
+            >
+              Copy codes
+            </Button>
+            <Button size="lg" fullWidth onClick={() => setBackupCodes(null)}>
+              Done
+            </Button>
+          </Stack>
+        )}
+      </Sheet>
+    </>
   );
 }

@@ -38,8 +38,11 @@ pub struct Summary {
     pub size: u32,
     pub has_attachments: bool,
     pub identity: Option<IdentityMatch>,
-    /// First ~140 characters of the body (empty when not fetched).
+    /// First ~160 characters of the body for the message list (empty when not fetched).
     pub preview: String,
+    /// Longer cleaned plaintext from the peeked body for FTS + rules (not sent to the list UI).
+    #[serde(skip_serializing, default)]
+    pub body_excerpt: String,
     pub message_id: Option<String>,
     /// Message-ID of the conversation's first message (for grouping).
     pub thread_root: Option<String>,
@@ -52,6 +55,12 @@ pub struct Summary {
     /// Folder the message lives in (thread view, unified inbox).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// List-Id header value when present (mailing lists / automation rules).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub list_id: Option<String>,
+    /// Extra headers kept for automation matching (not shown in the list UI).
+    #[serde(skip_serializing, default)]
+    pub headers: HashMap<String, String>,
 }
 
 fn is_one(n: &u32) -> bool {
@@ -94,6 +103,15 @@ pub struct Detail {
     /// Your answer to the invite, if you're listed as an attendee.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_status: Option<String>,
+    /// Address that requested a read receipt (`Disposition-Notification-To`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disposition_notification_to: Option<String>,
+    /// Your answer to the receipt request: `sent` or `ignored`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mdn_status: Option<String>,
+    /// True when this message *is* a disposition-notification report (a receipt).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_read_receipt: bool,
 }
 
 pub struct Flags {
@@ -239,11 +257,13 @@ pub struct SummaryInput<'a> {
     pub flags: Flags,
     pub size: u32,
     pub internal_date: Option<i64>,
-    /// Start of the body (BODY.PEEK[TEXT]<0.N>), used for the list preview.
+    /// Start of the body (BODY.PEEK[TEXT]<0.N>), used for list preview + FTS excerpt.
     pub text_part: Option<&'a [u8]>,
 }
 
-fn make_preview(header: &[u8], text: &[u8]) -> String {
+const BODY_EXCERPT_CHARS: usize = 32_000;
+
+fn cleaned_body_text(header: &[u8], text: &[u8], max_chars: usize) -> String {
     let mut raw = header.to_vec();
     if !raw.ends_with(b"\r\n\r\n") && !raw.ends_with(b"\n\n") {
         raw.extend_from_slice(b"\r\n");
@@ -252,22 +272,33 @@ fn make_preview(header: &[u8], text: &[u8]) -> String {
     let Some(msg) = MessageParser::default().parse(&raw) else {
         return String::new();
     };
-    let p = msg
-        .body_preview(220)
+    // Prefer a large body preview; fall back to joining text parts when available.
+    let mut p = msg
+        .body_preview(max_chars.saturating_mul(2).min(64_000))
         .map(|c| c.into_owned())
         .unwrap_or_default();
+    if p.trim().is_empty() {
+        let joined: String = (0..msg.text_body_count())
+            .filter_map(|i| msg.body_text(i).map(|c| c.into_owned()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        p = joined;
+    }
     let p = decode_stray_qp(&p);
     let cleaned: String = p.split_whitespace().collect::<Vec<_>>().join(" ");
     // drop quoted-reply noise and base64-looking garbage from truncated parts
     if cleaned.len() > 40 && !cleaned.contains(' ') {
         return String::new();
     }
-    cleaned.chars().take(160).collect()
+    cleaned.chars().take(max_chars).collect()
 }
 
-/// The list preview only fetches the first 2 KB of the body. When that cuts a multipart
-/// message off mid-part, the parser can hand back the part still quoted-printable encoded
-/// (`zur=C3=BCck`, soft line breaks). Decode it when it clearly looks like QP.
+fn make_body_excerpt(header: &[u8], text: &[u8]) -> String {
+    cleaned_body_text(header, text, BODY_EXCERPT_CHARS)
+}
+
+/// When a partial TEXT peek cuts a multipart message mid-part, the parser can hand back
+/// quoted-printable still encoded (`zur=C3=BCck`, soft line breaks). Decode when it looks like QP.
 fn decode_stray_qp(s: &str) -> Cow<'_, str> {
     let b = s.as_bytes();
     let is_hex = |c: u8| c.is_ascii_digit() || (b'A'..=b'F').contains(&c);
@@ -336,17 +367,37 @@ pub fn summary(input: SummaryInput<'_>, identities: &[identity_entity::Model]) -
         }
         None => (String::new(), None, vec![], vec![], None, false, None),
     };
-    let preview = input
+    let body_excerpt = input
         .text_part
-        .map(|t| make_preview(input.raw_header, t))
+        .map(|t| make_body_excerpt(input.raw_header, t))
         .unwrap_or_default();
+    let preview = body_excerpt.chars().take(160).collect();
+    let list_id = raw_header_values(input.raw_header, "List-Id")
+        .into_iter()
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut headers = HashMap::new();
+    for name in ["List-Id", "List-Unsubscribe", "X-Mailer", "Precedence", "Auto-Submitted"] {
+        if let Some(v) = raw_header_values(input.raw_header, name)
+            .into_iter()
+            .next()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            headers.insert(name.to_ascii_lowercase(), v);
+        }
+    }
     Summary {
         preview,
+        body_excerpt,
         message_id: ids.0,
         thread_root: ids.1,
         thread_count: 1,
         account_id: None,
         folder: None,
+        list_id,
+        headers,
         uid: input.uid,
         subject,
         from,
@@ -465,6 +516,12 @@ pub fn detail(
         .into_iter()
         .next();
 
+    let disposition_notification_to = raw_header_values(raw, "Disposition-Notification-To")
+        .into_iter()
+        .flat_map(|v| extract_addresses(&v))
+        .next();
+    let is_read_receipt = is_mdn_report(&msg);
+
     let invite = crate::calendar::from_message(raw);
     Some(Detail {
         reply_to: addrs(msg.reply_to()),
@@ -483,7 +540,32 @@ pub fn detail(
             .zip(summary.identity.as_ref())
             .and_then(|(i, m)| i.status_of(&m.address).map(str::to_string)),
         invite,
+        disposition_notification_to,
+        mdn_status: None,
+        is_read_receipt,
         summary,
+    })
+}
+
+fn is_mdn_report(msg: &Message<'_>) -> bool {
+    let Some(ct) = msg.content_type() else {
+        return false;
+    };
+    let multipart_report = ct.ctype().eq_ignore_ascii_case("multipart")
+        && ct
+            .subtype()
+            .map(|s| s.eq_ignore_ascii_case("report"))
+            .unwrap_or(false);
+    if multipart_report {
+        return true;
+    }
+    msg.attachments().any(|part| {
+        part.content_type().is_some_and(|c| {
+            c.ctype().eq_ignore_ascii_case("message")
+                && c.subtype()
+                    .map(|s| s.eq_ignore_ascii_case("disposition-notification"))
+                    .unwrap_or(false)
+        })
     })
 }
 

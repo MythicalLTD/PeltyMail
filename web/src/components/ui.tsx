@@ -1,29 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Drawer, Modal, Text, useComputedColorScheme } from '@mantine/core';
+import { Drawer, Modal, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconChevronRight } from '@tabler/icons-react';
 import type { Addr, Identity, IdentityMatch } from '../lib/api';
-import { useBrand } from '../lib/brand';
 import { initials } from '../lib/format';
 import { avatarUrl, markMissing, onAvatarsChanged } from '../lib/avatars';
-
-// ------------------------------------------------------------------ brand
-
-export function Logo({ size = 28, withText = true }: { size?: number; withText?: boolean }) {
-  const scheme = useComputedColorScheme('dark');
-  const brand = useBrand();
-  const src = scheme === 'dark' ? brand.logoDark : brand.logoLight;
-  return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-      <img src={src} height={size} alt="" style={{ display: 'block', width: 'auto' }} />
-      {withText && (
-        <Text component="span" fw={700} fz={size * 0.62} lh={1} style={{ letterSpacing: '-0.03em' }}>
-          {brand.name}
-        </Text>
-      )}
-    </span>
-  );
-}
 
 // --------------------------------------------------------- identity pill
 
@@ -102,7 +83,7 @@ export function Avatar({ addr, size = 40, selected }: { addr: Addr | null | unde
   const [failed, setFailed] = useState<string | null>(null);
   const show = url && failed !== url;
   return (
-    <span className="pm-avatar" data-selected={selected} data-img={show && loaded === url ? 'true' : undefined} style={{ width: size, height: size, fontSize: size * 0.33 }}>
+    <span className="pm-avatar" data-selected={selected} data-img={!selected && show && loaded === url ? 'true' : undefined} style={{ width: size, height: size, fontSize: size * 0.33 }}>
       <span className="pm-avatar-text">{selected ? '✓' : initials(addr)}</span>
       {show && !selected && (
         <img
@@ -121,6 +102,13 @@ export function Avatar({ addr, size = 40, selected }: { addr: Addr | null | unde
       )}
     </span>
   );
+}
+
+export function PersonAvatar({ person, size = 36 }: { person: { id?: number; name: string; email: string; avatar?: number | null }; size?: number }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const src = person.id && person.avatar ? `/api/admin/users/${person.id}/avatar?v=${person.avatar}` : null;
+  if (!src || src === failed) return <Avatar addr={{ name: person.name, address: person.email }} size={size} />;
+  return <span className="pm-avatar" data-img="true" style={{ width: size, height: size }}><img src={src} alt="" loading="lazy" onError={() => setFailed(src)} /></span>;
 }
 
 /** Your own picture (or a monogram) */
@@ -150,6 +138,7 @@ export function Group({ children, title, footer }: { children: ReactNode; title?
 }
 
 export function ListRow({
+  avatar,
   icon,
   tint,
   title,
@@ -160,6 +149,7 @@ export function ListRow({
   danger,
   active,
 }: {
+  avatar?: ReactNode;
   icon?: ReactNode;
   /** iOS Settings-style colored icon tile */
   tint?: string;
@@ -174,6 +164,7 @@ export function ListRow({
   const Comp = onClick ? 'button' : 'div';
   return (
     <Comp className="pm-listrow" onClick={onClick} data-active={active} data-danger={danger || undefined} type={onClick ? 'button' : undefined} style={{ cursor: onClick ? 'pointer' : 'default' }}>
+      {avatar}
       {icon && (
         <span className={tint ? 'pm-settings-icon' : 'pm-icontile'} style={tint ? { background: tint } : undefined}>
           {icon}
@@ -205,6 +196,8 @@ export function Sheet({
   size = 'auto',
   width = 520,
   closeOnClickOutside = true,
+  closeOnEscape = true,
+  withCloseButton = true,
 }: {
   opened: boolean;
   onClose: () => void;
@@ -213,6 +206,8 @@ export function Sheet({
   size?: string;
   width?: number;
   closeOnClickOutside?: boolean;
+  closeOnEscape?: boolean;
+  withCloseButton?: boolean;
 }) {
   const mobile = useMediaQuery('(max-width: 48em)');
   // Modal/Drawer already wrap title in <h2>; don't nest another heading
@@ -231,6 +226,8 @@ export function Sheet({
         className={`pm-sheet ${size === 'auto' ? 'pm-sheet-auto' : ''}`}
         title={header}
         closeOnClickOutside={closeOnClickOutside}
+        closeOnEscape={closeOnEscape}
+        withCloseButton={withCloseButton}
         transitionProps={{ transition: 'slide-up', duration: 250, timingFunction: 'cubic-bezier(0, 0, 0, 1)' }}
         styles={{ content: { maxHeight: '92dvh' } }}
       >
@@ -239,7 +236,16 @@ export function Sheet({
     );
   }
   return (
-    <Modal opened={opened} onClose={onClose} title={header} size={width} closeOnClickOutside={closeOnClickOutside} padding="lg">
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title={header}
+      size={width}
+      closeOnClickOutside={closeOnClickOutside}
+      closeOnEscape={closeOnEscape}
+      withCloseButton={withCloseButton}
+      padding="lg"
+    >
       {children}
     </Modal>
   );

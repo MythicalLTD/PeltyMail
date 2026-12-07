@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::accounts::owned_account;
 use crate::{
     auth::AuthUser,
-    entities::{Identity, identity},
+    entities::{Identity, SharedMailbox, identity, shared_mailbox},
     error::{AppError, AppResult},
     mail::identity::is_wildcard,
     state::AppState,
@@ -92,12 +92,34 @@ pub async fn list(
     State(state): State<AppState>,
     AuthUser { user, .. }: AuthUser,
 ) -> AppResult<Json<Vec<IdentityOut>>> {
-    let rows = Identity::find()
+    let mut rows = Identity::find()
         .filter(identity::Column::UserId.eq(user.id))
         .order_by_desc(identity::Column::IsDefault)
         .order_by_asc(identity::Column::Id)
         .all(&state.db)
         .await?;
+    // Identities on shared mailboxes the caller may send from.
+    if state.get_setting("feature_shared_mail").await.as_deref() == Some("true") {
+        let shares = SharedMailbox::find()
+            .filter(shared_mailbox::Column::UserId.eq(user.id))
+            .filter(shared_mailbox::Column::CanSend.eq(true))
+            .all(&state.db)
+            .await?;
+        let mut seen: std::collections::HashSet<i32> = rows.iter().map(|i| i.id).collect();
+        for s in shares {
+            let extra = Identity::find()
+                .filter(identity::Column::AccountId.eq(s.account_id))
+                .order_by_desc(identity::Column::IsDefault)
+                .order_by_asc(identity::Column::Id)
+                .all(&state.db)
+                .await?;
+            for i in extra {
+                if seen.insert(i.id) {
+                    rows.push(i);
+                }
+            }
+        }
+    }
     Ok(Json(
         rows.into_iter()
             .map(|i| identity_out(&state, i))

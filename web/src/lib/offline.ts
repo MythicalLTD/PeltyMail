@@ -14,12 +14,78 @@ import {
 } from './api';
 
 const DB_NAME = 'peltymail-offline';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const PAGE_SIZE = 40;
-const DEFAULT_PAGES = 5; // ~200 messages
+/** Cap when the user picks “All” — stop earlier via has_more. */
+const ALL_PAGES_CAP = 50_000;
+const LIMIT_STORAGE_KEY = 'pm-offline-download-limit';
 const BOOTSTRAP_KEY = 'bootstrap';
 
-type StoreName = 'crypto' | 'folders' | 'lists' | 'details' | 'meta';
+/** How many Inbox messages to seal on this browser. Server mail is always full. */
+export type OfflineDownloadLimit = number | 'all';
+
+export const OFFLINE_LIMIT_OPTIONS: { value: OfflineDownloadLimit; label: string }[] = [
+  { value: 100, label: '100' },
+  { value: 200, label: '200' },
+  { value: 500, label: '500' },
+  { value: 1_000, label: '1,000' },
+  { value: 5_000, label: '5,000' },
+  { value: 'all', label: 'All' },
+];
+
+export const DEFAULT_OFFLINE_LIMIT: OfflineDownloadLimit = 200;
+
+function parseOfflineLimit(raw: string | null | undefined): OfflineDownloadLimit {
+  if (raw == null || raw === '') return DEFAULT_OFFLINE_LIMIT;
+  if (raw === 'all') return 'all';
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1) return DEFAULT_OFFLINE_LIMIT;
+  return Math.floor(n);
+}
+
+export function getOfflineDownloadLimit(): OfflineDownloadLimit {
+  if (typeof localStorage === 'undefined') return DEFAULT_OFFLINE_LIMIT;
+  try {
+    return parseOfflineLimit(localStorage.getItem(LIMIT_STORAGE_KEY));
+  } catch {
+    return DEFAULT_OFFLINE_LIMIT;
+  }
+}
+
+export function setOfflineDownloadLimit(limit: OfflineDownloadLimit): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(LIMIT_STORAGE_KEY, limit === 'all' ? 'all' : String(Math.floor(limit)));
+  } catch {
+    /* private mode / quota */
+  }
+}
+
+export function formatOfflineLimit(limit: OfflineDownloadLimit): string {
+  if (limit === 'all') return 'all Inbox mail';
+  return `~${limit.toLocaleString()} recent messages`;
+}
+
+function pagesForLimit(limit: OfflineDownloadLimit): number {
+  if (limit === 'all') return ALL_PAGES_CAP;
+  return Math.max(1, Math.ceil(limit / PAGE_SIZE));
+}
+
+function messageCap(limit: OfflineDownloadLimit): number {
+  return limit === 'all' ? Number.POSITIVE_INFINITY : limit;
+}
+
+type StoreName = 'crypto' | 'folders' | 'lists' | 'details' | 'meta' | 'outbox';
+
+export type ComposeQueueKind = 'send' | 'draft';
+
+/** Offline compose payload queued until the browser is online again. */
+export interface ComposeQueueItem {
+  id: string;
+  kind: ComposeQueueKind;
+  body: unknown;
+  createdAt: number;
+}
 
 interface SealedBlob {
   iv: string;
@@ -89,6 +155,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     markServingCache(false);
     notify();
+    void flushComposeQueue();
   });
   window.addEventListener('offline', () => notify());
 }
@@ -107,7 +174,7 @@ function openDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const name of ['crypto', 'folders', 'lists', 'details', 'meta'] as StoreName[]) {
+      for (const name of ['crypto', 'folders', 'lists', 'details', 'meta', 'outbox'] as StoreName[]) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
       }
     };
@@ -351,7 +418,6 @@ function emptyStats(): CacheStats {
 }
 
 const AUTO_COOLDOWN_MS = 30 * 60 * 1000;
-const AUTO_PAGES = DEFAULT_PAGES;
 let autoPrefetchBusy = false;
 
 async function rememberPrefetch(accountId: number): Promise<void> {
@@ -367,10 +433,13 @@ async function rememberPrefetch(accountId: number): Promise<void> {
 }
 
 /**
- * Background: download recent Inbox for each account if due.
+ * Background: download Inbox for each account if due (amount = user Offline setting).
  * Skips when offline, already running, or prefetched within the cooldown.
  */
-export async function autoPrefetchAccounts(accountIds: number[], opts?: { force?: boolean; pages?: number }): Promise<void> {
+export async function autoPrefetchAccounts(
+  accountIds: number[],
+  opts?: { force?: boolean; /** light refresh after new mail */ pages?: number; limit?: OfflineDownloadLimit },
+): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   if (autoPrefetchBusy || accountIds.length === 0) return;
   autoPrefetchBusy = true;
@@ -380,14 +449,14 @@ export async function autoPrefetchAccounts(accountIds: number[], opts?: { force?
     const stats = (await getStats()) ?? emptyStats();
     const by = stats.lastByAccount ?? {};
     const now = Date.now();
-    const pages = opts?.pages ?? AUTO_PAGES;
+    const limit = opts?.limit ?? getOfflineDownloadLimit();
     for (const id of accountIds) {
       if (!opts?.force) {
         const last = by[String(id)] ?? 0;
         if (now - last < AUTO_COOLDOWN_MS) continue;
       }
       try {
-        await prefetchInbox(id, pages);
+        await prefetchInbox(id, opts?.pages != null ? { pages: opts.pages } : { limit });
       } catch {
         /* keep going for other accounts */
       }
@@ -422,7 +491,7 @@ export async function countCached(): Promise<{ details: number; lists: number; f
 async function clearOfflineStores(): Promise<void> {
   const db = await openDb();
   await Promise.all(
-    (['folders', 'lists', 'details', 'meta'] as StoreName[]).map(
+    (['folders', 'lists', 'details', 'meta', 'outbox'] as StoreName[]).map(
       (name) =>
         new Promise<void>((resolve, reject) => {
           const tx = db.transaction(name, 'readwrite');
@@ -432,6 +501,100 @@ async function clearOfflineStores(): Promise<void> {
         }),
     ),
   );
+}
+
+/** Queue a send or draft while offline; flushed on reconnect. */
+export async function enqueueCompose(kind: ComposeQueueKind, body: unknown): Promise<ComposeQueueItem> {
+  const item: ComposeQueueItem = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+    kind,
+    body,
+    createdAt: Date.now(),
+  };
+  await withStore('outbox', 'readwrite', (s) => s.put(item, item.id));
+  notifyOutbox();
+  return item;
+}
+
+export async function listComposeQueue(): Promise<ComposeQueueItem[]> {
+  const rows = await withStore<ComposeQueueItem[]>('outbox', 'readonly', (s) => s.getAll());
+  return (rows ?? []).sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function composeQueueCount(): Promise<number> {
+  return withStore('outbox', 'readonly', (s) => s.count());
+}
+
+async function removeComposeItem(id: string): Promise<void> {
+  await withStore('outbox', 'readwrite', (s) => s.delete(id));
+}
+
+let outboxFlushBusy = false;
+const outboxListeners = new Set<() => void>();
+let outboxActivity: { done: number; total: number; label?: string } | null = null;
+
+function notifyOutbox() {
+  outboxListeners.forEach((fn) => fn());
+}
+
+export function getOutboxActivity(): { done: number; total: number; label?: string } | null {
+  return outboxActivity;
+}
+
+export function subscribeOutboxActivity(fn: () => void): () => void {
+  outboxListeners.add(fn);
+  return () => {
+    outboxListeners.delete(fn);
+  };
+}
+
+/** Drive SyncStatus for sequential sends (mail merge, etc.). */
+export function setBatchSendActivity(a: { done: number; total: number; label?: string } | null) {
+  outboxActivity = a;
+  notifyOutbox();
+}
+
+function composeOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine;
+}
+
+/** POST queued send/draft payloads once the network is back. */
+export async function flushComposeQueue(): Promise<{ sent: number; drafts: number }> {
+  if (outboxFlushBusy || !composeOnline()) return { sent: 0, drafts: 0 };
+  const items = await listComposeQueue();
+  if (!items.length) return { sent: 0, drafts: 0 };
+  outboxFlushBusy = true;
+  let sent = 0;
+  let drafts = 0;
+  outboxActivity = { done: 0, total: items.length };
+  notifyOutbox();
+  try {
+    for (let i = 0; i < items.length; i++) {
+      if (!composeOnline()) break;
+      const item = items[i]!;
+      try {
+        if (item.kind === 'send') {
+          await api.post('/send', item.body);
+          sent += 1;
+        } else {
+          await api.post('/drafts', item.body);
+          drafts += 1;
+        }
+        await removeComposeItem(item.id);
+      } catch (e) {
+        if (isOfflineError(e)) break;
+        // Drop permanently bad payloads so one poison item cannot block the queue.
+        await removeComposeItem(item.id);
+      }
+      outboxActivity = { done: i + 1, total: items.length };
+      notifyOutbox();
+    }
+  } finally {
+    outboxFlushBusy = false;
+    outboxActivity = null;
+    notifyOutbox();
+  }
+  return { sent, drafts };
 }
 
 /** Wipe the entire offline DB (logout / clear cache). */
@@ -503,21 +666,37 @@ function networkUp(): boolean {
   return typeof navigator === 'undefined' || navigator.onLine;
 }
 
-/** Download recent INBOX pages + message bodies for offline reading. */
+export interface PrefetchOpts {
+  /** Max Inbox messages to cache; `'all'` keeps paging until the folder ends. */
+  limit?: OfflineDownloadLimit;
+  /** Explicit page count (used for light new-mail refresh). Overrides limit when set. */
+  pages?: number;
+  onProgress?: (p: PrefetchProgress) => void;
+}
+
+/** Download INBOX list pages + message bodies for offline reading on this browser. */
 export async function prefetchInbox(
   accountId: number,
-  pages = DEFAULT_PAGES,
+  opts: PrefetchOpts | number = {},
   onProgress?: (p: PrefetchProgress) => void,
 ): Promise<{ messages: number; bodies: number }> {
+  // legacy: prefetchInbox(id, pages, onProgress)
+  const normalized: PrefetchOpts =
+    typeof opts === 'number' ? { pages: opts, onProgress } : { ...opts, onProgress: opts.onProgress ?? onProgress };
+  const limit = normalized.limit ?? getOfflineDownloadLimit();
+  const pages = normalized.pages ?? pagesForLimit(limit);
+  const cap = normalized.pages != null ? pages * PAGE_SIZE : messageCap(limit);
+  const progressCb = normalized.onProgress;
+
   const report = (p: PrefetchProgress) => {
     setSyncActivity({ accountId, ...p });
-    onProgress?.(p);
+    progressCb?.(p);
   };
   try {
     if (!networkUp()) return { messages: 0, bodies: 0 };
     await getKey();
     let folderPath = 'INBOX';
-    report({ phase: 'lists', done: 0, total: pages });
+    report({ phase: 'lists', done: 0, total: Number.isFinite(cap) ? Math.ceil(cap / PAGE_SIZE) : pages });
     try {
       const { folders } = await api.get<{ folders: Folder[] }>(`/accounts/${accountId}/folders`);
       await putFolders(accountId, folders);
@@ -530,15 +709,22 @@ export async function prefetchInbox(
     }
 
     const uids: number[] = [];
+    let listTotalPages = pages;
     for (let page = 0; page < pages; page++) {
-      if (!networkUp()) break;
-      report({ phase: 'lists', done: page, total: pages });
+      if (!networkUp() || uids.length >= cap) break;
+      report({ phase: 'lists', done: page, total: listTotalPages });
       try {
         const p = new URLSearchParams({ folder: folderPath, page: String(page), page_size: String(PAGE_SIZE), threads: 'true' });
         const list = await api.get<MessagePage>(`/accounts/${accountId}/messages?${p}`);
         await putListPage(accountId, folderPath, {}, list);
-        for (const m of list.messages) uids.push(m.uid);
-        if (!list.has_more) break;
+        if (limit === 'all' && list.total > 0) {
+          listTotalPages = Math.max(1, Math.ceil(list.total / PAGE_SIZE));
+        }
+        for (const m of list.messages) {
+          if (uids.length >= cap) break;
+          uids.push(m.uid);
+        }
+        if (!list.has_more || uids.length >= cap) break;
       } catch (e) {
         if (isOfflineError(e)) break;
         throw e;

@@ -18,5 +18,21 @@
   ],
   "shortcuts": [
     { "name": "New message", "short_name": "Compose", "url": "/?compose=1", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
-  ]
+  ],
+  "share_target": {
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "files",
+          "accept": ["*/*", "image/*", "text/*", "application/pdf"]
+        }
+      ]
+    }
+  }
 }

@@ -9,14 +9,18 @@ import {
   useStatus,
 } from './hooks/data';
 import { ComposeProvider } from './components/Compose';
+import { CommandPalette } from './components/CommandPalette';
+import { KeyboardShortcuts } from './components/KeyboardShortcuts';
 import { allowNativeContextMenu } from './components/ContextMenu';
 import { OAuthResult } from './components/OAuth';
 import { OutboxPage, SnoozedPage } from './pages/Queues';
-import { InviteAcceptPage, LoginPage, SetupPage, VerifyEmailPage, VerifyGate } from './pages/AuthPages';
+import { InviteAcceptPage, LoginPage, SetupPage, TwoFaRequiredGate, VerifyEmailPage, VerifyGate } from './pages/AuthPages';
 import { MailLayout } from './pages/MailLayout';
 import { AddressesPage, SettingsPage } from './pages/Settings';
 import { AdminPage } from './pages/Admin';
 import { Onboarding } from './pages/Onboarding';
+import { CalendarPage } from './pages/Calendar';
+import { ContactsPage } from './pages/Contacts';
 import { FullLoader } from './pages/Reader';
 import { Backdrop } from './components/Backdrop';
 import { TitleBar } from './components/Shell';
@@ -29,36 +33,34 @@ function Home() {
   if (!accounts) return <FullLoader />;
   if (accounts.length === 0) return <Navigate to="/welcome" replace />;
   const params = new URLSearchParams(window.location.search);
-  return <Navigate to={`/mail/${accounts[0].id}/INBOX${params.get('compose') ? '?compose=1' : ''}`} replace />;
-}
-
-function TwoFaGate({ children }: { children: React.ReactNode }) {
-  const { data: me } = useMe();
-  const { pathname } = useLocation();
-  if (!me?.requires_2fa_setup) return children;
-  const allowed =
-    pathname === '/settings' ||
-    pathname.startsWith('/settings/security') ||
-    pathname.startsWith('/admin');
-  if (!allowed) return <Navigate to="/settings/security" replace />;
-  return children;
+  const qs = new URLSearchParams();
+  if (params.get('compose')) qs.set('compose', '1');
+  if (params.get('share')) qs.set('share', '1');
+  const q = qs.toString();
+  return <Navigate to={`/mail/${accounts[0].id}/INBOX${q ? `?${q}` : ''}`} replace />;
 }
 
 function Authed() {
-  useLiveEvents(true);
-  useAutoOfflinePrefetch(true);
+  const { data: me } = useMe();
+  const mailOk = !!me && me.email_verified !== false && !me.requires_2fa_setup;
+  useLiveEvents(mailOk);
+  useAutoOfflinePrefetch(mailOk);
   useServiceWorkerNavigation();
   return (
-    <ComposeProvider>
-      <PrefsSync />
-      <OAuthResult />
-      <VerifyGate>
-        <TwoFaGate>
+    <VerifyGate>
+      <TwoFaRequiredGate>
+        <ComposeProvider>
+          <PrefsSync />
+          <OAuthResult />
+          <CommandPalette />
+          <KeyboardShortcuts />
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/welcome" element={<Onboarding />} />
             <Route path="/mail/:accountId/:folder" element={<MailLayout />} />
             <Route path="/mail/:accountId/:folder/:uid" element={<MailLayout />} />
+            <Route path="/calendar" element={<CalendarPage />} />
+            <Route path="/contacts" element={<ContactsPage />} />
             <Route path="/addresses" element={<AddressesPage />} />
             <Route path="/outbox" element={<OutboxPage />} />
             <Route path="/snoozed" element={<SnoozedPage />} />
@@ -69,9 +71,9 @@ function Authed() {
             <Route path="/admin/:section/:id" element={<AdminPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-        </TwoFaGate>
-      </VerifyGate>
-    </ComposeProvider>
+        </ComposeProvider>
+      </TwoFaRequiredGate>
+    </VerifyGate>
   );
 }
 

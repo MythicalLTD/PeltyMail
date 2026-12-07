@@ -73,6 +73,12 @@ pub struct SendInput {
     pub send_at: Option<i64>,
     /// Draft this message was composed from (deleted after sending).
     pub draft_id: Option<String>,
+    /// PGP/MIME: full Content-Type (incl. boundary) for a custom body subtree.
+    #[serde(default)]
+    pub mime_content_type: Option<String>,
+    /// PGP/MIME: body bytes matching `mime_content_type` (multipart parts).
+    #[serde(default)]
+    pub mime_body: Option<String>,
 }
 
 pub struct Built {
@@ -107,14 +113,23 @@ pub async fn owned_identity(
     let ident = Identity::find_by_id(id)
         .one(&state.db)
         .await?
-        .filter(|i| i.user_id == user_id)
         .ok_or_else(|| AppError::bad("unknown sender identity"))?;
-    let acc = Account::find_by_id(ident.account_id)
-        .one(&state.db)
-        .await?
-        .filter(|a| a.user_id == user_id)
-        .ok_or(AppError::NotFound)?;
-    Ok((ident, acc))
+    // Owner identities: identity.user_id matches caller.
+    if ident.user_id == user_id {
+        let acc = Account::find_by_id(ident.account_id)
+            .one(&state.db)
+            .await?
+            .filter(|a| a.user_id == user_id)
+            .ok_or(AppError::NotFound)?;
+        return Ok((ident, acc));
+    }
+    // Shared mailbox send: use an identity belonging to the mailbox owner when can_send.
+    let access = crate::routes::accounts::accessible_account(state, user_id, ident.account_id).await?;
+    access.require_send()?;
+    if !access.shared {
+        return Err(AppError::bad("unknown sender identity"));
+    }
+    Ok((ident, access.account))
 }
 
 /// Builds the RFC 5322 message. `draft` relaxes validation (no recipients needed).
@@ -205,33 +220,55 @@ pub async fn build(
         );
     }
 
-    let has_html = input.html.as_deref().is_some_and(|h| !h.trim().is_empty());
-    let body_part = || match input.html.as_deref().filter(|h| !h.trim().is_empty()) {
-        Some(html) => MultiPart::alternative_plain_html(input.text.clone(), html.to_string()),
-        None => MultiPart::mixed().singlepart(SinglePart::plain(input.text.clone())),
-    };
-    let message = if input.attachments.is_empty() {
-        if has_html {
-            b.multipart(body_part())
-        } else {
-            b.singlepart(SinglePart::plain(input.text.clone()))
-        }
+    let mime_ct = input
+        .mime_content_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mime_body = input
+        .mime_body
+        .as_deref()
+        .map(str::trim_start)
+        .filter(|s| !s.is_empty());
+
+    let message = if let (Some(ct), Some(body)) = (mime_ct, mime_body) {
+        // PGP/MIME (or other client-built MIME): Content-Type carries the boundary.
+        let parsed = ContentType::parse(ct)
+            .map_err(|e| AppError::bad(format!("invalid mime_content_type: {e}")))?;
+        b.singlepart(
+            SinglePart::builder()
+                .header(parsed)
+                .body(body.as_bytes().to_vec()),
+        )
     } else {
-        let mut mixed = MultiPart::mixed().multipart(body_part());
-        for a in &input.attachments {
-            let data = STANDARD
-                .decode(a.data.split(',').next_back().unwrap_or(""))
-                .map_err(|_| {
-                    AppError::bad(format!("attachment {} is not valid base64", a.filename))
-                })?;
-            let ct = a
-                .content_type
-                .as_deref()
-                .and_then(|c| ContentType::parse(c).ok())
-                .unwrap_or_else(|| ContentType::parse("application/octet-stream").unwrap());
-            mixed = mixed.singlepart(LAttachment::new(a.filename.clone()).body(data, ct));
+        let has_html = input.html.as_deref().is_some_and(|h| !h.trim().is_empty());
+        let body_part = || match input.html.as_deref().filter(|h| !h.trim().is_empty()) {
+            Some(html) => MultiPart::alternative_plain_html(input.text.clone(), html.to_string()),
+            None => MultiPart::mixed().singlepart(SinglePart::plain(input.text.clone())),
+        };
+        if input.attachments.is_empty() {
+            if has_html {
+                b.multipart(body_part())
+            } else {
+                b.singlepart(SinglePart::plain(input.text.clone()))
+            }
+        } else {
+            let mut mixed = MultiPart::mixed().multipart(body_part());
+            for a in &input.attachments {
+                let data = STANDARD
+                    .decode(a.data.split(',').next_back().unwrap_or(""))
+                    .map_err(|_| {
+                        AppError::bad(format!("attachment {} is not valid base64", a.filename))
+                    })?;
+                let ct = a
+                    .content_type
+                    .as_deref()
+                    .and_then(|c| ContentType::parse(c).ok())
+                    .unwrap_or_else(|| ContentType::parse("application/octet-stream").unwrap());
+                mixed = mixed.singlepart(LAttachment::new(a.filename.clone()).body(data, ct));
+            }
+            b.multipart(mixed)
         }
-        b.multipart(mixed)
     }
     .map_err(|e| AppError::bad(format!("cannot build message: {e}")))?;
     Ok(Built {
@@ -244,17 +281,28 @@ pub async fn build(
 /// Sends right now and does the bookkeeping (Sent copy, \Answered, draft cleanup, contacts).
 pub async fn deliver(state: &AppState, user_id: i32, input: &SendInput) -> AppResult<String> {
     let built = build(state, user_id, input, false).await?;
+    let mut raw = built.message.formatted();
+    // Opt-in MDN: prepend so we avoid lettre's unstructured Header trait friction.
+    if crate::routes::compose::user_prefs(state, user_id)
+        .await
+        .request_read_receipt
+    {
+        let mut prefixed =
+            format!("Disposition-Notification-To: <{}>\r\n", built.from).into_bytes();
+        prefixed.extend_from_slice(&raw);
+        raw = prefixed;
+    }
     if mail::is_jmap(&built.account) {
-        crate::jmap::send(state, &built.account, &built.message).await?;
+        crate::jmap::send_raw(state, &built.account, &built.message, &raw).await?;
     } else {
-        smtp::send(
+        smtp::send_raw(
             &mail::smtp_settings(state, &built.account).await?,
-            &built.message,
+            built.message.envelope(),
+            &raw,
         )
         .await?;
     }
     learn_contacts(state, user_id, input).await;
-    let raw = built.message.formatted();
     let st = state.clone();
     let acc = built.account.clone();
     let reply = input.reply.clone();

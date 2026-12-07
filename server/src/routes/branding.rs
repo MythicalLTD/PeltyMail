@@ -116,7 +116,21 @@ pub async fn manifest(State(state): State<AppState>) -> Response {
                 "url": "/?compose=1",
                 "icons": [{ "src": icon_192, "sizes": "192x192" }]
             }
-        ]
+        ],
+        "share_target": {
+            "action": "/share",
+            "method": "POST",
+            "enctype": "multipart/form-data",
+            "params": {
+                "title": "title",
+                "text": "text",
+                "url": "url",
+                "files": [{
+                    "name": "files",
+                    "accept": ["*/*", "image/*", "text/*", "application/pdf"]
+                }]
+            }
+        }
     });
     (
         [

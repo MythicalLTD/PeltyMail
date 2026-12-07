@@ -13,11 +13,125 @@ use serde_json::{Value, json};
 use super::accounts::owned_account;
 use crate::{
     auth::AuthUser,
-    entities::{Contact, Outbox, Snooze, contact, outbox, snooze},
+    entities::{Contact, ContactSource, Outbox, Snooze, account, contact, outbox, snooze},
     error::{AppError, AppResult},
     outbox::{self as ob, SendInput},
     state::AppState,
 };
+
+fn open_dav_pass(state: &AppState, sealed: Option<&str>) -> Option<String> {
+    sealed
+        .and_then(|s| state.cipher.open(s).ok())
+        .filter(|s| !s.is_empty())
+}
+
+fn contact_dav_uid(c: &contact::Model) -> String {
+    c.external_id
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("peltymail-{}", c.id))
+}
+
+async fn carddav_put_contact(state: &AppState, c: &contact::Model) -> AppResult<()> {
+    if c.source != "carddav" {
+        return Ok(());
+    }
+    let Some(sid) = c.source_id else {
+        return Ok(());
+    };
+    let src = ContactSource::find_by_id(sid)
+        .one(&state.db)
+        .await?
+        .filter(|s| s.user_id == c.user_id && s.kind == "carddav")
+        .ok_or_else(|| AppError::bad("CardDAV source missing for this contact"))?;
+    let collection = src
+        .url
+        .as_deref()
+        .ok_or_else(|| AppError::bad("CardDAV source has no URL"))?;
+    let pass = open_dav_pass(state, src.auth_pass.as_deref());
+    let vcard = crate::dav::build_vcard(c);
+    let url = crate::dav::object_url(collection, &contact_dav_uid(c), "vcf");
+    crate::dav::put(
+        &url,
+        "text/vcard; charset=utf-8",
+        &vcard,
+        src.auth_user.as_deref(),
+        pass.as_deref(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn carddav_delete_contact(state: &AppState, c: &contact::Model) -> AppResult<()> {
+    if c.source != "carddav" {
+        return Ok(());
+    }
+    let Some(sid) = c.source_id else {
+        return Ok(());
+    };
+    let Some(src) = ContactSource::find_by_id(sid)
+        .one(&state.db)
+        .await?
+        .filter(|s| s.user_id == c.user_id && s.kind == "carddav")
+    else {
+        return Ok(());
+    };
+    let Some(collection) = src.url.as_deref() else {
+        return Ok(());
+    };
+    let pass = open_dav_pass(state, src.auth_pass.as_deref());
+    let url = crate::dav::object_url(collection, &contact_dav_uid(c), "vcf");
+    crate::dav::delete(&url, src.auth_user.as_deref(), pass.as_deref()).await?;
+    Ok(())
+}
+
+async fn provider_account_for_contact(
+    state: &AppState,
+    c: &contact::Model,
+) -> AppResult<Option<account::Model>> {
+    if !matches!(c.source.as_str(), "google" | "microsoft") {
+        return Ok(None);
+    }
+    let Some(sid) = c.source_id else {
+        return Ok(None);
+    };
+    let Some(src) = ContactSource::find_by_id(sid)
+        .one(&state.db)
+        .await?
+        .filter(|s| s.user_id == c.user_id && s.kind == c.source)
+    else {
+        return Ok(None);
+    };
+    let Some(aid) = src.account_id else {
+        return Ok(None);
+    };
+    let acc = owned_account(state, c.user_id, aid).await?;
+    if acc.auth_type != c.source {
+        return Err(AppError::bad(format!(
+            "link a {} mailbox for this contact source",
+            c.source
+        )));
+    }
+    Ok(Some(acc))
+}
+
+async fn provider_put_contact(state: &AppState, c: &contact::Model) -> AppResult<Option<String>> {
+    let Some(acc) = provider_account_for_contact(state, c).await? else {
+        return Ok(None);
+    };
+    let remote_id = crate::provider_sync::upsert_contact(state, &acc, c).await?;
+    Ok(Some(remote_id))
+}
+
+async fn provider_delete_contact(state: &AppState, c: &contact::Model) -> AppResult<()> {
+    let Some(acc) = provider_account_for_contact(state, c).await? else {
+        return Ok(());
+    };
+    let Some(ext) = c.external_id.as_deref() else {
+        return Ok(());
+    };
+    crate::provider_sync::delete_contact(state, &acc, ext).await
+}
 
 // ------------------------------------------------------------------- prefs
 
@@ -51,6 +165,8 @@ pub struct Prefs {
     pub last_account: Option<i32>,
     /// hints and prompts the user closed ("promo", "push-sidebar", …)
     pub dismissed: Vec<String>,
+    /// ask recipients for a read receipt when sending (Disposition-Notification-To)
+    pub request_read_receipt: bool,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +185,7 @@ pub struct PrefsInput {
     collapsed_accounts: Option<Vec<i32>>,
     last_account: Option<i32>,
     dismissed: Option<Vec<String>>,
+    request_read_receipt: Option<bool>,
 }
 
 const THEMES: &[&str] = &["dark", "light", "auto"];
@@ -160,6 +277,10 @@ async fn user_prefs_raw(state: &AppState, user_id: i32) -> Prefs {
             .collect(),
         last_account: get("last_account").await.and_then(|v| v.parse().ok()),
         dismissed: split_list(get("dismissed").await),
+        request_read_receipt: get("request_read_receipt")
+            .await
+            .map(|v| v == "1")
+            .unwrap_or(false),
     }
 }
 
@@ -216,6 +337,11 @@ pub async fn put_prefs(
     if let Some(c) = p.confirm_delete {
         state
             .set_setting(&key(user.id, "confirm_delete"), &flag(c))
+            .await?;
+    }
+    if let Some(r) = p.request_read_receipt {
+        state
+            .set_setting(&key(user.id, "request_read_receipt"), &flag(r))
             .await?;
     }
     if let Some(t) = p.theme {
@@ -447,6 +573,25 @@ pub struct ContactOut {
     email: String,
     name: Option<String>,
     times: i32,
+    phone: Option<String>,
+    org: Option<String>,
+    notes: Option<String>,
+    avatar_url: Option<String>,
+    source: String,
+}
+
+fn contact_out(c: contact::Model) -> ContactOut {
+    ContactOut {
+        id: c.id,
+        email: c.email,
+        name: c.name,
+        times: c.times,
+        phone: c.phone,
+        org: c.org,
+        notes: c.notes,
+        avatar_url: c.avatar_url,
+        source: c.source,
+    }
 }
 
 pub async fn contacts(
@@ -473,22 +618,19 @@ pub async fn contacts(
         .limit(if q.q.is_some() { 8 } else { 500 })
         .all(&state.db)
         .await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|c| ContactOut {
-                id: c.id,
-                email: c.email,
-                name: c.name,
-                times: c.times,
-            })
-            .collect(),
-    ))
+    Ok(Json(rows.into_iter().map(contact_out).collect()))
 }
 
 #[derive(Deserialize)]
 pub struct ContactInput {
     email: String,
     name: Option<String>,
+    #[serde(default)]
+    phone: Option<String>,
+    #[serde(default)]
+    org: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 pub async fn create_contact(
@@ -512,16 +654,15 @@ pub async fn create_contact(
         name: Set(input.name.filter(|n| !n.trim().is_empty())),
         times: Set(0),
         last_used: Set(0),
+        phone: Set(input.phone.filter(|n| !n.trim().is_empty())),
+        org: Set(input.org.filter(|n| !n.trim().is_empty())),
+        notes: Set(input.notes.filter(|n| !n.trim().is_empty())),
+        source: Set("local".into()),
         ..Default::default()
     }
     .insert(&state.db)
     .await?;
-    Ok(Json(ContactOut {
-        id: c.id,
-        email: c.email,
-        name: c.name,
-        times: c.times,
-    }))
+    Ok(Json(contact_out(c)))
 }
 
 pub async fn update_contact(
@@ -538,13 +679,19 @@ pub async fn update_contact(
     let mut am = c.into_active_model();
     am.email = Set(super::auth::validate_email(&input.email)?);
     am.name = Set(input.name.filter(|n| !n.trim().is_empty()));
-    let c = am.update(&state.db).await?;
-    Ok(Json(ContactOut {
-        id: c.id,
-        email: c.email,
-        name: c.name,
-        times: c.times,
-    }))
+    am.phone = Set(input.phone.filter(|n| !n.trim().is_empty()));
+    am.org = Set(input.org.filter(|n| !n.trim().is_empty()));
+    am.notes = Set(input.notes.filter(|n| !n.trim().is_empty()));
+    let mut c = am.update(&state.db).await?;
+    carddav_put_contact(&state, &c).await?;
+    if let Some(remote_id) = provider_put_contact(&state, &c).await? {
+        if c.external_id.as_deref() != Some(remote_id.as_str()) {
+            let mut am = c.into_active_model();
+            am.external_id = Set(Some(remote_id));
+            c = am.update(&state.db).await?;
+        }
+    }
+    Ok(Json(contact_out(c)))
 }
 
 pub async fn delete_contact(
@@ -552,11 +699,14 @@ pub async fn delete_contact(
     AuthUser { user, .. }: AuthUser,
     Path(id): Path<i32>,
 ) -> AppResult<Json<Value>> {
-    Contact::delete_many()
-        .filter(contact::Column::Id.eq(id))
-        .filter(contact::Column::UserId.eq(user.id))
-        .exec(&state.db)
-        .await?;
+    let c = Contact::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .filter(|c| c.user_id == user.id)
+        .ok_or(AppError::NotFound)?;
+    carddav_delete_contact(&state, &c).await?;
+    provider_delete_contact(&state, &c).await?;
+    Contact::delete_by_id(c.id).exec(&state.db).await?;
     Ok(Json(json!({"ok": true})))
 }
 
