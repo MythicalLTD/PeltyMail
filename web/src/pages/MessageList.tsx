@@ -558,7 +558,7 @@ export function MessageList({
             <Loader size="sm" color="gray" />
           </Group>
         )}
-        <Box h={{ base: 'calc(104px + var(--pm-safe-bottom))', md: 16 }} />
+        <Box h={{ base: 'calc(72px + max(8px, var(--pm-safe-bottom)))', md: 16 }} />
       </Box>
       <SnoozeSheet opened={snoozeOpen} onClose={() => setSnoozeOpen(false)} onPick={snoozeSelected} />
       <ContextMenu opened={ctx.opened} onChange={ctx.setOpened} pos={ctx.pos} width={220}>
