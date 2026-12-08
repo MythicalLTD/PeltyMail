@@ -1298,6 +1298,45 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   width: 100%;
 }
 
+.pm-pull {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  transition: height 120ms var(--pm-ease);
+  pointer-events: none;
+}
+.pm-pull-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pm-text-3);
+  opacity: 0.7;
+  transform: scale(0.92);
+  transition: opacity 120ms var(--pm-ease), transform 120ms var(--pm-ease), color 120ms var(--pm-ease);
+}
+.pm-pull-inner[data-ready='true'] {
+  opacity: 1;
+  transform: none;
+  color: var(--pm-accent);
+}
+.pm-spin {
+  animation: pm-spin 0.8s linear infinite;
+}
+@keyframes pm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-spin {
+    animation: none;
+  }
+}
+
 .pm-mail-groups {
   padding: 0 4px 8px;
 }

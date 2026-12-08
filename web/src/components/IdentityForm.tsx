@@ -83,8 +83,8 @@ export function IdentityForm({ identity, onDone }: { identity?: Identity; onDone
           <Group gap={12} wrap="nowrap" align="flex-start" className="pm-card" p={16} style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
             <IconInfoCircle size={20} style={{ flexShrink: 0 }} color="var(--pm-text-2)" />
             <Text fz={13} c="dimmed">
-              Wildcard identity: mail to <b>any</b> address on <b>{form.values.email.trim().slice(2) || 'this domain'}</b> is tagged with it, and
-              replies are sent from the exact address that was written to. Your SMTP server must allow sending as these addresses (e.g. Mailcow
+              Catch-all: tags mail to <b>any</b> @{form.values.email.trim().slice(2) || 'domain'} address and lets you <b>reply</b> from that exact
+              address. New messages still use your main address — not random *@ ones. SMTP must allow sending as these addresses (e.g. Mailcow
               sender ACL).
             </Text>
           </Group>

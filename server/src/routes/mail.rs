@@ -585,6 +585,41 @@ pub async fn sync_status(
     Ok(Json(json!({ "progress": state.idle.sync.progress_for(&ids) })))
 }
 
+#[derive(Deserialize)]
+pub struct SyncQuery {
+    folder: Option<String>,
+}
+
+/// Wake the background indexer so new mail shows up sooner (pull-to-refresh / refresh button).
+pub async fn trigger_sync(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path(id): Path<i32>,
+    Query(q): Query<SyncQuery>,
+) -> AppResult<Json<Value>> {
+    let folder = q.folder.filter(|f| !f.is_empty());
+    if id < 0 {
+        // unified inbox: nudge every mailbox the user can open
+        let accounts = crate::entities::Account::find()
+            .filter(account::Column::UserId.eq(user.id))
+            .all(&state.db)
+            .await?;
+        for acc in &accounts {
+            state
+                .idle
+                .sync
+                .trigger(acc.id, folder.as_deref());
+        }
+        return Ok(Json(json!({ "ok": true, "accounts": accounts.len() })));
+    }
+    let acc = accessible_account(&state, user.id, id).await?.account;
+    state
+        .idle
+        .sync
+        .trigger(acc.id, folder.as_deref());
+    Ok(Json(json!({ "ok": true, "account_id": acc.id })))
+}
+
 async fn expunge(sess: &mut ImapSession, set: &str, uidplus: bool) -> AppResult<()> {
     if uidplus {
         let s = sess.uid_expunge(set).await?;

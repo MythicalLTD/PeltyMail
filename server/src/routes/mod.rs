@@ -123,6 +123,7 @@ pub fn router(state: AppState) -> Router {
         .route("/accounts/{id}/snooze", post(mail::snooze))
         .route("/unified", get(mail::unified))
         .route("/sync", get(mail::sync_status))
+        .route("/accounts/{id}/sync", post(mail::trigger_sync))
         .route(
             "/send",
             post(compose::send).layer(DefaultBodyLimit::max(40 * 1024 * 1024)),

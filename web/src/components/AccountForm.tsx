@@ -58,6 +58,7 @@ export function CatchAllSwitch({ account }: { account: Account }) {
           signature: '',
           is_default: false,
           notify: true,
+          can_send: true,
         });
         notifications.show({ message: `Catch-all on for ${domain}` });
       } else if (!on && existing) {
@@ -75,7 +76,7 @@ export function CatchAllSwitch({ account }: { account: Account }) {
   return (
     <Switch
       label="Catch-all for this domain"
-      description={`Tag mail to any @${domain} address and reply from the exact address it was sent to. SMTP must allow sending as those addresses.`}
+      description={`Tags mail to any @${domain} address and lets you reply from that exact address. New messages still send from ${account.email} — not from random *@ addresses.`}
       checked={!!existing}
       disabled={busy}
       onChange={(e) => toggle(e.currentTarget.checked)}

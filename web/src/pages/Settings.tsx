@@ -621,7 +621,7 @@ function IdentitiesPage() {
         );
       })}
       <Text fz={13} c="dimmed" px={4}>
-        Use <b>*@yourdomain.com</b> to tag every address of a catch-all domain and reply from the exact address that was written to.
+        Use <b>*@yourdomain.com</b> for catch-all: tag every address and reply as that address. New mail still sends from your main address.
       </Text>
       <Sheet opened={!!editing} onClose={close} title={editing === 'new' ? 'Add address' : 'Edit address'} size="94%">
         {editing && (

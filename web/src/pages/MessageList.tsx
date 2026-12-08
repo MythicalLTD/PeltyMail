@@ -15,12 +15,13 @@ import {
   IconAlertCircle,
   IconClock,
   IconTag,
+  IconRefresh,
 } from '@tabler/icons-react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { api, type Folder, type Identity, type MailAction, type Summary } from '../lib/api';
 import { addrLabel, encodeFolder, listDate } from '../lib/format';
 import { useConfirmDelete } from '../lib/confirmDelete';
-import { UNIFIED, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
+import { UNIFIED, keys, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { ContextMenu, useContextMenu } from '../components/ContextMenu';
@@ -100,7 +101,13 @@ export function MessageList({
   folder: string;
   folderInfo?: Folder;
   selectedUid?: number;
-  header: (ctx: { total: number; loading: boolean; selecting: boolean }) => React.ReactNode;
+  header: (ctx: {
+    total: number;
+    loading: boolean;
+    selecting: boolean;
+    refresh: () => void;
+    refreshing: boolean;
+  }) => React.ReactNode;
   /** Phone layout: messages grouped by day in large cards, filters live in the tab bar. */
   sections?: boolean;
 }) {
@@ -108,7 +115,7 @@ export function MessageList({
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const filters = useFilters();
-  const { data, isLoading, isError, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } = useMessages(accountId, folder, filters);
+  const { data, isLoading, isError, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch, isFetching } = useMessages(accountId, folder, filters);
   const { data: identities } = useIdentities();
   const action = useMailAction(accountId, folder);
   const qc = useQueryClient();
@@ -117,6 +124,10 @@ export function MessageList({
   const ctx = useContextMenu();
   const [ctxMsg, setCtxMsg] = useState<Summary | null>(null);
   const anchor = useRef<number | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pull = useRef<{ y: number; pulling: boolean } | null>(null);
+  const [pullDy, setPullDy] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   // Hide broken sync stubs (Unknown / no subject / date=0 → "January 1970").
   const messages: Summary[] = useMemo(
     () =>
@@ -288,6 +299,55 @@ export function MessageList({
   };
   const anyFilter = !!(filters.q || filters.to || filters.unread || filters.flagged);
 
+  const refreshMail = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const qs = folder ? `?folder=${encodeURIComponent(folder)}` : '';
+      await api.post(`/accounts/${accountId}/sync${qs}`);
+      await Promise.all([
+        refetch(),
+        qc.invalidateQueries({ queryKey: keys.folders(accountId) }),
+        qc.invalidateQueries({ queryKey: ['folders'] }),
+        qc.invalidateQueries({ queryKey: ['sync'] }),
+      ]);
+    } catch (e) {
+      notifications.show({ message: (e as Error).message || 'Could not refresh' });
+    } finally {
+      setRefreshing(false);
+      setPullDy(0);
+    }
+  };
+
+  const onPullStart = (e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse') return;
+    const el = scrollRef.current;
+    if (!el || el.scrollTop > 0 || refreshing) return;
+    pull.current = { y: e.clientY, pulling: false };
+  };
+  const onPullMove = (e: React.PointerEvent) => {
+    const p = pull.current;
+    const el = scrollRef.current;
+    if (!p || !el) return;
+    const dy = e.clientY - p.y;
+    if (!p.pulling) {
+      if (dy < 10 || el.scrollTop > 0) {
+        pull.current = null;
+        return;
+      }
+      p.pulling = true;
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    }
+    e.preventDefault();
+    setPullDy(Math.min(96, Math.max(0, dy * 0.45)));
+  };
+  const onPullEnd = () => {
+    const p = pull.current;
+    pull.current = null;
+    if (p?.pulling && pullDy > 56) void refreshMail();
+    else setPullDy(0);
+  };
+
   return (
     <Stack gap={0} h="100%" style={{ minHeight: 0 }}>
       <Box px={{ base: 16, md: 12 }} pt={{ base: 4, md: 12 }} pb={8}>
@@ -353,7 +413,13 @@ export function MessageList({
             </Group>
           </Group>
         ) : (
-          header({ total, loading: isLoading, selecting: false })
+          header({
+            total,
+            loading: isLoading,
+            selecting: false,
+            refresh: () => void refreshMail(),
+            refreshing: refreshing || (isFetching && !isFetchingNextPage),
+          })
         )}
         {(!sections || filters.to) && (
         <div className="pm-hscroll" style={{ marginTop: 8 }}>
@@ -384,7 +450,29 @@ export function MessageList({
         )}
       </Box>
 
-      <Box className="pm-scroll" px={{ base: 4, md: 0 }} style={{ flex: 1, minHeight: 0 }}>
+      <Box
+        ref={scrollRef}
+        className="pm-scroll"
+        px={{ base: 4, md: 0 }}
+        style={{ flex: 1, minHeight: 0, touchAction: 'pan-y' }}
+        onPointerDown={onPullStart}
+        onPointerMove={onPullMove}
+        onPointerUp={onPullEnd}
+        onPointerCancel={onPullEnd}
+      >
+        <div
+          className="pm-pull"
+          data-active={pullDy > 8 || refreshing || undefined}
+          style={{ height: refreshing ? 44 : pullDy }}
+          aria-hidden
+        >
+          {(pullDy > 8 || refreshing) && (
+            <span className="pm-pull-inner" data-ready={pullDy > 56 || refreshing || undefined}>
+              {refreshing || isFetching ? <Loader size={16} color="gray" /> : <IconRefresh size={18} stroke={1.75} />}
+              <span>{refreshing ? 'Checking mail…' : pullDy > 56 ? 'Release to refresh' : 'Pull to refresh'}</span>
+            </span>
+          )}
+        </div>
         {isLoading &&
           messages.length === 0 &&
           Array.from({ length: 8 }).map((_, i) => (

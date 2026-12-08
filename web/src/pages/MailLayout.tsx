@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Box, Group, Stack, Text } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
+import { IconRefresh } from '@tabler/icons-react';
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import type { Folder } from '../lib/api';
 import { encodeFolder } from '../lib/format';
@@ -8,6 +9,7 @@ import { clearBadge } from '../lib/push';
 import { UNIFIED, useAccounts, useFolders, useIdentities } from '../hooks/data';
 import { useCompose } from '../components/Compose';
 import { FolderSheet, OfflineBanner, PromoCard, Sidebar, TabBar, TopBar, rememberAccount, useIsDesktop } from '../components/Shell';
+import { Circle } from '../components/ui';
 import { MessageList, SearchField } from './MessageList';
 import { EmptyReader, Reader } from './Reader';
 
@@ -97,7 +99,7 @@ export function MailLayout() {
                 folder={folder}
                 folderInfo={folderInfo}
                 selectedUid={unified ? undefined : uid}
-                header={({ total, loading }) => (
+                header={({ total, loading, refresh, refreshing }) => (
                   <Stack gap={10} className="pm-list-head">
                     <Group justify="space-between" align="flex-start" wrap="nowrap" gap="md">
                       <div style={{ minWidth: 0, flex: 1 }}>
@@ -105,9 +107,12 @@ export function MailLayout() {
                           {title}
                         </Text>
                         <Text fz={13} c="dimmed" className="pm-num" mt={2}>
-                          {subtitle(total, loading)}
+                          {refreshing ? 'Checking for new mail…' : subtitle(total, loading)}
                         </Text>
                       </div>
+                      <Circle label="Check for new mail" onClick={refresh}>
+                        <IconRefresh size={18} stroke={1.75} className={refreshing ? 'pm-spin' : undefined} />
+                      </Circle>
                     </Group>
                     <div className="pm-mail-search">
                       <SearchField />
@@ -152,20 +157,27 @@ export function MailLayout() {
           folder={folder}
           folderInfo={folderInfo}
           sections
-          header={({ total, loading }) => (
+          header={({ total, loading, refresh, refreshing }) => (
             <Stack gap={14} pt={4}>
               {!searching && <PromoCard />}
               <Group justify="space-between" align="flex-end" wrap="nowrap" px={8}>
-                <div style={{ minWidth: 0 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
                   <Text fz={28} fw={700} lh="34px" truncate style={{ letterSpacing: '-0.03em' }}>
                     {searching ? label : search.get('unread') === '1' ? 'Unread' : search.get('flagged') === '1' ? 'Starred' : label}
                   </Text>
                   <Text fz={13} c="dimmed" className="pm-num">
-                    {searching || search.get('unread') || search.get('flagged') || search.get('to')
-                      ? loading ? 'Loading…' : `${total.toLocaleString()} message${total === 1 ? '' : 's'}`
-                      : subtitle(total, loading)}
+                    {refreshing
+                      ? 'Checking for new mail…'
+                      : searching || search.get('unread') || search.get('flagged') || search.get('to')
+                        ? loading
+                          ? 'Loading…'
+                          : `${total.toLocaleString()} message${total === 1 ? '' : 's'}`
+                        : subtitle(total, loading)}
                   </Text>
                 </div>
+                <Circle label="Check for new mail" onClick={refresh}>
+                  <IconRefresh size={18} stroke={1.75} className={refreshing ? 'pm-spin' : undefined} />
+                </Circle>
               </Group>
             </Stack>
           )}
