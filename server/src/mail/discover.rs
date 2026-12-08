@@ -230,7 +230,7 @@ async fn fetch_user_xml(url: String, allow_private: bool) -> Option<String> {
 }
 
 async fn fetch_ispdb(domain: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
+    let client = crate::http::builder()
         .timeout(Duration::from_secs(6))
         .user_agent(concat!("PeltyMail/", env!("CARGO_PKG_VERSION")))
         .build()

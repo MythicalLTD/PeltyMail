@@ -60,7 +60,7 @@ impl Push {
             key_pair,
             public_key,
             subject,
-            http: reqwest::Client::builder()
+            http: crate::http::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .build()?,
         })
@@ -155,7 +155,7 @@ mod tests {
             key_pair: ES256KeyPair::generate(),
             public_key: String::new(),
             subject: "mailto:admin@example.com".into(),
-            http: reqwest::Client::new(),
+            http: crate::http::client(),
         };
         // the "browser" side
         let ua_secret = SecretKey::from_slice(&rand::random::<[u8; 32]>()).unwrap();

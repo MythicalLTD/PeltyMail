@@ -574,7 +574,7 @@ pub async fn safe_client(url: &str, allow_private: bool) -> Result<reqwest::Clie
             "{host} points to a private network address (set PELTYMAIL_WEBHOOK_ALLOW_PRIVATE=true to allow)"
         ));
     }
-    reqwest::Client::builder()
+    crate::http::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .resolve(&host, addr)

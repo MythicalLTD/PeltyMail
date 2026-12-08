@@ -227,8 +227,9 @@ jobs:
           if [[ -n "${{ matrix.docker }}" ]]; then
             # i386: Docker's seccomp profile blocks the 32-bit socket syscalls on the runner.
             extra=""; [[ "${{ matrix.docker }}" == linux/386 ]] && extra="--security-opt seccomp=unconfined"
+            # Slim has no CA store / curl; install both so smoke matches a real runtime image.
             docker run --rm --platform ${{ matrix.docker }} $extra -v "$PWD:/w" -w /w debian:bookworm-slim \
-              bash .github/scripts/smoke.sh "$DIR"
+              bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null && bash .github/scripts/smoke.sh "'"$DIR"'"'
           else
             .github/scripts/smoke.sh "$DIR" "${{ matrix.prefix }}"
           fi

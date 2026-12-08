@@ -1830,7 +1830,7 @@ async fn ai_chat(
     system: &str,
     user_text: &str,
 ) -> AppResult<Value> {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     if provider == "anthropic" {
         let url = format!("{}/v1/messages", base.trim_end_matches('/'));
         let res = client

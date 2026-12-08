@@ -321,7 +321,7 @@ pub async fn sender_avatar(email: &str) -> Option<Vec<u8>> {
         return None;
     }
 
-    let client = reqwest::Client::builder()
+    let client = crate::http::builder()
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::limited(3))
         .user_agent(concat!("PeltyMail/", env!("CARGO_PKG_VERSION")))

@@ -12,6 +12,7 @@ mod entities;
 mod error;
 mod events;
 mod dav;
+mod http;
 mod jmap;
 mod mail;
 mod media;

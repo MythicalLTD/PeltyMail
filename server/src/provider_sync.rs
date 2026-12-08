@@ -33,10 +33,10 @@ pub struct RemoteContact {
 }
 
 fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::http::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .unwrap_or_else(|_| crate::http::client())
 }
 
 fn provider_err(status: reqwest::StatusCode, v: &Value) -> AppError {

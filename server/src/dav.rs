@@ -60,7 +60,7 @@ pub async fn propfind(
     auth_user: Option<&str>,
     auth_pass: Option<&str>,
 ) -> AppResult<(u16, String)> {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let method = reqwest::Method::from_bytes(b"PROPFIND").unwrap_or(reqwest::Method::GET);
     let req = apply_auth(
         client
@@ -89,7 +89,7 @@ pub async fn put(
     auth_user: Option<&str>,
     auth_pass: Option<&str>,
 ) -> AppResult<u16> {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let req = apply_auth(
         client
             .put(url)
@@ -114,7 +114,7 @@ pub async fn delete(
     auth_user: Option<&str>,
     auth_pass: Option<&str>,
 ) -> AppResult<u16> {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let req = apply_auth(client.delete(url), auth_user, auth_pass);
     let res = req
         .send()
