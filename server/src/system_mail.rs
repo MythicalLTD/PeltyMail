@@ -167,7 +167,7 @@ pub async fn create_invite_row(
     Ok(invite::ActiveModel {
         email: Set(email.to_string()),
         name: Set(name.trim().to_string()),
-        token_hash: Set(crate::crypto::sha256_hex(raw_token)),
+        token_hash: Set(crate::crypto::digest_token(raw_token)),
         kind: Set(kind.to_string()),
         is_admin: Set(is_admin),
         created_by: Set(created_by),
@@ -186,7 +186,7 @@ pub async fn find_valid_token(
     raw_token: &str,
     kind: Option<&str>,
 ) -> AppResult<invite::Model> {
-    let hash = crate::crypto::sha256_hex(raw_token);
+    let hash = crate::crypto::digest_token(raw_token);
     let mut q = Invite::find().filter(invite::Column::TokenHash.eq(hash));
     if let Some(k) = kind {
         q = q.filter(invite::Column::Kind.eq(k));

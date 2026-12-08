@@ -698,7 +698,7 @@ pub async fn resend_invite(
     // rotate token on resend / regenerate link
     let token = crypto::random_token();
     let mut am = row.clone().into_active_model();
-    am.token_hash = Set(crypto::sha256_hex(&token));
+    am.token_hash = Set(crypto::digest_token(&token));
     am.expires_at = Set(Utc::now() + chrono::Duration::days(7));
     am.last_sent_at = Set(Some(Utc::now()));
     let row = am.update(&state.db).await?;

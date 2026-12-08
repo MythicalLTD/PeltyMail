@@ -63,7 +63,7 @@ impl FromRequestParts<AppState> for AuthUser {
             .get(COOKIE)
             .map(|c| c.value().to_string())
             .ok_or(AppError::Unauthorized)?;
-        let hash = crypto::sha256_hex(&token);
+        let hash = crypto::digest_token(&token);
         let sess = Session::find()
             .filter(session::Column::TokenHash.eq(hash))
             .one(&state.db)
@@ -156,7 +156,7 @@ async fn api_key_user(parts: &Parts, state: &AppState, key: &str) -> Result<Auth
         .map(|u| u.0.path().to_string())
         .unwrap_or_else(|| parts.uri.path().to_string());
     let row = ApiKey::find()
-        .filter(api_key::Column::Hash.eq(crypto::sha256_hex(key)))
+        .filter(api_key::Column::Hash.eq(crypto::digest_token(key)))
         .one(&state.db)
         .await?
         .ok_or(AppError::Unauthorized)?;
@@ -281,7 +281,7 @@ pub async fn start_session(
     let now = Utc::now();
     session::ActiveModel {
         user_id: Set(user_id),
-        token_hash: Set(crypto::sha256_hex(&token)),
+        token_hash: Set(crypto::digest_token(&token)),
         user_agent: Set(user_agent.map(|u| u.chars().take(250).collect())),
         created_at: Set(now),
         expires_at: Set(now + Duration::days(SESSION_DAYS)),

@@ -109,7 +109,7 @@ pub async fn create(
             k.name.trim().chars().take(60).collect()
         }),
         prefix: Set(key[..10].to_string()),
-        hash: Set(crypto::sha256_hex(&key)),
+        hash: Set(crypto::digest_token(&key)),
         scopes: Set(scopes.join(",")),
         last_used: Set(None),
         created_at: Set(Utc::now()),
