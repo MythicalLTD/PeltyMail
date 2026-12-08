@@ -164,7 +164,10 @@ export function isOfflineError(e: unknown): boolean {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
   if (e instanceof TypeError) return true;
   if (e instanceof DOMException && (e.name === 'NetworkError' || e.name === 'AbortError')) return true;
-  if (e instanceof ApiError && e.status === 0) return true;
+  if (e instanceof ApiError) {
+    // 0 = network; 408/502/503/504 = gateway/upstream blips — keep serving sealed cache
+    if (e.status === 0 || e.status === 408 || e.status === 502 || e.status === 503 || e.status === 504) return true;
+  }
   return false;
 }
 

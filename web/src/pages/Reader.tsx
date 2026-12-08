@@ -308,7 +308,8 @@ export function Reader({
     </Group>
   );
 
-  if (isLoading) {
+  // Keep showing a sealed/cached body if a later refresh fails (502 etc.).
+  if (isLoading && !m) {
     return (
       <Box h="100%">
         {toolbar}
@@ -327,7 +328,7 @@ export function Reader({
     );
   }
 
-  if (isError || !m) {
+  if (!m) {
     return (
       <Box h="100%">
         {toolbar}
