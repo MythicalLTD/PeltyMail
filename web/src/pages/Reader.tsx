@@ -70,7 +70,7 @@ export function Reader({
   onBack: () => void;
   onGone: () => void;
 }) {
-  const { data: m, isLoading, isError, error } = useMessage(accountId, folder, uid);
+  const { data: m, isLoading, error } = useMessage(accountId, folder, uid);
   const action = useMailAction(accountId, folder);
   const compose = useCompose();
   const confirmDelete = useConfirmDelete();
