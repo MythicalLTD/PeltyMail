@@ -69,6 +69,7 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| "peltymail=info,tower_http=warn".into()),
         )
         .init();
+    #[allow(deprecated)] // ring provider; aws-lc-rs is heavier for cross builds
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     if args.first().map(String::as_str) == Some("update") {

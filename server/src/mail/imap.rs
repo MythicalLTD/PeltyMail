@@ -73,6 +73,7 @@ impl async_imap::Authenticator for XOAuth2 {
 }
 
 pub fn tls_config(accept_invalid_certs: bool) -> Arc<ClientConfig> {
+    #[allow(deprecated)] // ring provider; aws-lc-rs is heavier for cross builds
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
@@ -156,9 +157,9 @@ pub async fn connect(s: &ServerSettings) -> AppResult<ImapSession> {
 
 async fn read_greeting<T: ImapIoAny>(client: &mut Client<T>) -> AppResult<()> {
     match client.read_response().await {
-        Some(Ok(_)) => Ok(()),
-        Some(Err(e)) => Err(AppError::upstream(format!("IMAP greeting failed: {e}"))),
-        None => Err(AppError::upstream("IMAP server closed the connection")),
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(AppError::upstream("IMAP server closed the connection")),
+        Err(e) => Err(AppError::upstream(format!("IMAP greeting failed: {e}"))),
     }
 }
 
