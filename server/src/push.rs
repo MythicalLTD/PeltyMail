@@ -147,7 +147,7 @@ impl Push {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToEncodedPoint};
+    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToSec1Point};
 
     #[test]
     fn push_payload_decrypts_like_a_browser_would() {
@@ -159,8 +159,8 @@ mod tests {
         };
         // the "browser" side
         let ua_secret = SecretKey::from_slice(&rand::random::<[u8; 32]>()).unwrap();
-        let ua_public = ua_secret.public_key().to_encoded_point(false);
-        let auth: [u8; 16] = rand::random();
+        let ua_public = ua_secret.public_key().to_sec1_point(false);
+        let auth: Auth = rand::random();
         let sub = push_subscription::Model {
             id: 1,
             user_id: 1,
@@ -183,9 +183,7 @@ mod tests {
                 .unwrap()
                 .starts_with("vapid t=")
         );
-        let plain =
-            web_push_native::decrypt(req.into_body(), &ua_secret, &Auth::clone_from_slice(&auth))
-                .unwrap();
+        let plain = web_push_native::decrypt(req.into_body(), &ua_secret, &auth).unwrap();
         assert_eq!(plain, br#"{"title":"Hi"}"#);
     }
 }
