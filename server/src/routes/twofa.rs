@@ -12,7 +12,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use totp_rs::{Algorithm, Secret, TOTP};
+use totp_rs::{Algorithm, Builder, Secret, Totp};
 
 use super::auth::{Me, me_of};
 use crate::{
@@ -29,20 +29,19 @@ async fn issuer(state: &AppState) -> String {
     crate::branding::resolve(state).await.app_name
 }
 
-fn totp_from_secret(secret_b32: &str, issuer: &str, account: &str) -> AppResult<TOTP> {
-    let secret = Secret::Encoded(secret_b32.to_string())
-        .to_bytes()
+fn totp_from_secret(secret_b32: &str, issuer: &str, account: &str) -> AppResult<Totp> {
+    let secret = Secret::try_from_base32(secret_b32)
         .map_err(|e| AppError::bad(format!("invalid totp secret: {e}")))?;
-    TOTP::new(
-        Algorithm::SHA1,
-        6,
-        1,
-        30,
-        secret,
-        Some(issuer.to_string()),
-        account.to_string(),
-    )
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("totp: {e}")))
+    Builder::new()
+        .with_algorithm(Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(secret)
+        .with_issuer(Some(issuer.to_string()))
+        .with_account_name(account.to_string())
+        .build()
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("totp: {e}")))
 }
 
 fn normalize_code(code: &str) -> String {
@@ -58,7 +57,7 @@ fn verify_totp(secret_b32: &str, issuer: &str, account: &str, code: &str) -> App
     if cleaned.len() != 6 || !cleaned.chars().all(|c| c.is_ascii_digit()) {
         return Ok(false);
     }
-    Ok(totp.check_current(&cleaned).unwrap_or(false))
+    Ok(totp.check_current(&cleaned).is_some())
 }
 
 fn generate_backup_codes() -> Vec<String> {
@@ -128,8 +127,8 @@ pub async fn setup_start(
     if user.totp_enabled {
         return Err(AppError::bad("two-factor authentication is already enabled"));
     }
-    let secret = Secret::generate_secret();
-    let secret_b32 = secret.to_encoded().to_string();
+    let secret = Secret::generate();
+    let secret_b32 = secret.to_base32();
     let totp = totp_from_secret(&secret_b32, &issuer(&state).await, &user.email)?;
     let ceremony = state.put_ceremony(Ceremony::TotpSetup {
         user_id: user.id,
@@ -138,7 +137,9 @@ pub async fn setup_start(
     Ok(Json(SetupStart {
         ceremony,
         secret: secret_b32,
-        otpauth_url: totp.get_url(),
+        otpauth_url: totp
+            .to_url()
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("totp url: {e}")))?,
     }))
 }
 

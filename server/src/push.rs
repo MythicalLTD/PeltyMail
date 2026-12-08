@@ -113,7 +113,7 @@ impl Push {
         let builder = WebPushBuilder::new(
             sub.endpoint.parse().context("bad endpoint")?,
             PublicKey::from_sec1_bytes(&p256dh).map_err(|_| anyhow!("bad p256dh key"))?,
-            Auth::clone_from_slice(&auth),
+            Auth::try_from(auth.as_slice()).map_err(|_| anyhow!("bad auth key"))?,
         )
         .with_valid_duration(std::time::Duration::from_secs(24 * 3600))
         .with_vapid(&self.key_pair, &self.subject);
