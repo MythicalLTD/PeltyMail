@@ -4,15 +4,23 @@
 //! `rustls-platform-verifier`, which fails on minimal images (e.g.
 //! `debian:bookworm-slim` without `ca-certificates`). IMAP already uses
 //! webpki roots; outbound HTTP should too.
+//!
+//! Provider is pinned to `ring` explicitly: reqwest also enables aws-lc-rs, so
+//! rustls cannot auto-pick a process default (breaks unit tests and some hosts).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::ClientConfig;
 
 fn tls_config() -> ClientConfig {
+    #[allow(deprecated)] // ring; aws-lc-rs is heavier for cross builds
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("ring supports default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth()
 }
