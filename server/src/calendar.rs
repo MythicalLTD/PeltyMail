@@ -2,7 +2,7 @@
 //! building REPLY messages for Accept / Maybe / Decline.
 
 use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc};
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::MessageParser;
 use serde::Serialize;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -212,13 +212,13 @@ pub fn parse(text: &str) -> Option<Invite> {
 /// Finds the first text/calendar part (inline or attached) of a raw message.
 pub fn from_message(raw: &[u8]) -> Option<Invite> {
     let msg = MessageParser::default().parse(raw)?;
-    for part in &msg.parts {
+    for part in msg.parts() {
         let Some(ct) = part.content_type() else {
             continue;
         };
         let t = format!("{}/{}", ct.ctype(), ct.subtype().unwrap_or("")).to_ascii_lowercase();
         if t == "text/calendar" || t == "application/ics" {
-            let text = String::from_utf8_lossy(part.contents()).to_string();
+            let text = String::from_utf8_lossy(&part.decoded()).to_string();
             if let Some(i) = parse(&text) {
                 return Some(i);
             }

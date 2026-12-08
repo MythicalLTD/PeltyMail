@@ -10,7 +10,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use mail_parser::{Address, HeaderValue, Message, MessageParser, MimeHeaders, PartType};
+use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind, TextList};
 use serde::{Deserialize, Serialize};
 
 use super::identity::{self, IdentityMatch};
@@ -143,9 +143,9 @@ impl Flags {
     }
 }
 
-fn addrs(a: Option<&Address<'_>>) -> Vec<Addr> {
-    a.map(|a| {
-        a.iter()
+fn addrs(a: Option<AddressList<'_>>) -> Vec<Addr> {
+    a.map(|list| {
+        list.mailboxes()
             .filter_map(|x| {
                 let address = x.address()?.trim().to_string();
                 if address.is_empty() {
@@ -231,8 +231,16 @@ fn recipient_candidates(msg: &Message<'_>, raw: &[u8], to: &[Addr], cc: &[Addr])
 }
 
 fn has_attachments(msg: &Message<'_>) -> bool {
-    if msg.attachment_count() > 0 {
-        return msg.attachments().any(|p| !is_inline(p));
+    let mut count = 0usize;
+    let mut non_inline = false;
+    for p in msg.attachments() {
+        count += 1;
+        if !is_inline(&p) {
+            non_inline = true;
+        }
+    }
+    if count > 0 {
+        return non_inline;
     }
     msg.content_type()
         .map(|ct| {
@@ -244,10 +252,11 @@ fn has_attachments(msg: &Message<'_>) -> bool {
         .unwrap_or(false)
 }
 
-fn is_inline(p: &mail_parser::MessagePart<'_>) -> bool {
-    p.content_disposition()
-        .map(|d| d.ctype().eq_ignore_ascii_case("inline"))
-        .unwrap_or(false)
+fn is_inline(p: &MessagePart<'_>) -> bool {
+    (p.is_inline()
+        || p.content_disposition()
+            .map(|d| d.ctype().eq_ignore_ascii_case("inline"))
+            .unwrap_or(false))
         && p.content_id().is_some()
 }
 
@@ -278,8 +287,10 @@ fn cleaned_body_text(header: &[u8], text: &[u8], max_chars: usize) -> String {
         .map(|c| c.into_owned())
         .unwrap_or_default();
     if p.trim().is_empty() {
-        let joined: String = (0..msg.text_body_count())
-            .filter_map(|i| msg.body_text(i).map(|c| c.into_owned()))
+        let joined: String = msg
+            .text_body()
+            .enumerate()
+            .filter_map(|(i, _)| msg.body_text(i).map(|c| c.into_owned()))
             .collect::<Vec<_>>()
             .join("\n");
         p = joined;
@@ -414,12 +425,9 @@ pub fn summary(input: SummaryInput<'_>, identities: &[identity_entity::Model]) -
     }
 }
 
-fn header_ids(v: &HeaderValue<'_>) -> Vec<String> {
-    match v {
-        HeaderValue::Text(t) => vec![t.to_string()],
-        HeaderValue::TextList(l) => l.iter().map(|s| s.to_string()).collect(),
-        _ => vec![],
-    }
+fn header_ids(v: Option<TextList<'_>>) -> Vec<String> {
+    v.map(|l| l.iter().map(|s| s.to_string()).collect())
+        .unwrap_or_default()
 }
 
 pub fn detail(
@@ -455,14 +463,14 @@ pub fn detail(
             })
             .unwrap_or_else(|| "application/octet-stream".into())
             .to_lowercase();
-        let contents = part.contents();
+        let contents = part.decoded();
         if let Some(cid) = part.content_id() {
             if ct.starts_with("image/") && embedded_bytes + contents.len() < 8 * 1024 * 1024 {
                 embedded_bytes += contents.len();
                 let cid = cid.trim_matches(|c| c == '<' || c == '>').to_string();
                 cid_map.insert(
                     cid,
-                    format!("data:{ct};base64,{}", STANDARD.encode(contents)),
+                    format!("data:{ct};base64,{}", STANDARD.encode(contents.as_ref())),
                 );
             }
         }
@@ -470,9 +478,8 @@ pub fn detail(
             .attachment_name()
             .map(str::to_string)
             .or_else(|| {
-                part.message()
-                    .and_then(|m| m.subject())
-                    .map(|s| format!("{s}.eml"))
+                part.nested()
+                    .and_then(|m| m.subject().map(|s| format!("{s}.eml")))
             })
             .unwrap_or_else(|| format!("attachment-{}", i + 1));
         attachments.push(Attachment {
@@ -480,20 +487,17 @@ pub fn detail(
             filename,
             content_type: ct,
             size: contents.len(),
-            inline: is_inline(part),
+            inline: is_inline(&part),
         });
     }
 
-    let real_html = msg.html_body.iter().any(|id| {
-        matches!(
-            msg.parts.get(*id as usize).map(|p| &p.body),
-            Some(PartType::Html(_))
-        )
-    });
+    let real_html = msg.html_body().any(|p| matches!(p.kind(), PartKind::Html));
 
     let (html, remote_images) = if real_html {
-        let joined: String = (0..msg.html_body_count())
-            .filter_map(|i| msg.body_html(i))
+        let joined: String = msg
+            .html_body()
+            .enumerate()
+            .filter_map(|(i, _)| msg.body_html(i).map(|c| c.into_owned()))
             .collect::<Vec<_>>()
             .join("\n");
         let (h, n) = sanitize_html(&joined, cid_map);
@@ -503,15 +507,19 @@ pub fn detail(
     };
 
     let text = {
-        let t: Vec<String> = (0..msg.text_body_count())
-            .filter_map(|i| msg.body_text(i).map(|c| c.into_owned()))
+        let t: Vec<String> = msg
+            .text_body()
+            .enumerate()
+            .filter_map(|(i, _)| msg.body_text(i).map(|c| c.into_owned()))
             .collect();
         (!t.is_empty()).then(|| t.join("\n"))
     };
 
-    let list_unsubscribe = msg
-        .header_raw("List-Unsubscribe")
-        .map(|s| s.trim().to_string());
+    let list_unsubscribe = raw_header_values(raw, "List-Unsubscribe")
+        .into_iter()
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let draft_id = raw_header_values(raw, "X-PeltyMail-Draft")
         .into_iter()
         .next();
@@ -572,7 +580,7 @@ fn is_mdn_report(msg: &Message<'_>) -> bool {
 /// Returns (filename, content type, bytes) for an attachment.
 pub fn attachment(raw: &[u8], index: u32) -> Option<(String, String, Vec<u8>)> {
     let msg = MessageParser::default().parse(raw)?;
-    let part = msg.attachment(index)?;
+    let part = msg.attachments().nth(index as usize)?;
     let ct = part
         .content_type()
         .map(|c| match c.subtype() {
@@ -581,7 +589,7 @@ pub fn attachment(raw: &[u8], index: u32) -> Option<(String, String, Vec<u8>)> {
         })
         .unwrap_or_else(|| "application/octet-stream".into());
     let name = part.attachment_name().unwrap_or("attachment").to_string();
-    Some((name, ct, part.contents().to_vec()))
+    Some((name, ct, part.decoded().into_owned()))
 }
 
 /// Sanitizes untrusted email HTML. Scripts, forms, event handlers and dangerous URLs are
