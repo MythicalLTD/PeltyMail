@@ -26,6 +26,8 @@
     "@tiptap/react": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
     "dayjs": "^1.11.23",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.0",
     "openpgp": "6.3.3",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",

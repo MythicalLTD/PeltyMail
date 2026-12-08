@@ -19,7 +19,7 @@ use std::{
 use futures::TryStreamExt;
 use sea_orm::{
     ActiveValue::{NotSet, Set},
-    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
     sea_query::{Expr, OnConflict},
 };
 use serde::Serialize;
@@ -311,6 +311,35 @@ async fn sync_folder(
     } else {
         sess.uid_search("ALL").await?
     };
+    // Empty/failed header fetches land as Unknown / (no subject) / date=0 ("January 1970").
+    // Drop those stubs so the fetch loop below re-downloads them.
+    let stubs: Vec<i64> = MessageIndex::find()
+        .select_only()
+        .column(message_index::Column::Uid)
+        .filter(message_index::Column::AccountId.eq(acc.id))
+        .filter(message_index::Column::Folder.eq(folder))
+        .filter(message_index::Column::FromAddr.is_null())
+        .filter(
+            Condition::any()
+                .add(message_index::Column::MsgDate.is_null())
+                .add(message_index::Column::MsgDate.eq(0)),
+        )
+        .into_tuple::<i64>()
+        .all(&state.db)
+        .await?;
+    if !stubs.is_empty() {
+        for chunk in stubs.chunks(CHUNK) {
+            MessageIndex::delete_many()
+                .filter(message_index::Column::AccountId.eq(acc.id))
+                .filter(message_index::Column::Folder.eq(folder))
+                .filter(message_index::Column::Uid.is_in(chunk.to_vec()))
+                .exec(&state.db)
+                .await?;
+        }
+        counter.done = counter.done.saturating_sub(stubs.len() as u64);
+        changed = true;
+    }
+
     let known: HashMap<u32, (bool, bool)> = MessageIndex::find()
         .select_only()
         .column(message_index::Column::Uid)
@@ -380,10 +409,12 @@ async fn sync_folder(
         let mut rows = Vec::with_capacity(fetched.len());
         for f in &fetched {
             let Some(uid) = f.uid else { continue };
+            // Skip empty HEADER bodies — inserting them creates January-1970 stubs.
+            let Some(raw_header) = f.header().filter(|h| !h.is_empty()) else { continue };
             let mut s = parse::summary(
                 SummaryInput {
                     uid,
-                    raw_header: f.header().unwrap_or(b""),
+                    raw_header,
                     flags: Flags::from_imap(f.flags()),
                     size: f.size.unwrap_or(0),
                     internal_date: f.internal_date().map(|d| d.timestamp()),
@@ -419,10 +450,18 @@ async fn sync_folder(
                         message_index::Column::Folder,
                         message_index::Column::Uid,
                     ])
-                    .do_nothing()
+                    .update_columns([
+                        message_index::Column::Seen,
+                        message_index::Column::Flagged,
+                        message_index::Column::Data,
+                        message_index::Column::SearchText,
+                        message_index::Column::MsgDate,
+                        message_index::Column::HasAttachment,
+                        message_index::Column::FromAddr,
+                        message_index::Column::ToAddrs,
+                    ])
                     .to_owned(),
                 )
-                .try_insert()
                 .exec(&state.db)
                 .await?;
             changed = true;

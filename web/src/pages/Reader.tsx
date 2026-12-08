@@ -38,6 +38,7 @@ import { useAccounts, useMailAction, useMessage, useThread } from '../hooks/data
 import { SnoozeSheet } from '../components/Snooze';
 import { Avatar, Circle, EmptyState } from '../components/ui';
 import { MailFrame, isSimpleHtml } from '../components/MailFrame';
+import { Markdown } from '../components/Markdown';
 import { InviteCard } from '../components/InviteCard';
 import { useCompose, whenLabel } from '../components/Compose';
 import { useConfirmDelete } from '../lib/confirmDelete';
@@ -514,7 +515,7 @@ export function Reader({
                 </Text>
               )}
             </Group>
-            {plain ? <Text className="pm-text-body" mt={12}>{plain}</Text> : null}
+            {plain ? <Markdown source={plain} className="pm-text-body" /> : null}
           </div>
         )}
 
@@ -524,7 +525,7 @@ export function Reader({
           </div>
         ) : (
           <div className="pm-reader-frame pm-reader-text">
-            <Text className="pm-text-body">{m.text || '(empty message)'}</Text>
+            {m.text ? <Markdown source={m.text} className="pm-text-body" /> : <Text className="pm-text-body">(empty message)</Text>}
           </div>
         )}
 
@@ -667,9 +668,7 @@ function TeamPanel({ accountId, folder, uid }: { accountId: number; folder: stri
       />
       <Stack gap={6} mb={10}>
         {notes.map((n) => (
-          <Text key={n.id} fz={13} className="pm-team-note">
-            {n.body}
-          </Text>
+          <Markdown key={n.id} source={n.body} className="pm-team-note pm-md-compact" />
         ))}
         {notes.length === 0 && (
           <Text fz={12} c="dimmed">

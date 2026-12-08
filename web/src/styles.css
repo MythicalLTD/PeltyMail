@@ -1303,26 +1303,124 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
 }
 
 .pm-mail-groups-mobile {
-  padding: 4px 12px 20px;
+  padding: 0 12px 28px;
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 
-/* Phone: date is a quiet caption above the card — not a sticky grey bar. */
 .pm-mail-groups-mobile .pm-day {
-  position: static;
-  top: auto;
-  z-index: auto;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: color-mix(in srgb, var(--pm-canvas) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  padding: 10px 4px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--pm-text-3);
+}
+
+/* Phone: one card per message — clearly tappable, not a packed day-block */
+.pm-mail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pm-mail-stack .pm-swipe {
+  border-radius: 16px;
+  background: var(--pm-raised);
+  overflow: hidden;
+}
+
+.pm-mail-stack .pm-row {
+  min-height: 72px;
+  padding: 12px 14px;
+  gap: 12px;
+  border-radius: 16px;
   background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  padding: 0 4px 8px;
-  font-size: 13px;
+}
+
+.pm-mail-stack .pm-row:active {
+  background: color-mix(in srgb, var(--pm-accent) 10%, transparent);
+}
+
+.pm-mail-stack .pm-row[data-selected='true'],
+.pm-mail-stack .pm-row[data-active='true'] {
+  background: color-mix(in srgb, var(--pm-accent) 16%, transparent);
+}
+
+.pm-mob {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pm-mob-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pm-mob-from {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
   font-weight: 600;
+  line-height: 20px;
+  color: var(--pm-text);
+}
+
+.pm-mob-from[data-unread='true'] {
+  font-weight: 700;
+}
+
+.pm-mob-count {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pm-text-3);
+}
+
+.pm-mob-meta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pm-text-3);
+}
+
+.pm-mob-subject {
+  font-size: 14px;
   line-height: 18px;
-  letter-spacing: -0.01em;
   color: var(--pm-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-mob-subject[data-unread='true'] {
+  color: var(--pm-text);
+  font-weight: 600;
+}
+
+.pm-mob-preview {
+  font-size: 13px;
+  line-height: 17px;
+  color: var(--pm-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pm-mail-group + .pm-mail-group {
@@ -1691,49 +1789,65 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   outline-offset: 2px;
 }
 
-/* ---------- provider picker (add mailbox) ---------- */
-.pm-providers {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+/* ---------- provider picker buttons (Connect mailbox) ---------- */
+.pm-provider-section {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--pm-text-3);
+  padding: 0 4px;
 }
 
-.pm-provider {
+.pm-provider-btn {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 72px;
-  padding: 14px 16px;
-  border-radius: 18px;
+  gap: 14px;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 14px 12px 12px;
+  border-radius: 14px;
   background: var(--pm-surface);
-  box-shadow: var(--pm-elev-1);
   color: var(--pm-text);
+  border: 1px solid var(--pm-border);
+  cursor: pointer;
+  text-align: left;
   transition:
-    background 150ms var(--pm-ease),
-    transform 150ms var(--pm-ease);
+    background 140ms var(--pm-ease),
+    border-color 140ms var(--pm-ease),
+    transform 120ms var(--pm-ease);
 }
 
-.pm-provider[data-wide='true'] {
-  grid-column: 1 / -1;
+.pm-provider-btn-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.pm-provider:hover {
+.pm-provider-btn-action {
+  flex-shrink: 0;
+  color: var(--pm-accent);
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pm-accent) 14%, transparent);
+}
+
+.pm-provider-btn:hover {
   background: var(--pm-hover);
+  border-color: color-mix(in srgb, var(--pm-accent) 45%, var(--pm-border));
 }
 
-.pm-provider:active {
-  transform: scale(0.98);
+.pm-provider-btn:hover .pm-provider-btn-action {
+  background: color-mix(in srgb, var(--pm-accent) 22%, transparent);
 }
 
-.pm-provider:focus-visible {
+.pm-provider-btn:active {
+  transform: scale(0.985);
+}
+
+.pm-provider-btn:focus-visible {
   outline: 2px solid var(--pm-accent);
   outline-offset: 2px;
-}
-
-@media (max-width: 30em) {
-  .pm-providers {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .pm-group > .pm-listrow + .pm-listrow {
@@ -4022,11 +4136,10 @@ html[data-style='float'] .pm-mail-groups-mobile {
   gap: 14px;
 }
 
-html[data-style='float'] .pm-mail-groups-mobile .pm-section {
-  border-radius: 18px !important;
+html[data-style='float'] .pm-mail-stack .pm-swipe {
+  border-radius: 16px !important;
   background: var(--pm-raised) !important;
   box-shadow: var(--pm-float-shadow) !important;
-  padding: 4px 0 !important;
 }
 
 html[data-style='float'] .pm-tabbar2 {
@@ -4048,4 +4161,106 @@ html[data-style='float'] .pm-titlebar {
 html.pm-wco[data-style='float'] .pm-mail-shell,
 html.pm-wco[data-style='float'] .pm-desktop-shell {
   padding-top: max(var(--pm-float-pad), 6px);
+}
+
+/* ---------- markdown (release notes, plain mail, notes) ---------- */
+.pm-md {
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--pm-text);
+  overflow-wrap: anywhere;
+}
+.pm-md > :first-child {
+  margin-top: 0;
+}
+.pm-md > :last-child {
+  margin-bottom: 0;
+}
+.pm-md p,
+.pm-md ul,
+.pm-md ol,
+.pm-md pre,
+.pm-md blockquote,
+.pm-md table {
+  margin: 0 0 0.85em;
+}
+.pm-md h1,
+.pm-md h2,
+.pm-md h3,
+.pm-md h4 {
+  margin: 1.1em 0 0.4em;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+  color: var(--pm-text);
+}
+.pm-md h1 {
+  font-size: 1.45em;
+}
+.pm-md h2 {
+  font-size: 1.25em;
+}
+.pm-md h3 {
+  font-size: 1.1em;
+}
+.pm-md a {
+  color: var(--pm-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pm-md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.1em 0.35em;
+  border-radius: 6px;
+  background: var(--pm-sunken);
+}
+.pm-md pre {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--pm-sunken);
+  overflow-x: auto;
+}
+.pm-md pre code {
+  padding: 0;
+  background: transparent;
+}
+.pm-md blockquote {
+  margin-left: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--pm-sunken);
+  color: var(--pm-text-2);
+}
+.pm-md ul,
+.pm-md ol {
+  padding-left: 1.35em;
+}
+.pm-md li + li {
+  margin-top: 0.25em;
+}
+.pm-md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+.pm-md th,
+.pm-md td {
+  border: 1px solid var(--pm-border);
+  padding: 6px 10px;
+  text-align: left;
+}
+.pm-md th {
+  background: var(--pm-sunken);
+}
+.pm-md-compact {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.pm-md-notes {
+  font-size: 14px;
+}
+.pm-md.pm-text-body {
+  font-size: 16px;
+  line-height: 1.6;
 }

@@ -8,6 +8,7 @@ import { api } from '../lib/api';
 import { fromRelative } from '../lib/format';
 import { useMe } from '../hooks/data';
 import { Group as RowGroup, ListRow, Sheet } from './ui';
+import { Markdown } from './Markdown';
 
 type Channel = 'stable' | 'nightly';
 type Phase = 'idle' | 'checking' | 'downloading' | 'installing' | 'restarting';
@@ -272,9 +273,15 @@ export function UpdatesSection() {
             {latest?.commit ? ` · ${short(latest.commit)}` : ''}
             {latest?.asset ? ` · ${(latest.asset.size / 1024 / 1024).toFixed(1)} MB` : ''}
           </Text>
-          <Text size="sm" style={{ whiteSpace: 'pre-wrap', maxHeight: 360, overflow: 'auto' }}>
-            {latest?.notes || 'No release notes.'}
-          </Text>
+          {latest?.notes ? (
+            <div style={{ maxHeight: 360, overflow: 'auto' }}>
+              <Markdown source={latest.notes} force className="pm-md-notes" />
+            </div>
+          ) : (
+            <Text size="sm" c="dimmed">
+              No release notes.
+            </Text>
+          )}
           <Button component="a" href={latest?.url} target="_blank" rel="noreferrer" variant="default">
             Open on GitHub
           </Button>

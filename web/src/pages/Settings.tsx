@@ -328,7 +328,7 @@ function Overview() {
         <ListRow tint="#ac8e68" icon={<IconAddressBook size={17} stroke={1.75} color="#fff" />} title="Contacts" onClick={() => navigate('/settings/contacts')} />
         <ListRow tint="#636366" icon={<IconTransfer size={17} stroke={1.75} color="#fff" />} title="Import & export" subtitle=".eml and .mbox" onClick={() => navigate('/settings/data')} />
         <ListRow tint="#64d2ff" icon={<IconCloudDownload size={17} stroke={1.75} color="#fff" />} title="Offline mail" subtitle="Encrypted Inbox cache on this device" onClick={() => navigate('/settings/offline')} />
-        <ListRow tint="#ff453a" icon={<IconApi size={17} stroke={1.75} color="#fff" />} title="API keys" subtitle="REST + MCP for Cursor" onClick={() => navigate('/settings/api')} />
+        <ListRow tint="#ff453a" icon={<IconApi size={17} stroke={1.75} color="#fff" />} title="API keys" subtitle="ChatGPT, Cursor, REST" onClick={() => navigate('/settings/api')} />
       </RowGroup>
       </>)}
 

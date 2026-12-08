@@ -324,6 +324,8 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/users/{id}/role", put(enterprise::assign_role))
         .route("/admin/users/{id}/avatar", get(media::admin_user_avatar))
         .route("/admin/sso", get(enterprise::sso).put(enterprise::save_sso))
+        // Public schema for ChatGPT Custom GPT Actions (no auth — describes endpoints only).
+        .route("/v1/openapi.json", get(openapi_spec))
         .nest("/v1", v1())
         .fallback(|| async { crate::error::AppError::NotFound })
         .layer(axum::middleware::from_fn_with_state(state.clone(), audit::record))
@@ -357,7 +359,132 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Public API for scripts and integrations (Authorization: Bearer pm_…). Same handlers as the app.
+/// OpenAPI 3.1 for ChatGPT Custom GPTs — import URL, auth = API Key header `X-Api-Key`.
+async fn openapi_spec(State(state): State<AppState>) -> Json<Value> {
+    let base = state.cfg.public_url.as_str().trim_end_matches('/');
+    Json(json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "PeltyMail",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Read and send mail through your PeltyMail inbox. Use with ChatGPT Custom GPT Actions."
+        },
+        "servers": [{ "url": format!("{base}/api/v1") }],
+        "components": {
+            "securitySchemes": {
+                "ApiKey": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "X-Api-Key",
+                    "description": "PeltyMail API key (starts with pm_)"
+                }
+            }
+        },
+        "security": [{ "ApiKey": [] }],
+        "paths": {
+            "/accounts": {
+                "get": {
+                    "operationId": "listAccounts",
+                    "summary": "List connected mailboxes",
+                    "responses": { "200": { "description": "OK" } }
+                }
+            },
+            "/accounts/{id}/folders": {
+                "get": {
+                    "operationId": "listFolders",
+                    "summary": "List folders for a mailbox",
+                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+                    "responses": { "200": { "description": "OK" } }
+                }
+            },
+            "/accounts/{id}/messages": {
+                "get": {
+                    "operationId": "listMessages",
+                    "summary": "List messages in a folder (newest first)",
+                    "parameters": [
+                        { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } },
+                        { "name": "folder", "in": "query", "schema": { "type": "string", "default": "INBOX" } },
+                        { "name": "page", "in": "query", "schema": { "type": "integer", "default": 0 } },
+                        { "name": "q", "in": "query", "schema": { "type": "string" }, "description": "Search query" }
+                    ],
+                    "responses": { "200": { "description": "OK" } }
+                }
+            },
+            "/accounts/{id}/messages/{uid}": {
+                "get": {
+                    "operationId": "getMessage",
+                    "summary": "Read one message (headers + body)",
+                    "parameters": [
+                        { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } },
+                        { "name": "uid", "in": "path", "required": true, "schema": { "type": "integer" } },
+                        { "name": "folder", "in": "query", "schema": { "type": "string", "default": "INBOX" } }
+                    ],
+                    "responses": { "200": { "description": "OK" } }
+                }
+            },
+            "/contacts": {
+                "get": {
+                    "operationId": "listContacts",
+                    "summary": "List contacts",
+                    "responses": { "200": { "description": "OK" } }
+                }
+            },
+            "/send": {
+                "post": {
+                    "operationId": "sendMail",
+                    "summary": "Send an email",
+                    "requestBody": {
+                        "required": true,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["identity_id", "to", "subject"],
+                                    "properties": {
+                                        "identity_id": { "type": "integer" },
+                                        "to": { "type": "array", "items": { "type": "string" } },
+                                        "cc": { "type": "array", "items": { "type": "string" } },
+                                        "subject": { "type": "string" },
+                                        "text": { "type": "string" },
+                                        "html": { "type": "string" }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "responses": { "200": { "description": "Queued or sent" } }
+                }
+            },
+            "/accounts/{id}/actions": {
+                "post": {
+                    "operationId": "mailAction",
+                    "summary": "Mark read/unread, star, archive, delete, or move messages",
+                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+                    "requestBody": {
+                        "required": true,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["folder", "uids", "action"],
+                                    "properties": {
+                                        "folder": { "type": "string" },
+                                        "uids": { "type": "array", "items": { "type": "integer" } },
+                                        "action": { "type": "string", "enum": ["read", "unread", "flag", "unflag", "archive", "delete", "move"] },
+                                        "target": { "type": "string", "description": "Destination folder for move" }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "responses": { "200": { "description": "OK" } }
+                }
+            }
+        }
+    }))
+}
+
+/// Public API for scripts and integrations (Bearer / X-Api-Key pm_…). Same handlers as the app.
 fn v1() -> Router<AppState> {
     Router::new()
         .route("/me", get(auth::me))

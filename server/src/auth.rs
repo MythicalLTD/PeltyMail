@@ -53,12 +53,7 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        if let Some(key) = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-        {
+        if let Some(key) = extract_api_key(&parts.headers) {
             let auth = api_key_user(parts, state, key.trim()).await?;
             enforce_2fa_gate(parts, state, &auth).await?;
             return Ok(auth);
@@ -106,6 +101,26 @@ impl OptionalFromRequestParts<AppState> for AuthUser {
             Err(e) => Err(e),
         }
     }
+}
+
+/// Bearer, `X-Api-Key`, or `api-key` — ChatGPT Custom GPT Actions use X-Api-Key.
+fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
+    if let Some(key) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    {
+        return Some(key);
+    }
+    for name in ["x-api-key", "api-key"] {
+        if let Some(key) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            let key = key.trim();
+            if !key.is_empty() {
+                return Some(key);
+            }
+        }
+    }
+    None
 }
 
 /// Scope a request needs when made with an API key (None = not allowed with keys).
