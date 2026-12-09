@@ -83,7 +83,18 @@ async fn main() -> Result<()> {
     );
 
     let mut opts = ConnectOptions::new(cfg.database_url.clone());
-    opts.sqlx_logging(false).max_connections(10);
+    opts.sqlx_logging(false)
+        .max_connections(10)
+        // SQLite only (ignored for Postgres). The default rollback journal makes every
+        // reader block every writer, which under IDLE + sync + outbox + web traffic
+        // surfaced as "database is locked". WAL lets reads run alongside the single
+        // writer, and a longer busy timeout lets writers queue instead of failing.
+        .map_sqlx_sqlite_opts(|o| {
+            use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
+            o.journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Normal)
+                .busy_timeout(std::time::Duration::from_secs(30))
+        });
     let db = Database::connect(opts)
         .await
         .context("cannot connect to the database")?;

@@ -69,9 +69,59 @@ pub async fn invalidate_token(state: &AppState, a: &account::Model) {
     let _ = am.update(&state.db).await;
 }
 
-/// Opens an IMAP session. For OAuth accounts a rejected token is refreshed once and retried
+/// Concurrent IMAP sessions per account, besides the long-lived IDLE watcher.
+/// Servers cap connections per user (Dovecot often at 5 per user+IP, Gmail at 15),
+/// and every web request opens its own session, so without a cap a burst of
+/// requests gets "Too many simultaneous connections". Override with
+/// `PELTYMAIL_IMAP_MAX_CONNECTIONS`.
+fn imap_slots() -> usize {
+    static N: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        std::env::var("PELTYMAIL_IMAP_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(3)
+    });
+    *N
+}
+
+fn account_slots(id: i32) -> std::sync::Arc<tokio::sync::Semaphore> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex},
+    };
+    static SLOTS: LazyLock<Mutex<HashMap<i32, Arc<tokio::sync::Semaphore>>>> =
+        LazyLock::new(Default::default);
+    SLOTS
+        .lock()
+        .unwrap()
+        .entry(id)
+        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(imap_slots())))
+        .clone()
+}
+
+/// Opens an IMAP session, waiting for one of the account's connection slots first.
+pub async fn connect_imap(state: &AppState, a: &account::Model) -> AppResult<imap::Conn> {
+    let permit = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        account_slots(a.id).acquire_owned(),
+    )
+    .await
+    .map_err(|_| {
+        crate::error::AppError::upstream("the mail server is busy with other requests; try again")
+    })?
+    .expect("IMAP slot semaphore is never closed");
+    Ok(imap::Conn::new(connect_imap_unlimited(state, a).await?, Some(permit)))
+}
+
+/// Opens an IMAP session without taking a connection slot: only for the one IDLE
+/// watcher per account, which holds its connection for good.
+/// For OAuth accounts a rejected token is refreshed once and retried
 /// (tokens can be revoked or rotated before their expiry time).
-pub async fn connect_imap(state: &AppState, a: &account::Model) -> AppResult<imap::ImapSession> {
+pub async fn connect_imap_unlimited(
+    state: &AppState,
+    a: &account::Model,
+) -> AppResult<imap::ImapSession> {
     match imap::connect(&imap_settings(state, a).await?).await {
         Ok(s) => Ok(s),
         Err(e) if is_oauth(a) => {

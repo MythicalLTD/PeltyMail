@@ -90,7 +90,7 @@ async fn run(state: &AppState, account_id: i32) -> AppResult<Stop> {
     let Some(acc) = Account::find_by_id(account_id).one(&state.db).await? else {
         return Ok(Stop);
     };
-    let mut sess = super::connect_imap(state, &acc).await?;
+    let mut sess = super::connect_imap_unlimited(state, &acc).await?;
     let mbox = imap::select(&mut sess, "INBOX").await?;
     let supports_idle = sess.capabilities().await?.has_str("IDLE");
 

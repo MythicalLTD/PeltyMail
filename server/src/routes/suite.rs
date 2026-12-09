@@ -1307,8 +1307,10 @@ pub async fn apply_rule_labels(
         }
         return Ok(());
     }
-    // Best-effort IMAP STORE on a short-lived session (rule engine may already hold another).
-    if let Ok(mut sess) = super::mail::open(state, acc).await {
+    // Best-effort IMAP STORE on a short-lived session. The rule engine may already hold
+    // one of this account's connection slots, so don't queue for another (it could wait
+    // on itself); one extra brief connection stays within typical per-user limits.
+    if let Ok(mut sess) = crate::mail::connect_imap_unlimited(state, acc).await {
         let _ = crate::mail::imap::select(&mut sess, folder).await;
         for (uid, kws) in keyword_by_uid {
             for kw in kws {

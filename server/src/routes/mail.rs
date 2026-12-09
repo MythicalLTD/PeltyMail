@@ -23,7 +23,7 @@ use crate::{
     state::AppState,
 };
 
-pub(crate) async fn open(state: &AppState, acc: &account::Model) -> AppResult<ImapSession> {
+pub(crate) async fn open(state: &AppState, acc: &account::Model) -> AppResult<imap::Conn> {
     mail::connect_imap(state, acc).await
 }
 

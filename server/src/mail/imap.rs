@@ -165,8 +165,41 @@ async fn read_greeting<T: ImapIoAny>(client: &mut Client<T>) -> AppResult<()> {
 pub trait ImapIoAny: AsyncRead + AsyncWrite + Unpin + Send + Debug {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + Debug> ImapIoAny for T {}
 
-pub async fn logout(mut s: ImapSession) {
-    let _ = timeout(Duration::from_secs(3), s.logout()).await;
+/// An IMAP session that may hold one of its account's connection slots
+/// (see `mail::connect_imap`); the slot is released when this is dropped.
+pub struct Conn {
+    sess: ImapSession,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl Conn {
+    pub fn new(sess: ImapSession, permit: Option<tokio::sync::OwnedSemaphorePermit>) -> Self {
+        Self { sess, _permit: permit }
+    }
+}
+
+impl From<ImapSession> for Conn {
+    fn from(sess: ImapSession) -> Self {
+        Self::new(sess, None)
+    }
+}
+
+impl std::ops::Deref for Conn {
+    type Target = ImapSession;
+    fn deref(&self) -> &ImapSession {
+        &self.sess
+    }
+}
+
+impl std::ops::DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut ImapSession {
+        &mut self.sess
+    }
+}
+
+pub async fn logout(s: impl Into<Conn>) {
+    let mut s = s.into();
+    let _ = timeout(Duration::from_secs(3), s.sess.logout()).await;
 }
 
 // ---------------------------------------------------------------- folders
