@@ -53,12 +53,7 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        if let Some(key) = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-        {
+        if let Some(key) = extract_api_key(&parts.headers) {
             let auth = api_key_user(parts, state, key.trim()).await?;
             enforce_2fa_gate(parts, state, &auth).await?;
             return Ok(auth);
@@ -68,7 +63,7 @@ impl FromRequestParts<AppState> for AuthUser {
             .get(COOKIE)
             .map(|c| c.value().to_string())
             .ok_or(AppError::Unauthorized)?;
-        let hash = crypto::sha256_hex(&token);
+        let hash = crypto::digest_token(&token);
         let sess = Session::find()
             .filter(session::Column::TokenHash.eq(hash))
             .one(&state.db)
@@ -108,6 +103,26 @@ impl OptionalFromRequestParts<AppState> for AuthUser {
     }
 }
 
+/// Bearer, `X-Api-Key`, or `api-key` — ChatGPT Custom GPT Actions use X-Api-Key.
+fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
+    if let Some(key) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    {
+        return Some(key);
+    }
+    for name in ["x-api-key", "api-key"] {
+        if let Some(key) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            let key = key.trim();
+            if !key.is_empty() {
+                return Some(key);
+            }
+        }
+    }
+    None
+}
+
 /// Scope a request needs when made with an API key (None = not allowed with keys).
 /// `"mcp"` means any valid key may hit the endpoint; tools enforce scopes themselves.
 pub fn required_scope(method: &axum::http::Method, path: &str) -> Option<&'static str> {
@@ -141,7 +156,7 @@ async fn api_key_user(parts: &Parts, state: &AppState, key: &str) -> Result<Auth
         .map(|u| u.0.path().to_string())
         .unwrap_or_else(|| parts.uri.path().to_string());
     let row = ApiKey::find()
-        .filter(api_key::Column::Hash.eq(crypto::sha256_hex(key)))
+        .filter(api_key::Column::Hash.eq(crypto::digest_token(key)))
         .one(&state.db)
         .await?
         .ok_or(AppError::Unauthorized)?;
@@ -266,7 +281,7 @@ pub async fn start_session(
     let now = Utc::now();
     session::ActiveModel {
         user_id: Set(user_id),
-        token_hash: Set(crypto::sha256_hex(&token)),
+        token_hash: Set(crypto::digest_token(&token)),
         user_agent: Set(user_agent.map(|u| u.chars().take(250).collect())),
         created_at: Set(now),
         expires_at: Set(now + Duration::days(SESSION_DAYS)),

@@ -93,15 +93,21 @@ Configure `PELTYMAIL_PUBLIC_URL` with the public instance URL. For Google, Micro
 
 The saved SSO provisioning policy overrides the `PELTYMAIL_SSO_AUTO_REGISTER` default. Explicitly enabling provisioning permits SSO registration even when ordinary registration is invite only. When provisioning is disabled, open public registration can still create an SSO account; with closed/invite-only registration, users must have an existing account or linked login identity. Provisioned users always start as Members.
 
-## API & MCP
+## API, ChatGPT & MCP
 
-PeltyMail exposes a personal REST API and an MCP server for agents (Cursor, Claude, scripts).
+PeltyMail exposes a personal REST API and an MCP server for agents (ChatGPT, Cursor, Claude, scripts).
 
-1. Open **Settings → API keys** and create a key with the scopes you need (`read`, `send`, `write`).
-2. Call REST under `/api/v1/…` with `Authorization: Bearer pm_…`.
+### ChatGPT (easiest)
+
+1. Open **Settings → API keys** → **Create ChatGPT key**.
+2. In ChatGPT: create a GPT → **Actions** → Import from URL: `https://your-host/api/v1/openapi.json`.
+3. Authentication = **API Key**, header name **`X-Api-Key`**, paste the key.
+
+### REST / MCP
+
+1. Create a key with the scopes you need (`read`, `send`, `write`).
+2. Call REST under `/api/v1/…` with `Authorization: Bearer pm_…` or `X-Api-Key: pm_…`.
 3. Or point an MCP client at **`POST /api/v1/mcp`** (Streamable HTTP).
-
-### Cursor example
 
 ```json
 {

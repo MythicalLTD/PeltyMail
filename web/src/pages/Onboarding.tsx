@@ -92,6 +92,7 @@ export function Onboarding() {
         signature: '',
         is_default: false,
         notify: true,
+        can_send: true,
       });
       await qc.invalidateQueries({ queryKey: keys.identities });
       setStep('notify');
@@ -121,8 +122,8 @@ export function Onboarding() {
       text: `Connect the address you want to read in ${appName}. Use Gmail, Outlook, or any IMAP mailbox — your login password from earlier is only for ${appName}.`,
     },
     domain: {
-      title: `Is ${account?.email ?? 'this'} a catch-all address?`,
-      text: `A catch-all address receives every email sent to ${domain ?? 'your domain'}, even to addresses that were never created, like shop@, hello@ or anything@${domain ?? 'your domain'}.`,
+      title: `Is ${account?.email ?? 'this'} a catch-all mailbox?`,
+      text: `Catch-all means ${domain ?? 'your domain'} accepts every address — shop@, hello@, anything@${domain ?? 'your domain'}. ${appName} will tag which address got each mail and reply from that same address. New messages still send from ${account?.email ?? 'your main address'}, not from made-up ones.`,
     },
     notify: {
       title: 'Get notified about new mail',
@@ -183,16 +184,18 @@ export function Onboarding() {
           {step === 'domain' && account && (
             <Stack>
               <Text fz={14} c="dimmed">
-                If you answer yes, {appName} shows which address each email was sent to, and your replies go out from that same address.
+                Yes = tag every @
+                {domain} inbox address and reply as that address. You won’t compose new mail as random@
+                {domain} — only from {account.email}.
               </Text>
               <Button size="lg" h={56} fullWidth loading={savingCatchAll} onClick={() => setUpCatchAll(account.id)}>
-                Yes, it's a catch-all
+                Yes, catch-all for @{domain}
               </Button>
               <Button variant="default" size="lg" h={56} fullWidth disabled={savingCatchAll} onClick={() => setStep('notify')}>
-                No, it's a normal address
+                No, only {account.email}
               </Button>
               <Text fz={13} c="dimmed" ta="center">
-                Not sure? Choose No. You can change this later in Addresses.
+                Not sure? Choose No. You can turn catch-all on later in Settings → Accounts.
               </Text>
             </Stack>
           )}

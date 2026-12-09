@@ -42,6 +42,17 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required"; }
 need curl
 need tar
 
+# GitHub API: require User-Agent; use token when present (Actions rate limits / private mirrors).
+gh_curl() {
+  _ua="PeltyMail-install/1 (+https://github.com/${REPO})"
+  _tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  if [ -n "$_tok" ]; then
+    curl -fsSL -H "User-Agent: $_ua" -H 'Accept: application/vnd.github+json' -H "Authorization: Bearer $_tok" "$@"
+  else
+    curl -fsSL -H "User-Agent: $_ua" -H 'Accept: application/vnd.github+json' "$@"
+  fi
+}
+
 case "$(uname -s)" in
   Linux) os=unknown-linux-gnu ;;
   Darwin) os=apple-darwin ;;
@@ -78,8 +89,8 @@ if [ "$PACKAGE" = 1 ]; then
     apt-get install -y "$pkg"
   else
     case "$arch" in x86_64) rarch=x86_64 ;; aarch64) rarch=aarch64 ;; armv7) rarch=armv7hl ;; i686) rarch=i386 ;; esac
-    [ -n "$TAG" ] || TAG=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')
-    url=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/tags/$TAG" | grep -o '"browser_download_url": *"[^"]*"' \
+    [ -n "$TAG" ] || TAG=$(gh_curl "https://api.github.com/repos/$REPO/releases/latest" | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')
+    url=$(gh_curl "https://api.github.com/repos/$REPO/releases/tags/$TAG" | grep -o '"browser_download_url": *"[^"]*"' \
       | sed 's/.*"\(http[^"]*\)"/\1/' | grep "/$pkg-[0-9][^/]*\.$rarch\.rpm\$" | head -n1)
     [ -n "$url" ] || die "no $pkg .rpm for $rarch in release $TAG"
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -96,7 +107,7 @@ fi
 
 if [ -n "$TAG" ]; then api="https://api.github.com/repos/$REPO/releases/tags/$TAG"; else api="https://api.github.com/repos/$REPO/releases/latest"; fi
 say "Looking up the ${TAG:-latest} release of $REPO for $target"
-json=$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api") || die "release not found"
+json=$(gh_curl "$api") || die "release not found"
 urls=$(printf '%s' "$json" | grep -o '"browser_download_url": *"[^"]*"' | sed 's/.*"\(http[^"]*\)"/\1/')
 asset=$(printf '%s\n' "$urls" | grep -- "-$target.tar.gz\$" | head -n1)
 sums=$(printf '%s\n' "$urls" | grep 'SHA256SUMS.txt$' | head -n1)

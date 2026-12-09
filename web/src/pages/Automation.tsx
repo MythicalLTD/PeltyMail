@@ -681,7 +681,11 @@ export function ApiKeysPage({ Page }: { Page: PageComp }) {
   const [name, setName] = useState('');
   const [scopes, setScopes] = useState<string[]>(['read']);
   const [shown, setShown] = useState<string | null>(null);
+  const [chatgptKey, setChatgptKey] = useState<string | null>(null);
+  const [chatgptBusy, setChatgptBusy] = useState(false);
   const origin = window.location.origin;
+  const openapiUrl = `${origin}/api/v1/openapi.json`;
+  const mcpUrl = `${origin}/api/v1/mcp`;
 
   const create = async () => {
     try {
@@ -695,12 +699,28 @@ export function ApiKeysPage({ Page }: { Page: PageComp }) {
     }
   };
 
+  const setupChatgpt = async () => {
+    setChatgptBusy(true);
+    try {
+      const r = await api.post<{ key: string }>('/keys', {
+        name: 'ChatGPT',
+        scopes: ['read', 'send', 'write'],
+      });
+      setChatgptKey(r.key);
+      qc.invalidateQueries({ queryKey: ['api-keys'] });
+    } catch (e) {
+      err(e);
+    } finally {
+      setChatgptBusy(false);
+    }
+  };
+
   const mcpSnippet = `{
   "mcpServers": {
     "peltymail": {
-      "url": "${origin}/api/v1/mcp",
+      "url": "${mcpUrl}",
       "headers": {
-        "Authorization": "Bearer pm_YOUR_KEY"
+        "Authorization": "Bearer ${chatgptKey || 'pm_YOUR_KEY'}"
       }
     }
   }
@@ -708,13 +728,67 @@ export function ApiKeysPage({ Page }: { Page: PageComp }) {
 
   return (
     <Page title="API keys" back action={<AddButton label="New key" onClick={() => setCreating(true)} />}>
-      <Text fz={14} c="dimmed" mb={16}>
-        Keys power the REST API and the MCP server for Cursor / Claude. Pick only the scopes you need.
-      </Text>
+      <div className="pm-card" style={{ padding: 18, marginBottom: 16 }}>
+        <Text fw={700} fz={18} mb={4}>
+          Connect ChatGPT
+        </Text>
+        <Text fz={14} c="dimmed" mb={14}>
+          Three taps. ChatGPT can then read, search, and send mail from {appName}.
+        </Text>
+        {!chatgptKey ? (
+          <Button size="lg" fullWidth loading={chatgptBusy} onClick={setupChatgpt}>
+            1. Create ChatGPT key
+          </Button>
+        ) : (
+          <Stack gap={12}>
+            <div>
+              <Text fz={13} fw={600} mb={4}>
+                1. Your key (copy once)
+              </Text>
+              <Group gap={8} wrap="nowrap">
+                <Code style={{ flex: 1, wordBreak: 'break-all', fontSize: 12 }}>{chatgptKey}</Code>
+                <CopyButton value={chatgptKey}>
+                  {({ copied, copy }) => (
+                    <Button size="compact-sm" variant="light" onClick={copy}>
+                      {copied ? 'Copied' : 'Copy'}
+                    </Button>
+                  )}
+                </CopyButton>
+              </Group>
+            </div>
+            <div>
+              <Text fz={13} fw={600} mb={4}>
+                2. Schema URL
+              </Text>
+              <Group gap={8} wrap="nowrap">
+                <Code style={{ flex: 1, wordBreak: 'break-all', fontSize: 12 }}>{openapiUrl}</Code>
+                <CopyButton value={openapiUrl}>
+                  {({ copied, copy }) => (
+                    <Button size="compact-sm" variant="light" onClick={copy}>
+                      {copied ? 'Copied' : 'Copy'}
+                    </Button>
+                  )}
+                </CopyButton>
+              </Group>
+            </div>
+            <Text fz={14} lh={1.45}>
+              <Text span fw={600}>
+                3. In ChatGPT
+              </Text>
+              : Create a GPT → Configure → Actions → Import from URL (paste schema) → Authentication = API Key → Auth Type = Custom → Header Name ={' '}
+              <Code>X-Api-Key</Code> → paste your key → Save.
+            </Text>
+            <Text fz={13} c="dimmed">
+              Then ask things like “what’s unread in my inbox?” or “reply to Cassian saying I’ll be late.”
+            </Text>
+          </Stack>
+        )}
+      </div>
+
       {keys.length === 0 ? (
-        <EmptyState icon={<IconWebhook size={28} stroke={1.5} />} title="No API keys" text={`Let scripts, n8n, Home Assistant or Cursor read and send mail through ${appName}.`} />
+        <EmptyState icon={<IconWebhook size={28} stroke={1.5} />} title="No other keys" text={`Scripts, n8n, Cursor and Claude use keys too.`} />
       ) : (
-        <RowGroup>
+        <RowGroup title="Your keys">
           {keys.map((k) => (
             <ListRow
               key={k.id}
@@ -751,9 +825,9 @@ export function ApiKeysPage({ Page }: { Page: PageComp }) {
       <div className="pm-card" style={{ padding: 18, marginTop: 16 }}>
         <Group justify="space-between" align="flex-start" mb={6}>
           <div>
-            <Text fw={600}>Connect with Cursor</Text>
+            <Text fw={600}>Cursor / Claude (MCP)</Text>
             <Text fz={13} c="dimmed" mt={2}>
-              Add this to your MCP config, then replace pm_YOUR_KEY with a key that has the scopes you want.
+              Paste into your MCP config. Use a key with the scopes you need.
             </Text>
           </div>
           <CopyButton value={mcpSnippet}>
@@ -767,30 +841,6 @@ export function ApiKeysPage({ Page }: { Page: PageComp }) {
         <Code block style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
           {mcpSnippet}
         </Code>
-        <Text fz={13} c="dimmed" mt={8}>
-          MCP tools: list_accounts, list_folders, list_messages, search_mail, get_message, list_contacts, send_mail, mail_action.
-        </Text>
-      </div>
-
-      <div className="pm-card" style={{ padding: 18, marginTop: 16 }}>
-        <Text fw={600} mb={6}>
-          REST quick start
-        </Text>
-        <Code block style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-          {`# list accounts
-curl -H "Authorization: Bearer pm_…" ${origin}/api/v1/accounts
-
-# newest mail
-curl -H "Authorization: Bearer pm_…" "${origin}/api/v1/accounts/1/messages?folder=INBOX"
-
-# send (needs the send scope)
-curl -H "Authorization: Bearer pm_…" -H "Content-Type: application/json" \\
-  -d '{"identity_id":1,"to":["you@example.com"],"subject":"Hi","text":"Hello"}' \\
-  ${origin}/api/v1/send`}
-        </Code>
-        <Text fz={13} c="dimmed" mt={8}>
-          Endpoints: /me, /accounts, /identities, /unified, /accounts/:id/folders, /accounts/:id/messages[/:uid[/raw]], /accounts/:id/actions, /accounts/:id/snooze, /send, /outbox, /contacts, /mcp.
-        </Text>
       </div>
 
       <Sheet opened={creating} onClose={() => setCreating(false)} title="New API key">

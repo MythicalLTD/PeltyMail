@@ -3,8 +3,8 @@
 # Production checklist: docs/enterprise.md
 services:
   peltymail:
-    image: ghcr.io/mythicalltd/peltymail:latest  # or :nightly; remove "build: ." to only pull
-    build: .
+    image: ghcr.io/mythicalltd/peltymail:nightly  # rolling pre-release from main; use :latest only for stable tags
+    # build: .  # uncomment to build locally instead of pulling
     restart: unless-stopped
     ports:
       - "8080:8080"

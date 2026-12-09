@@ -221,10 +221,18 @@ pub fn random_token() -> String {
     URL_SAFE_NO_PAD.encode(b)
 }
 
-pub fn sha256_hex(input: &str) -> String {
-    hex::encode(Sha256::digest(input.as_bytes()))
+/// Digests a high-entropy opaque secret (session token, API key, invite token, push
+/// endpoint) for storage/lookup. **Not for passwords** — use [`hash_password`] (Argon2).
+pub fn digest_token(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
 }
 
+/// Backward-compatible alias of [`digest_token`].
+pub fn sha256_hex(input: &str) -> String {
+    digest_token(input)
+}
+
+/// Password hash (Argon2id). Never use SHA-2/MD5 for passwords.
 pub fn hash_password(password: &str) -> Result<String> {
     // A random salt is generated from the OS RNG.
     Argon2::default()

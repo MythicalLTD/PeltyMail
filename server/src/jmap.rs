@@ -58,7 +58,7 @@ pub fn forget(account_id: i32) {
 
 /// Connects using explicit settings (used by the "add account" test).
 pub async fn connect(url: &str, username: &str, secret: &str, bearer: bool) -> AppResult<Client> {
-    let http = reqwest::Client::builder()
+    let http = crate::http::builder()
         .timeout(Duration::from_secs(30))
         .user_agent(concat!("PeltyMail/", env!("CARGO_PKG_VERSION")))
         .build()

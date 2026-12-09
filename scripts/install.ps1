@@ -34,7 +34,13 @@ if ($Nightly) { $Version = "nightly"; $channel = "nightly" }
 $api = if ($Version) { "https://api.github.com/repos/$Repo/releases/tags/$Version" } else { "https://api.github.com/repos/$Repo/releases/latest" }
 
 Say "Looking up the $(if ($Version) { $Version } else { 'latest' }) release of $Repo for $target"
-$release = Invoke-RestMethod -Uri $api -Headers @{ Accept = "application/vnd.github+json" }
+$headers = @{
+  Accept = "application/vnd.github+json"
+  "User-Agent" = "PeltyMail-install/1 (+https://github.com/$Repo)"
+}
+$token = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { $null }
+if ($token) { $headers["Authorization"] = "Bearer $token" }
+$release = Invoke-RestMethod -Uri $api -Headers $headers
 $asset = $release.assets | Where-Object { $_.name -like "*-$target.zip" } | Select-Object -First 1
 if (-not $asset) { throw "This release has no build for $target" }
 $sums = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1

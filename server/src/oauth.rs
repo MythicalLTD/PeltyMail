@@ -222,7 +222,7 @@ pub async fn endpoints(state: &AppState, p: ProviderId) -> AppResult<Endpoints> 
 }
 
 pub fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::http::builder()
         .timeout(Duration::from_secs(20))
         .user_agent(concat!("PeltyMail/", env!("CARGO_PKG_VERSION")))
         .build()

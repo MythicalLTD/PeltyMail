@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::passkeys::guess_device;
 use crate::{
     auth::AuthUser,
-    crypto::sha256_hex,
+    crypto::digest_token,
     entities::{PushSubscription, push_subscription},
     error::{AppError, AppResult},
     state::AppState,
@@ -55,7 +55,7 @@ pub async fn subscribe(
     if !ep.starts_with("https://") || ep.len() > 2048 {
         return Err(AppError::bad("invalid push endpoint"));
     }
-    let hash = sha256_hex(ep);
+    let hash = digest_token(ep);
     let name = input
         .device_name
         .filter(|n| !n.trim().is_empty())
@@ -109,7 +109,7 @@ pub async fn unsubscribe(
     Json(input): Json<UnsubscribeInput>,
 ) -> AppResult<Json<Value>> {
     PushSubscription::delete_many()
-        .filter(push_subscription::Column::EndpointHash.eq(sha256_hex(input.endpoint.trim())))
+        .filter(push_subscription::Column::EndpointHash.eq(digest_token(input.endpoint.trim())))
         .filter(push_subscription::Column::UserId.eq(user.id))
         .exec(&state.db)
         .await?;
@@ -126,7 +126,7 @@ pub async fn devices(
     AuthUser { user, .. }: AuthUser,
     axum::extract::Query(q): axum::extract::Query<DevicesQuery>,
 ) -> AppResult<Json<Vec<DeviceOut>>> {
-    let current = q.endpoint.map(|e| sha256_hex(e.trim()));
+    let current = q.endpoint.map(|e| digest_token(e.trim()));
     let rows = PushSubscription::find()
         .filter(push_subscription::Column::UserId.eq(user.id))
         .order_by_asc(push_subscription::Column::Id)

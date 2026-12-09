@@ -60,7 +60,7 @@ impl Push {
             key_pair,
             public_key,
             subject,
-            http: reqwest::Client::builder()
+            http: crate::http::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .build()?,
         })
@@ -113,7 +113,7 @@ impl Push {
         let builder = WebPushBuilder::new(
             sub.endpoint.parse().context("bad endpoint")?,
             PublicKey::from_sec1_bytes(&p256dh).map_err(|_| anyhow!("bad p256dh key"))?,
-            Auth::clone_from_slice(&auth),
+            Auth::try_from(auth.as_slice()).map_err(|_| anyhow!("bad auth key"))?,
         )
         .with_valid_duration(std::time::Duration::from_secs(24 * 3600))
         .with_vapid(&self.key_pair, &self.subject);
@@ -147,7 +147,7 @@ impl Push {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToEncodedPoint};
+    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToSec1Point};
 
     #[test]
     fn push_payload_decrypts_like_a_browser_would() {
@@ -155,12 +155,12 @@ mod tests {
             key_pair: ES256KeyPair::generate(),
             public_key: String::new(),
             subject: "mailto:admin@example.com".into(),
-            http: reqwest::Client::new(),
+            http: crate::http::client(),
         };
         // the "browser" side
         let ua_secret = SecretKey::from_slice(&rand::random::<[u8; 32]>()).unwrap();
-        let ua_public = ua_secret.public_key().to_encoded_point(false);
-        let auth: [u8; 16] = rand::random();
+        let ua_public = ua_secret.public_key().to_sec1_point(false);
+        let auth: Auth = rand::random();
         let sub = push_subscription::Model {
             id: 1,
             user_id: 1,
@@ -183,9 +183,7 @@ mod tests {
                 .unwrap()
                 .starts_with("vapid t=")
         );
-        let plain =
-            web_push_native::decrypt(req.into_body(), &ua_secret, &Auth::clone_from_slice(&auth))
-                .unwrap();
+        let plain = web_push_native::decrypt(req.into_body(), &ua_secret, &auth).unwrap();
         assert_eq!(plain, br#"{"title":"Hi"}"#);
     }
 }

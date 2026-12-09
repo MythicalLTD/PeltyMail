@@ -303,7 +303,7 @@ pub async fn logout(
 ) -> AppResult<(CookieJar, Json<Value>)> {
     if let Some(c) = jar.get(auth::COOKIE) {
         Session::delete_many()
-            .filter(session::Column::TokenHash.eq(crypto::sha256_hex(c.value())))
+            .filter(session::Column::TokenHash.eq(crypto::digest_token(c.value())))
             .exec(&state.db)
             .await?;
     }

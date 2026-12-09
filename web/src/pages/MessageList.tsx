@@ -15,12 +15,13 @@ import {
   IconAlertCircle,
   IconClock,
   IconTag,
+  IconRefresh,
 } from '@tabler/icons-react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { api, type Folder, type Identity, type MailAction, type Summary } from '../lib/api';
 import { addrLabel, encodeFolder, listDate } from '../lib/format';
 import { useConfirmDelete } from '../lib/confirmDelete';
-import { UNIFIED, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
+import { UNIFIED, keys, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { ContextMenu, useContextMenu } from '../components/ContextMenu';
@@ -100,7 +101,13 @@ export function MessageList({
   folder: string;
   folderInfo?: Folder;
   selectedUid?: number;
-  header: (ctx: { total: number; loading: boolean; selecting: boolean }) => React.ReactNode;
+  header: (ctx: {
+    total: number;
+    loading: boolean;
+    selecting: boolean;
+    refresh: () => void;
+    refreshing: boolean;
+  }) => React.ReactNode;
   /** Phone layout: messages grouped by day in large cards, filters live in the tab bar. */
   sections?: boolean;
 }) {
@@ -108,7 +115,7 @@ export function MessageList({
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const filters = useFilters();
-  const { data, isLoading, isError, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } = useMessages(accountId, folder, filters);
+  const { data, isLoading, isError, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch, isFetching } = useMessages(accountId, folder, filters);
   const { data: identities } = useIdentities();
   const action = useMailAction(accountId, folder);
   const qc = useQueryClient();
@@ -117,7 +124,18 @@ export function MessageList({
   const ctx = useContextMenu();
   const [ctxMsg, setCtxMsg] = useState<Summary | null>(null);
   const anchor = useRef<number | null>(null);
-  const messages: Summary[] = useMemo(() => data?.pages.flatMap((p) => p.messages) ?? [], [data]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pull = useRef<{ y: number; pulling: boolean } | null>(null);
+  const [pullDy, setPullDy] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  // Hide broken sync stubs (Unknown / no subject / date=0 → "January 1970").
+  const messages: Summary[] = useMemo(
+    () =>
+      (data?.pages.flatMap((p) => p.messages) ?? []).filter(
+        (m) => m.date > 0 || m.from?.address || (m.subject && m.subject.trim()),
+      ),
+    [data],
+  );
   const total = data?.pages[0]?.total ?? 0;
   const isTrash = folderInfo?.special === 'trash';
   const { data: labels = [] } = useQuery({
@@ -281,6 +299,55 @@ export function MessageList({
   };
   const anyFilter = !!(filters.q || filters.to || filters.unread || filters.flagged);
 
+  const refreshMail = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const qs = folder ? `?folder=${encodeURIComponent(folder)}` : '';
+      await api.post(`/accounts/${accountId}/sync${qs}`);
+      await Promise.all([
+        refetch(),
+        qc.invalidateQueries({ queryKey: keys.folders(accountId) }),
+        qc.invalidateQueries({ queryKey: ['folders'] }),
+        qc.invalidateQueries({ queryKey: ['sync'] }),
+      ]);
+    } catch (e) {
+      notifications.show({ message: (e as Error).message || 'Could not refresh' });
+    } finally {
+      setRefreshing(false);
+      setPullDy(0);
+    }
+  };
+
+  const onPullStart = (e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse') return;
+    const el = scrollRef.current;
+    if (!el || el.scrollTop > 0 || refreshing) return;
+    pull.current = { y: e.clientY, pulling: false };
+  };
+  const onPullMove = (e: React.PointerEvent) => {
+    const p = pull.current;
+    const el = scrollRef.current;
+    if (!p || !el) return;
+    const dy = e.clientY - p.y;
+    if (!p.pulling) {
+      if (dy < 10 || el.scrollTop > 0) {
+        pull.current = null;
+        return;
+      }
+      p.pulling = true;
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    }
+    e.preventDefault();
+    setPullDy(Math.min(96, Math.max(0, dy * 0.45)));
+  };
+  const onPullEnd = () => {
+    const p = pull.current;
+    pull.current = null;
+    if (p?.pulling && pullDy > 56) void refreshMail();
+    else setPullDy(0);
+  };
+
   return (
     <Stack gap={0} h="100%" style={{ minHeight: 0 }}>
       <Box px={{ base: 16, md: 12 }} pt={{ base: 4, md: 12 }} pb={8}>
@@ -346,7 +413,13 @@ export function MessageList({
             </Group>
           </Group>
         ) : (
-          header({ total, loading: isLoading, selecting: false })
+          header({
+            total,
+            loading: isLoading,
+            selecting: false,
+            refresh: () => void refreshMail(),
+            refreshing: refreshing || (isFetching && !isFetchingNextPage),
+          })
         )}
         {(!sections || filters.to) && (
         <div className="pm-hscroll" style={{ marginTop: 8 }}>
@@ -377,7 +450,29 @@ export function MessageList({
         )}
       </Box>
 
-      <Box className="pm-scroll" px={{ base: 4, md: 0 }} style={{ flex: 1, minHeight: 0 }}>
+      <Box
+        ref={scrollRef}
+        className="pm-scroll"
+        px={{ base: 4, md: 0 }}
+        style={{ flex: 1, minHeight: 0, touchAction: 'pan-y' }}
+        onPointerDown={onPullStart}
+        onPointerMove={onPullMove}
+        onPointerUp={onPullEnd}
+        onPointerCancel={onPullEnd}
+      >
+        <div
+          className="pm-pull"
+          data-active={pullDy > 8 || refreshing || undefined}
+          style={{ height: refreshing ? 44 : pullDy }}
+          aria-hidden
+        >
+          {(pullDy > 8 || refreshing) && (
+            <span className="pm-pull-inner" data-ready={pullDy > 56 || refreshing || undefined}>
+              {refreshing || isFetching ? <Loader size={16} color="gray" /> : <IconRefresh size={18} stroke={1.75} />}
+              <span>{refreshing ? 'Checking mail…' : pullDy > 56 ? 'Release to refresh' : 'Pull to refresh'}</span>
+            </span>
+          )}
+        </div>
         {isLoading &&
           messages.length === 0 &&
           Array.from({ length: 8 }).map((_, i) => (
@@ -433,7 +528,7 @@ export function MessageList({
             {groupByDay(messages).map(([label, list]) => (
               <div key={label} className="pm-mail-group">
                 <div className="pm-day">{label}</div>
-                <div className={sections ? 'pm-section' : 'pm-mail-rows'}>
+                <div className={sections ? 'pm-mail-stack' : 'pm-mail-rows'}>
                   {list.map((m) => (
                     <Row
                       key={m.uid}
@@ -463,7 +558,7 @@ export function MessageList({
             <Loader size="sm" color="gray" />
           </Group>
         )}
-        <Box h={{ base: 'calc(104px + var(--pm-safe-bottom))', md: 16 }} />
+        <Box h={{ base: 'calc(72px + max(8px, var(--pm-safe-bottom)))', md: 16 }} />
       </Box>
       <SnoozeSheet opened={snoozeOpen} onClose={() => setSnoozeOpen(false)} onPick={snoozeSelected} />
       <ContextMenu opened={ctx.opened} onChange={ctx.setOpened} pos={ctx.pos} width={220}>
@@ -533,6 +628,7 @@ function groupByDay(list: Summary[]): [string, Summary[]][] {
   const lastWeekStart = weekStart - 7 * dayMs;
   const monthStart = startOf(new Date(now.getFullYear(), now.getMonth(), 1));
   for (const m of list) {
+    if (!m.date) continue; // stubs filtered upstream; skip if any slip through
     const d = new Date(m.date * 1000);
     const day = startOf(d);
     let label: string;
@@ -687,33 +783,25 @@ function Row({
         {big ? (
           <>
             <span onClick={stop(onToggle)} role="checkbox" aria-checked={selected} aria-label="Select" className="pm-avatar-wrap">
-              <Avatar addr={m.from} selected={selected} size={56} />
+              <Avatar addr={m.from} selected={selected} size={44} />
               {m.identity && <BadgeMark identity={identities?.find((i) => i.id === m.identity!.identity_id)} address={m.identity.address} />}
             </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <Group justify="space-between" wrap="nowrap" gap={8}>
-                <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                  <Text className="pm-row-from" fz={17} fw={m.seen ? 500 : 700} truncate c="var(--pm-text)">
-                    {addrLabel(m.from)}
-                  </Text>
-                  {(m.thread_count ?? 1) > 1 && (
-                    <Text span fz={12} fw={600} c="var(--pm-text-3)" className="pm-num" style={{ flexShrink: 0 }}>
-                      {m.thread_count}
-                    </Text>
-                  )}
-                </Group>
-                <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }} className="pm-row-meta">
-                  {m.has_attachments && <IconPaperclip size={13} color="var(--pm-text-3)" />}
-                  {m.flagged && <IconStarFilled size={13} color="var(--pm-nav-icon)" />}
-                  <Text fz={14} fw={500} c="var(--pm-text-3)" className="pm-num">
-                    {listDate(m.date)}
-                  </Text>
-                </Group>
-              </Group>
-              <Text className="pm-row-snippet" fz={15} truncate mt={2} c="var(--pm-text-3)">
-                <span className="pm-row-subject" data-unread={!m.seen || undefined}>{m.subject || '(no subject)'}</span>
-                {m.preview ? <span className="pm-row-preview"> {m.preview}</span> : null}
-              </Text>
+            <div className="pm-mob">
+              <div className="pm-mob-top">
+                <Text className="pm-mob-from" data-unread={!m.seen || undefined} truncate>
+                  {addrLabel(m.from)}
+                </Text>
+                {(m.thread_count ?? 1) > 1 && <span className="pm-mob-count pm-num">{m.thread_count}</span>}
+                <span className="pm-mob-meta">
+                  {m.has_attachments && <IconPaperclip size={13} stroke={1.8} />}
+                  {m.flagged && <IconStarFilled size={12} />}
+                  <span className="pm-num">{listDate(m.date)}</span>
+                </span>
+              </div>
+              <div className="pm-mob-subject" data-unread={!m.seen || undefined}>
+                {m.subject || '(no subject)'}
+              </div>
+              {m.preview ? <div className="pm-mob-preview">{m.preview}</div> : null}
             </div>
           </>
         ) : (

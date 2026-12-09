@@ -170,10 +170,20 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   const m = opts.message;
   const r = opts.restore;
 
-  // ----- pick sender (receive-only identities stay out of From)
-  const sendable = useMemo(() => identities.filter((i) => i.can_send !== false), [identities]);
+  // ----- pick sender (receive-only out; catch-all *@ only for replies, not new mail)
+  const isNewCompose = opts.mode === 'new' || opts.mode === 'restore';
+  const sendable = useMemo(() => {
+    const base = identities.filter((i) => i.can_send !== false);
+    if (!isNewCompose) return base;
+    // New messages should send from a real address, not invent local-parts under *@domain
+    const concrete = base.filter((i) => !i.wildcard);
+    return concrete.length > 0 ? concrete : base;
+  }, [identities, isNewCompose]);
   const pickSendable = (wanted: Identity | undefined, accountId?: number) => {
-    if (wanted && wanted.can_send !== false) return wanted;
+    if (wanted && wanted.can_send !== false) {
+      // Replying via catch-all: keep the wildcard so "As" is the exact received address.
+      if (!isNewCompose || !wanted.wildcard) return wanted;
+    }
     const same = sendable.filter((i) => !accountId || accountId < 0 || i.account_id === accountId);
     const preferAccount = wanted?.account_id ?? accountId;
     const onAccount = sendable.filter((i) => !preferAccount || preferAccount < 0 || i.account_id === preferAccount);

@@ -102,6 +102,8 @@ html:not([data-style='float']):not([data-glass='on']) .pm-mail-pane-list {
   padding: 12px 20px 4px;
   color: var(--pm-text-3);
   background: color-mix(in srgb, var(--pm-canvas) 92%, transparent);
+  text-transform: none;
+  letter-spacing: -0.01em;
 }
 html[data-glass='on'] .pm-mail-pane-list .pm-day,
 html[data-style='float'] .pm-mail-pane-list .pm-day {

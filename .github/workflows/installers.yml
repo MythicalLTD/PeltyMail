@@ -28,6 +28,7 @@ jobs:
         if: runner.os != 'Windows'
         env:
           PELTYMAIL_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: sh scripts/install.sh --nightly --dir "$RUNNER_TEMP/pm"
       - name: Start (Linux/macOS)
         if: runner.os != 'Windows'
@@ -37,6 +38,8 @@ jobs:
       - name: install.ps1 (nightly)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/install.ps1 -Nightly -Dir "$env:RUNNER_TEMP\pm" -Repo "${{ github.repository }}"
       - name: Start (Windows)
         if: runner.os == 'Windows'
