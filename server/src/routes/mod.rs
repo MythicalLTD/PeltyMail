@@ -7,6 +7,7 @@ pub mod automation;
 pub mod branding;
 pub mod compose;
 pub mod events;
+pub mod exchange;
 pub mod identities;
 pub mod keys;
 pub mod mail;
@@ -97,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         .route("/accounts/test", post(accounts::test))
         .route("/accounts/discover", get(accounts::discover))
         .route("/accounts/jmap", post(accounts::create_jmap))
+        .route("/accounts/{id}/exchange", post(exchange::setup_for_account))
         .route("/accounts/order", put(accounts::reorder))
         .route(
             "/accounts/{id}",

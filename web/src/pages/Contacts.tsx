@@ -35,6 +35,8 @@ export function ContactsPage() {
   });
   const { data: accounts = [] } = useAccounts();
   const oauthAccounts = accounts.filter((a) => a.auth_type === 'google' || a.auth_type === 'microsoft');
+  const passwordAccounts = accounts.filter((a) => a.auth_type === 'password' && !a.shared);
+  const [adding, setAdding] = useState(false);
 
   const { data: contacts = [] } = useQuery({
     queryKey: ['contacts', q],
@@ -92,12 +94,16 @@ export function ContactsPage() {
           {contacts.length === 0 && <ListRow title="No contacts yet" chevron={false} />}
         </RowGroup>
 
-        <RowGroup title="Sync sources" footer="CardDAV or People APIs via a linked OAuth mailbox.">
+        <RowGroup title="Sync sources" footer="CardDAV, Exchange Server, or People APIs via a linked OAuth mailbox.">
           {sources.map((s) => (
             <ListRow
               key={s.id}
-              title={s.kind}
-              subtitle={s.url || (s.account_id ? `Account #${s.account_id}` : '')}
+              title={s.kind === 'exchange' ? 'Exchange' : s.kind}
+              subtitle={
+                (s.account_id ? accounts.find((a) => a.id === s.account_id)?.email : null) ||
+                s.url ||
+                (s.account_id ? `Account #${s.account_id}` : '')
+              }
               chevron={false}
               right={
                 <Circle
@@ -158,11 +164,53 @@ export function ContactsPage() {
               { value: 'carddav', label: 'CardDAV' },
               { value: 'google', label: 'Google Contacts' },
               { value: 'microsoft', label: 'Microsoft Contacts' },
+              { value: 'exchange', label: 'Exchange Server (EWS)' },
             ]}
             value={sourceForm.kind}
             allowDeselect={false}
-            onChange={(v) => setSourceForm((s) => ({ ...s, kind: v || 'carddav', account_id: '' }))}
+            onChange={(v) =>
+              setSourceForm((s) => ({
+                ...s,
+                kind: v || 'carddav',
+                account_id: v === 'exchange' ? (passwordAccounts[0] ? String(passwordAccounts[0].id) : 'manual') : '',
+              }))
+            }
           />
+          {sourceForm.kind === 'exchange' && (
+            <>
+              <Select
+                label="Exchange mailbox"
+                description="Uses the mailbox's Exchange login. Microsoft 365 / Outlook.com: pick Microsoft Contacts instead."
+                data={[
+                  ...passwordAccounts.map((a) => ({ value: String(a.id), label: a.email })),
+                  { value: 'manual', label: 'Enter a login instead' },
+                ]}
+                value={sourceForm.account_id}
+                onChange={(v) => setSourceForm((s) => ({ ...s, account_id: v || 'manual' }))}
+                allowDeselect={false}
+              />
+              {sourceForm.account_id === 'manual' && (
+                <>
+                  <TextInput
+                    label="Username"
+                    placeholder="you@company.com or DOMAIN\user"
+                    autoCapitalize="none"
+                    value={sourceForm.auth_user}
+                    onChange={(e) => setSourceForm((s) => ({ ...s, auth_user: e.currentTarget.value }))}
+                  />
+                  <PasswordInput label="Password" value={sourceForm.auth_pass} onChange={(e) => setSourceForm((s) => ({ ...s, auth_pass: e.currentTarget.value }))} />
+                </>
+              )}
+              <TextInput
+                label="EWS URL (optional)"
+                placeholder="Found automatically"
+                description="e.g. https://mail.company.com/EWS/Exchange.asmx"
+                autoCapitalize="none"
+                value={sourceForm.url}
+                onChange={(e) => setSourceForm((s) => ({ ...s, url: e.currentTarget.value }))}
+              />
+            </>
+          )}
           {sourceForm.kind === 'carddav' && (
             <>
               <TextInput
@@ -191,27 +239,41 @@ export function ContactsPage() {
           <Button
             size="lg"
             fullWidth
+            loading={adding}
             onClick={async () => {
+              setAdding(true);
               try {
                 if ((sourceForm.kind === 'google' || sourceForm.kind === 'microsoft') && !sourceForm.account_id) {
                   throw new Error('Choose an OAuth mailbox');
                 }
-                await api.post('/contact-sources', {
+                const exchange = sourceForm.kind === 'exchange';
+                const ownLogin = sourceForm.kind === 'carddav' || (exchange && sourceForm.account_id === 'manual');
+                if (exchange && ownLogin && (!sourceForm.auth_user.trim() || !sourceForm.auth_pass)) {
+                  throw new Error('Choose an Exchange mailbox or enter a username and password');
+                }
+                const created = await api.post<Source>('/contact-sources', {
                   kind: sourceForm.kind,
-                  url: sourceForm.kind === 'carddav' ? sourceForm.url || null : null,
-                  auth_user: sourceForm.kind === 'carddav' ? sourceForm.auth_user || null : null,
-                  auth_pass: sourceForm.kind === 'carddav' ? sourceForm.auth_pass || null : null,
+                  url: sourceForm.kind === 'carddav' || exchange ? sourceForm.url || null : null,
+                  auth_user: ownLogin ? sourceForm.auth_user || null : null,
+                  auth_pass: ownLogin ? sourceForm.auth_pass || null : null,
                   account_id:
-                    sourceForm.kind === 'google' || sourceForm.kind === 'microsoft'
+                    sourceForm.kind === 'google' || sourceForm.kind === 'microsoft' || (exchange && !ownLogin)
                       ? Number(sourceForm.account_id)
                       : null,
                 });
+                if (exchange) {
+                  const r = await api.post<{ message: string }>(`/contact-sources/${created.id}/sync`).catch(() => null);
+                  if (r) notifications.show({ message: r.message });
+                  qc.invalidateQueries({ queryKey: ['contacts'] });
+                }
                 qc.invalidateQueries({ queryKey: ['contact-sources'] });
                 setSourceOpen(false);
                 setSourceForm({ kind: 'carddav', url: '', auth_user: '', auth_pass: '', account_id: '' });
                 notifications.show({ message: 'Sync source added' });
               } catch (e) {
                 notifications.show({ message: (e as Error).message });
+              } finally {
+                setAdding(false);
               }
             }}
           >

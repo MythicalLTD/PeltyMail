@@ -218,7 +218,7 @@ pub async fn create_calendar(
         return Err(AppError::bad("name required"));
     }
     let source = input.source.unwrap_or_else(|| "local".into());
-    if !matches!(source.as_str(), "local" | "caldav" | "google" | "microsoft") {
+    if !matches!(source.as_str(), "local" | "caldav" | "google" | "microsoft" | "exchange") {
         return Err(AppError::bad("invalid source"));
     }
     if matches!(source.as_str(), "google" | "microsoft") && input.account_id.is_none() {
@@ -232,15 +232,32 @@ pub async fn create_calendar(
             )));
         }
     }
+    let auth_pass = seal_dav_pass(&state, input.auth_pass)?;
+    // Exchange: check the login and find the EWS endpoint before saving.
+    let external_url = if source == "exchange" {
+        Some(
+            super::exchange::resolve_url(
+                &state,
+                user.id,
+                input.external_url.as_deref(),
+                input.account_id,
+                input.auth_user.as_deref(),
+                auth_pass.as_deref(),
+            )
+            .await?,
+        )
+    } else {
+        input.external_url
+    };
     let c = calendar::ActiveModel {
         user_id: Set(user.id),
         name: Set(name.to_string()),
         color: Set(input.color.unwrap_or_else(|| "#0a84ff".into())),
         source: Set(source),
-        external_url: Set(input.external_url),
+        external_url: Set(external_url),
         account_id: Set(input.account_id),
         auth_user: Set(input.auth_user.filter(|s| !s.trim().is_empty())),
-        auth_pass: Set(seal_dav_pass(&state, input.auth_pass)?),
+        auth_pass: Set(auth_pass),
         created_at: Set(Utc::now()),
         ..Default::default()
     }
@@ -256,6 +273,7 @@ pub async fn update_calendar(
     Json(input): Json<CalendarInput>,
 ) -> AppResult<Json<Value>> {
     let c = owned_calendar(&state, user.id, id).await?;
+    let is_exchange = c.source == "exchange";
     let mut am = c.into_active_model();
     let name = input.name.trim();
     if name.is_empty() {
@@ -266,6 +284,11 @@ pub async fn update_calendar(
         am.color = Set(color);
     }
     if let Some(url) = input.external_url {
+        let url = if is_exchange {
+            crate::ews::normalize_url(&url).ok_or_else(|| AppError::bad("invalid EWS URL"))?
+        } else {
+            url
+        };
         am.external_url = Set(Some(url));
     }
     if let Some(u) = input.auth_user {
@@ -480,6 +503,18 @@ pub async fn create_event(
             return Err(err);
         }
     }
+    match super::exchange::put_event(&state, user.id, &cal, &e).await {
+        Ok(Some(remote_id)) if remote_id != e.uid => {
+            let mut am = e.into_active_model();
+            am.uid = Set(remote_id);
+            e = am.update(&state.db).await?;
+        }
+        Ok(_) => {}
+        Err(err) => {
+            let _ = Event::delete_by_id(e.id).exec(&state.db).await;
+            return Err(err);
+        }
+    }
     if cal.source == "caldav" {
         let ics = crate::dav::build_event_ics(&e);
         let mut am = e.into_active_model();
@@ -519,6 +554,13 @@ pub async fn update_event(
             updated = am.update(&state.db).await?;
         }
     }
+    if let Some(remote_id) = super::exchange::put_event(&state, user.id, &cal, &updated).await? {
+        if remote_id != updated.uid {
+            let mut am = updated.into_active_model();
+            am.uid = Set(remote_id);
+            updated = am.update(&state.db).await?;
+        }
+    }
     if cal.source == "caldav" {
         let ics = crate::dav::build_event_ics(&updated);
         let mut am = updated.into_active_model();
@@ -539,6 +581,7 @@ pub async fn delete_event(
     // Remote first so a provider/DAV failure does not orphan the local row.
     caldav_delete_event(&state, &cal, &e.uid).await?;
     provider_delete_event(&state, user.id, &cal, &e.uid).await?;
+    super::exchange::delete_event(&state, user.id, &cal, &e.uid).await?;
     Event::delete_by_id(id).exec(&state.db).await?;
     Ok(Json(json!({"ok": true})))
 }
@@ -690,6 +733,7 @@ pub async fn sync_calendar(
                 "message": format!("{source} synced {synced} events"),
             })))
         }
+        "exchange" => Ok(Json(super::exchange::sync_calendar(&state, user.id, cal).await?)),
         _ => Err(AppError::bad("unknown calendar source")),
     }
 }
@@ -734,8 +778,8 @@ pub async fn create_contact_source(
     AuthUser { user, .. }: AuthUser,
     Json(input): Json<ContactSourceInput>,
 ) -> AppResult<Json<Value>> {
-    if !matches!(input.kind.as_str(), "carddav" | "google" | "microsoft") {
-        return Err(AppError::bad("kind must be carddav, google or microsoft"));
+    if !matches!(input.kind.as_str(), "carddav" | "google" | "microsoft" | "exchange") {
+        return Err(AppError::bad("kind must be carddav, google, microsoft or exchange"));
     }
     if matches!(input.kind.as_str(), "google" | "microsoft") && input.account_id.is_none() {
         return Err(AppError::bad("link an OAuth mailbox to this contact source"));
@@ -749,13 +793,29 @@ pub async fn create_contact_source(
             )));
         }
     }
+    let auth_pass = seal_dav_pass(&state, input.auth_pass)?;
+    let url = if input.kind == "exchange" {
+        Some(
+            super::exchange::resolve_url(
+                &state,
+                user.id,
+                input.url.as_deref(),
+                input.account_id,
+                input.auth_user.as_deref(),
+                auth_pass.as_deref(),
+            )
+            .await?,
+        )
+    } else {
+        input.url
+    };
     let s = contact_source::ActiveModel {
         user_id: Set(user.id),
         kind: Set(input.kind),
-        url: Set(input.url),
+        url: Set(url),
         account_id: Set(input.account_id),
         auth_user: Set(input.auth_user.filter(|s| !s.trim().is_empty())),
-        auth_pass: Set(seal_dav_pass(&state, input.auth_pass)?),
+        auth_pass: Set(auth_pass),
         created_at: Set(Utc::now()),
         ..Default::default()
     }
@@ -932,6 +992,7 @@ pub async fn sync_contact_source(
                 "message": format!("{kind} synced {synced} contacts"),
             })))
         }
+        "exchange" => Ok(Json(super::exchange::sync_contacts(&state, user.id, src).await?)),
         _ => Err(AppError::bad("unknown source")),
     }
 }

@@ -11,6 +11,7 @@ mod crypto;
 mod entities;
 mod error;
 mod events;
+mod ews;
 mod dav;
 mod http;
 mod jmap;

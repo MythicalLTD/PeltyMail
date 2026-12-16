@@ -49,6 +49,8 @@ export function CalendarPage() {
 
   const { data: accounts = [] } = useAccounts();
   const oauthAccounts = accounts.filter((a) => a.auth_type === 'google' || a.auth_type === 'microsoft');
+  const passwordAccounts = accounts.filter((a) => a.auth_type === 'password' && !a.shared);
+  const [adding, setAdding] = useState(false);
   const { data: calendars = [] } = useQuery({
     queryKey: ['calendars'],
     queryFn: () => api.get<Cal[]>('/calendars'),
@@ -260,10 +262,17 @@ export function CalendarPage() {
               { value: 'caldav', label: 'CalDAV' },
               { value: 'google', label: 'Google Calendar' },
               { value: 'microsoft', label: 'Microsoft Calendar' },
+              { value: 'exchange', label: 'Exchange Server (EWS)' },
             ]}
             value={calForm.source}
             allowDeselect={false}
-            onChange={(v) => setCalForm((f) => ({ ...f, source: v || 'local', account_id: '' }))}
+            onChange={(v) =>
+              setCalForm((f) => ({
+                ...f,
+                source: v || 'local',
+                account_id: v === 'exchange' ? (passwordAccounts[0] ? String(passwordAccounts[0].id) : 'manual') : '',
+              }))
+            }
           />
           {calForm.source === 'caldav' && (
             <>
@@ -290,33 +299,83 @@ export function CalendarPage() {
               allowDeselect={false}
             />
           )}
+          {calForm.source === 'exchange' && (
+            <>
+              <Select
+                label="Exchange mailbox"
+                description="Uses the mailbox's Exchange login. Microsoft 365 / Outlook.com: pick Microsoft Calendar instead."
+                data={[
+                  ...passwordAccounts.map((a) => ({ value: String(a.id), label: a.email })),
+                  { value: 'manual', label: 'Enter a login instead' },
+                ]}
+                value={calForm.account_id}
+                onChange={(v) => setCalForm((f) => ({ ...f, account_id: v || 'manual' }))}
+                allowDeselect={false}
+              />
+              {calForm.account_id === 'manual' && (
+                <>
+                  <TextInput
+                    label="Username"
+                    placeholder="you@company.com or DOMAIN\user"
+                    autoCapitalize="none"
+                    value={calForm.auth_user}
+                    onChange={(e) => setCalForm((f) => ({ ...f, auth_user: e.currentTarget.value }))}
+                  />
+                  <PasswordInput label="Password" value={calForm.auth_pass} onChange={(e) => setCalForm((f) => ({ ...f, auth_pass: e.currentTarget.value }))} />
+                </>
+              )}
+              <TextInput
+                label="EWS URL (optional)"
+                placeholder="Found automatically"
+                description="e.g. https://mail.company.com/EWS/Exchange.asmx"
+                autoCapitalize="none"
+                value={calForm.external_url}
+                onChange={(e) => setCalForm((f) => ({ ...f, external_url: e.currentTarget.value }))}
+              />
+            </>
+          )}
           <Button
             size="lg"
             fullWidth
+            loading={adding}
             onClick={async () => {
+              setAdding(true);
               try {
                 if (!calForm.name.trim()) throw new Error('Name required');
                 if ((calForm.source === 'google' || calForm.source === 'microsoft') && !calForm.account_id) {
                   throw new Error('Choose an OAuth mailbox');
                 }
-                await api.post('/calendars', {
+                const exchange = calForm.source === 'exchange';
+                const ownLogin = calForm.source === 'caldav' || (exchange && calForm.account_id === 'manual');
+                if (exchange && ownLogin && (!calForm.auth_user.trim() || !calForm.auth_pass)) {
+                  throw new Error('Choose an Exchange mailbox or enter a username and password');
+                }
+                const created = await api.post<Cal>('/calendars', {
                   name: calForm.name.trim(),
                   source: calForm.source,
-                  color: calForm.color,
+                  color: exchange ? '#0078d4' : calForm.color,
                   account_id:
-                    calForm.source === 'google' || calForm.source === 'microsoft'
+                    calForm.source === 'google' || calForm.source === 'microsoft' || (exchange && !ownLogin)
                       ? Number(calForm.account_id)
                       : null,
-                  external_url: calForm.source === 'caldav' ? calForm.external_url || null : null,
-                  auth_user: calForm.source === 'caldav' ? calForm.auth_user || null : null,
-                  auth_pass: calForm.source === 'caldav' ? calForm.auth_pass || null : null,
+                  external_url: calForm.source === 'caldav' || exchange ? calForm.external_url || null : null,
+                  auth_user: ownLogin ? calForm.auth_user || null : null,
+                  auth_pass: ownLogin ? calForm.auth_pass || null : null,
                 });
+                if (exchange) {
+                  const r = await api.post<{ message: string }>(`/calendars/${created.id}/sync`).catch(() => null);
+                  if (r) notifications.show({ message: r.message });
+                  setCalId(created.id);
+                  qc.invalidateQueries({ queryKey: ['events'] });
+                }
                 qc.invalidateQueries({ queryKey: ['calendars'] });
                 setCalOpen(false);
                 setCalForm({ name: '', source: 'caldav', external_url: '', auth_user: '', auth_pass: '', account_id: '', color: '#0a84ff' });
                 notifications.show({ message: 'Calendar added' });
               } catch (e) {
                 notifications.show({ color: 'red', message: (e as Error).message });
+              } finally {
+                setAdding(false);
               }
             }}
           >

@@ -26,6 +26,7 @@ import {
   IconBrandGmail,
   IconBrandWindows,
   IconBrandYahoo,
+  IconBuildingSkyscraper,
   IconCheck,
   IconChevronDown,
   IconExternalLink,
@@ -84,7 +85,7 @@ export function CatchAllSwitch({ account }: { account: Account }) {
   );
 }
 
-type PresetKey = 'gmail' | 'outlook' | 'icloud' | 'yahoo' | 'proton' | 'fastmail' | 'aol' | 'gmx' | 'gmxde' | 'custom';
+type PresetKey = 'gmail' | 'outlook' | 'exchange' | 'icloud' | 'yahoo' | 'proton' | 'fastmail' | 'aol' | 'gmx' | 'gmxde' | 'custom';
 
 type Preset = {
   label: string;
@@ -126,6 +127,16 @@ const PRESETS: Record<PresetKey, Preset> = {
     smtp: ['smtp.office365.com', 587, 'starttls'],
     note: 'Microsoft may block password sign-in. If it fails, ask whoever runs this server to turn on Microsoft sign-in.',
     oauth: 'microsoft',
+  },
+  exchange: {
+    label: 'Exchange',
+    hint: 'Exchange Server · mail, calendar, contacts',
+    icon: <IconBuildingSkyscraper size={16} stroke={1.75} />,
+    tint: '#0F6CBD',
+    domain: 'company.com',
+    imap: ['', 993, 'tls'],
+    smtp: ['', 587, 'starttls'],
+    note: 'Use your work email and Exchange password. Mail goes through the server’s IMAP and SMTP (your IT team must have them turned on); calendar and contacts sync through Exchange Web Services. For Microsoft 365 or Outlook.com, choose Outlook instead.',
   },
   icloud: {
     label: 'iCloud',
@@ -219,7 +230,7 @@ const PRESETS: Record<PresetKey, Preset> = {
 };
 
 const PRIMARY_KEYS: PresetKey[] = ['gmail', 'outlook', 'icloud', 'yahoo'];
-const MORE_KEYS: PresetKey[] = ['fastmail', 'proton', 'aol', 'gmx', 'gmxde'];
+const MORE_KEYS: PresetKey[] = ['exchange', 'fastmail', 'proton', 'aol', 'gmx', 'gmxde'];
 
 type DiscoveredServer = { host: string; port: number; security: Security };
 type Discovered = {
@@ -272,6 +283,8 @@ export function AccountForm({
   const [lookup, setLookup] = useState<{ state: 'looking' | 'done'; result?: Discovered; domain: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ewsSync, setEwsSync] = useState(true);
+  const [ewsUrl, setEwsUrl] = useState('');
 
   const form = useForm<AccountInput & { smtp_same: boolean }>({
     initialValues: {
@@ -369,7 +382,34 @@ export function AccountForm({
   const onEmailBlur = () => {
     const e = form.values.email.trim().toLowerCase();
     if (!/^\S+@\S+\.\S+$/.test(e)) return;
-    if (!editing && preset === 'custom') discover(e);
+    if (!editing && (preset === 'custom' || preset === 'exchange')) discover(e);
+  };
+
+  // Exchange: add the mailbox's calendar and contacts (EWS) and pull them once.
+  const setupExchange = async (saved: Account) => {
+    try {
+      const r = await api.post<{ calendar_id: number; contact_source_id: number }>(`/accounts/${saved.id}/exchange`, {
+        url: ewsUrl.trim() || null,
+      });
+      const [cal, people] = await Promise.allSettled([
+        api.post<{ synced: number }>(`/calendars/${r.calendar_id}/sync`),
+        api.post<{ synced: number }>(`/contact-sources/${r.contact_source_id}/sync`),
+      ]);
+      await qc.invalidateQueries({ queryKey: ['calendars'] });
+      await qc.invalidateQueries({ queryKey: ['contact-sources'] });
+      await qc.invalidateQueries({ queryKey: ['contacts'] });
+      const n = (x: PromiseSettledResult<{ synced: number }>) => (x.status === 'fulfilled' ? x.value.synced : null);
+      notifications.show({
+        icon: <IconCheck size={16} />,
+        message: `Exchange calendar and contacts added${n(cal) !== null ? ` · ${n(cal)} events` : ''}${n(people) !== null ? ` · ${n(people)} contacts` : ''}`,
+      });
+    } catch (e) {
+      notifications.show({
+        color: 'yellow',
+        autoClose: 12000,
+        message: `Mail is connected, but calendar and contacts couldn't be set up: ${(e as Error).message} You can add them later from Calendar or Contacts.`,
+      });
+    }
   };
 
   const submit = form.onSubmit(async (v) => {
@@ -387,10 +427,11 @@ export function AccountForm({
       await qc.invalidateQueries({ queryKey: keys.accounts });
       await qc.invalidateQueries({ queryKey: keys.identities });
       notifications.show({ icon: <IconCheck size={16} />, message: editing ? 'Account updated' : 'Account connected' });
+      if (!editing && preset === 'exchange' && ewsSync) await setupExchange(saved);
       onDone?.(saved);
     } catch (e) {
       setError((e as Error).message);
-      if (preset === 'custom') setAdvanced(true);
+      if (preset === 'custom' || preset === 'exchange') setAdvanced(true);
     } finally {
       setLoading(false);
     }
@@ -432,6 +473,8 @@ export function AccountForm({
     ? 'Check that Bridge is running next to the PeltyMail backend. Copy its generated username and password, confirm ports and security, and check the self-signed certificate option if needed.'
     : appPassword
     ? `Check your email address and make sure you pasted an app password. Your normal ${p.label} password won't work here.`
+    : preset === 'exchange' && !editing
+      ? 'Check your email and password. If your username differs from your email, enter it as DOMAIN\\user under Server settings. Your IT team can confirm the IMAP and SMTP server names and that IMAP is enabled.'
     : preset === 'custom' && !editing
       ? 'Check your email and password. If both are right, the server names below may be wrong. Your email provider can tell you the correct ones.'
       : 'Check your email, password and server settings, then try again.';
@@ -518,7 +561,12 @@ export function AccountForm({
                 }}
               />
             </SimpleGrid>
-            <TextInput label={preset === 'proton' ? 'Bridge username' : 'Username'} placeholder={preset === 'proton' ? 'Copy from Bridge account settings' : 'Usually your email address'} autoCapitalize="none" {...form.getInputProps('imap_username')} />
+            <TextInput
+              label={preset === 'proton' ? 'Bridge username' : 'Username'}
+              placeholder={preset === 'proton' ? 'Copy from Bridge account settings' : preset === 'exchange' ? 'Your email address, or DOMAIN\\user' : 'Usually your email address'}
+              autoCapitalize="none"
+              {...form.getInputProps('imap_username')}
+            />
 
             <Text className="pm-eyebrow" mt="sm">
               Outgoing (SMTP)
@@ -551,6 +599,27 @@ export function AccountForm({
             />
           </Stack>
         </Collapse>
+
+        {!editing && preset === 'exchange' && (
+          <Stack gap={8}>
+            <Switch
+              label="Sync calendar and contacts"
+              description="Two-way sync with your Exchange calendar and Contacts folder."
+              checked={ewsSync}
+              onChange={(e) => setEwsSync(e.currentTarget.checked)}
+            />
+            {ewsSync && advanced && (
+              <TextInput
+                label="Exchange Web Services URL"
+                placeholder="Found automatically"
+                description="Only if it isn't found: e.g. https://mail.company.com/EWS/Exchange.asmx"
+                autoCapitalize="none"
+                value={ewsUrl}
+                onChange={(e) => setEwsUrl(e.currentTarget.value)}
+              />
+            )}
+          </Stack>
+        )}
 
         {editing && <Switch label="Push notifications for new mail in this account" {...form.getInputProps('notify', { type: 'checkbox' })} />}
 

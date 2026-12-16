@@ -691,6 +691,13 @@ pub async fn update_contact(
             c = am.update(&state.db).await?;
         }
     }
+    if let Some(remote_id) = super::exchange::put_contact(&state, &c).await? {
+        if c.external_id.as_deref() != Some(remote_id.as_str()) {
+            let mut am = c.into_active_model();
+            am.external_id = Set(Some(remote_id));
+            c = am.update(&state.db).await?;
+        }
+    }
     Ok(Json(contact_out(c)))
 }
 
@@ -706,6 +713,7 @@ pub async fn delete_contact(
         .ok_or(AppError::NotFound)?;
     carddav_delete_contact(&state, &c).await?;
     provider_delete_contact(&state, &c).await?;
+    super::exchange::delete_contact(&state, &c).await?;
     Contact::delete_by_id(c.id).exec(&state.db).await?;
     Ok(Json(json!({"ok": true})))
 }
