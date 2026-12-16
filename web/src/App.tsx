@@ -21,6 +21,7 @@ import { AdminPage } from './pages/Admin';
 import { Onboarding } from './pages/Onboarding';
 import { CalendarPage } from './pages/Calendar';
 import { ContactsPage } from './pages/Contacts';
+import { MemosPage, TasksPage } from './pages/Tasks';
 import { FullLoader } from './pages/Reader';
 import { Backdrop } from './components/Backdrop';
 import { TitleBar } from './components/Shell';
@@ -61,6 +62,8 @@ function Authed() {
             <Route path="/mail/:accountId/:folder/:uid" element={<MailLayout />} />
             <Route path="/calendar" element={<CalendarPage />} />
             <Route path="/contacts" element={<ContactsPage />} />
+            <Route path="/tasks" element={<TasksPage />} />
+            <Route path="/memos" element={<MemosPage />} />
             <Route path="/addresses" element={<AddressesPage />} />
             <Route path="/outbox" element={<OutboxPage />} />
             <Route path="/snoozed" element={<SnoozedPage />} />

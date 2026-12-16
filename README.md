@@ -81,11 +81,25 @@ Proton requires an eligible paid plan and a running [Proton Mail Bridge](https:/
 
 ### Microsoft Exchange
 
-Pick **Exchange** in the mailbox picker for Exchange Server 2010 SP2 / 2013 / 2016 / 2019 and hosted Exchange. Mail uses the server's IMAP and SMTP, which an Exchange admin must enable (`Set-ImapSettings`, client SMTP submission on 587). Calendar and contacts sync both ways through **Exchange Web Services (EWS)**: events from 30 days back to 180 days ahead (recurring series expanded), with attendees, plus the mailbox's Contacts folder. Events deleted in Outlook are removed on the next sync. Edits made in PeltyMail never send meeting invitations or cancellations from Exchange.
+Pick **Exchange** in the mailbox picker for Exchange Server 2010 SP2 / 2013 / 2016 / 2019 and hosted Exchange. Mail uses the server's IMAP and SMTP, which an Exchange admin must enable (`Set-ImapSettings`, client SMTP submission on 587). Calendar, contacts, tasks and notes sync both ways through **Exchange Web Services (EWS)**: events from 30 days back to 180 days ahead (recurring series expanded), with attendees, plus the mailbox's Contacts, Tasks and Notes folders. Events deleted in Outlook are removed on the next sync. Edits made in PeltyMail never send meeting invitations or cancellations from Exchange.
 
 The EWS endpoint is found with Outlook Autodiscover (`<domain>`, `autodiscover.<domain>`, the `_autodiscover._tcp` SRV record and the HTTP redirect), then common `/EWS/Exchange.asmx` locations. If none of them work, enter the URL, e.g. `https://mail.example.com/EWS/Exchange.asmx`. Sign-in uses Basic or NTLMv2, whichever the server offers. Enter the username as `you@example.com` or `DOMAIN\user`. Self-signed certificates are accepted only when the mailbox's "Accept self-signed / invalid certificates" option is on.
 
 Existing mailboxes and logins without a mailbox can be added under **Calendar → Add calendar** and **Contacts → Add sync source** with the source **Exchange Server (EWS)**. Microsoft 365 and Outlook.com mailboxes should use **Outlook** (Microsoft sign-in), because Microsoft has turned off password sign-in for EWS in the cloud.
+
+## Tasks and memos
+
+**Tasks** (to-do lists with due dates, priorities and notes) and **Memos** (free-form notes) are in the sidebar. Each page can hold several lists, and each list lives in one place:
+
+| Source | Tasks | Memos |
+| --- | --- | --- |
+| On this server | ✓ | ✓ |
+| CalDAV (Nextcloud, Fastmail, iCloud, Radicale…) | VTODO | VJOURNAL |
+| Google Tasks (via a linked Google mailbox) | ✓ | – |
+| Microsoft To Do (via a linked Microsoft mailbox) | ✓ | – |
+| Exchange Server (EWS) | Tasks folder | Notes folder |
+
+Changes made in PeltyMail are written to the remote first; **Sync** pulls the remote list and removes items deleted elsewhere. For CalDAV, enter the URL of a calendar collection that supports tasks or journal entries. Google and Microsoft mailboxes linked before this release need **Reconnect** under Settings → Accounts to grant task access. Google Tasks has no priorities, and both providers keep due dates as whole days. Adding an Exchange mailbox with calendar sync on also creates its task and memo lists.
 
 ## Administrative roles and SSO
 

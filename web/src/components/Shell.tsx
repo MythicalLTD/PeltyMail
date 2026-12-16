@@ -33,6 +33,8 @@ import {
   IconTrash,
   IconCalendar,
   IconAddressBook,
+  IconChecklist,
+  IconNotes,
 } from '@tabler/icons-react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { api, type Account, type Folder } from '../lib/api';
@@ -476,6 +478,14 @@ export function Sidebar() {
           <button className="pm-navitem" data-active={location.pathname === '/contacts'} onClick={() => navigate('/contacts')}>
             <IconAddressBook size={17} stroke={1.6} />
             Contacts
+          </button>
+          <button className="pm-navitem" data-active={location.pathname === '/tasks'} onClick={() => navigate('/tasks')}>
+            <IconChecklist size={17} stroke={1.6} />
+            Tasks
+          </button>
+          <button className="pm-navitem" data-active={location.pathname === '/memos'} onClick={() => navigate('/memos')}>
+            <IconNotes size={17} stroke={1.6} />
+            Memos
           </button>
           <button className="pm-navitem" data-active={location.pathname === '/outbox'} onClick={() => navigate('/outbox')}>
             <IconClock size={17} stroke={1.6} />

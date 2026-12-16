@@ -130,7 +130,7 @@ const PRESETS: Record<PresetKey, Preset> = {
   },
   exchange: {
     label: 'Exchange',
-    hint: 'Exchange Server · mail, calendar, contacts',
+    hint: 'Exchange Server · mail, calendar, contacts, tasks',
     icon: <IconBuildingSkyscraper size={16} stroke={1.75} />,
     tint: '#0F6CBD',
     domain: 'company.com',
@@ -388,26 +388,30 @@ export function AccountForm({
   // Exchange: add the mailbox's calendar and contacts (EWS) and pull them once.
   const setupExchange = async (saved: Account) => {
     try {
-      const r = await api.post<{ calendar_id: number; contact_source_id: number }>(`/accounts/${saved.id}/exchange`, {
-        url: ewsUrl.trim() || null,
-      });
+      const r = await api.post<{ calendar_id: number; contact_source_id: number; task_list_id: number; memo_list_id: number }>(
+        `/accounts/${saved.id}/exchange`,
+        { url: ewsUrl.trim() || null },
+      );
       const [cal, people] = await Promise.allSettled([
         api.post<{ synced: number }>(`/calendars/${r.calendar_id}/sync`),
         api.post<{ synced: number }>(`/contact-sources/${r.contact_source_id}/sync`),
+        api.post<{ synced: number }>(`/task-lists/${r.task_list_id}/sync`),
+        api.post<{ synced: number }>(`/task-lists/${r.memo_list_id}/sync`),
       ]);
       await qc.invalidateQueries({ queryKey: ['calendars'] });
       await qc.invalidateQueries({ queryKey: ['contact-sources'] });
       await qc.invalidateQueries({ queryKey: ['contacts'] });
+      await qc.invalidateQueries({ queryKey: ['task-lists'] });
       const n = (x: PromiseSettledResult<{ synced: number }>) => (x.status === 'fulfilled' ? x.value.synced : null);
       notifications.show({
         icon: <IconCheck size={16} />,
-        message: `Exchange calendar and contacts added${n(cal) !== null ? ` · ${n(cal)} events` : ''}${n(people) !== null ? ` · ${n(people)} contacts` : ''}`,
+        message: `Exchange calendar, contacts, tasks and notes added${n(cal) !== null ? ` · ${n(cal)} events` : ''}${n(people) !== null ? ` · ${n(people)} contacts` : ''}`,
       });
     } catch (e) {
       notifications.show({
         color: 'yellow',
         autoClose: 12000,
-        message: `Mail is connected, but calendar and contacts couldn't be set up: ${(e as Error).message} You can add them later from Calendar or Contacts.`,
+        message: `Mail is connected, but calendar, contacts, tasks and notes couldn't be set up: ${(e as Error).message} You can add them later from Calendar, Contacts, Tasks or Memos.`,
       });
     }
   };

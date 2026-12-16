@@ -43,6 +43,8 @@ export function CommandPalette() {
       { id: 'settings', label: 'Settings', run: () => navigate('/settings') },
       { id: 'calendar', label: 'Calendar', run: () => navigate('/calendar') },
       { id: 'contacts', label: 'Contacts', run: () => navigate('/contacts') },
+      { id: 'tasks', label: 'Tasks', run: () => navigate('/tasks') },
+      { id: 'memos', label: 'Memos', run: () => navigate('/memos') },
       { id: 'security', label: 'Security', run: () => navigate('/settings/security') },
       { id: 'search-help', label: 'Search mail…', hint: 'from: to: has:attachment', run: () => navigate(accountId ? `/mail/${accountId}/INBOX?q=` : '/settings') },
     ];

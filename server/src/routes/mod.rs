@@ -17,6 +17,7 @@ pub mod oauth;
 pub mod passkeys;
 pub mod push;
 pub mod suite;
+pub mod tasks;
 pub mod transfer;
 pub mod twofa;
 pub mod update;
@@ -233,6 +234,15 @@ pub fn router(state: AppState) -> Router {
         .route("/calendars/{id}/events", get(suite::list_events).post(suite::create_event))
         .route("/calendars/{id}/sync", post(suite::sync_calendar))
         .route("/events/{id}", put(suite::update_event).delete(suite::delete_event))
+        // tasks & memos
+        .route("/task-lists", get(tasks::list_lists).post(tasks::create_list))
+        .route("/task-lists/remote", get(tasks::remote_lists))
+        .route("/task-lists/{id}", put(tasks::update_list).delete(tasks::delete_list))
+        .route("/task-lists/{id}/sync", post(tasks::sync_list))
+        .route("/task-lists/{id}/tasks", get(tasks::list_tasks).post(tasks::create_task))
+        .route("/task-lists/{id}/memos", get(tasks::list_memos).post(tasks::create_memo))
+        .route("/tasks/{id}", put(tasks::update_task).delete(tasks::delete_task))
+        .route("/memos/{id}", put(tasks::update_memo).delete(tasks::delete_memo))
         .route(
             "/contact-sources",
             get(suite::list_contact_sources).post(suite::create_contact_source),

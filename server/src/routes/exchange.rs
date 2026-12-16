@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use super::accounts::owned_account;
 use crate::{
     auth::AuthUser,
-    entities::{Calendar, Contact, ContactSource, Event, account, calendar, contact, contact_source, event},
+    entities::{
+        Calendar, Contact, ContactSource, Event, TaskList, account, calendar, contact, contact_source, event, task_list,
+    },
     error::{AppError, AppResult},
     ews,
     state::AppState,
@@ -470,9 +472,47 @@ pub async fn setup_for_account(
             .await?
         }
     };
+    let task_list_id = ensure_list(&state, user.id, &acc, "tasks", &url).await?;
+    let memo_list_id = ensure_list(&state, user.id, &acc, "memos", &url).await?;
     Ok(Json(json!({
         "ews_url": url,
         "calendar_id": cal.id,
         "contact_source_id": src.id,
+        "task_list_id": task_list_id,
+        "memo_list_id": memo_list_id,
     })))
+}
+
+/// The mailbox's Exchange task or memo list, created on first setup.
+async fn ensure_list(state: &AppState, user_id: i32, acc: &account::Model, kind: &str, url: &str) -> AppResult<i32> {
+    let existing = TaskList::find()
+        .filter(task_list::Column::UserId.eq(user_id))
+        .filter(task_list::Column::Kind.eq(kind))
+        .filter(task_list::Column::Source.eq("exchange"))
+        .filter(task_list::Column::AccountId.eq(acc.id))
+        .one(&state.db)
+        .await?;
+    let l = match existing {
+        Some(l) => {
+            let mut am = l.into_active_model();
+            am.external_url = Set(Some(url.to_string()));
+            am.update(&state.db).await?
+        }
+        None => {
+            task_list::ActiveModel {
+                user_id: Set(user_id),
+                kind: Set(kind.into()),
+                name: Set(acc.name.clone()),
+                color: Set(if kind == "tasks" { "#0078d4" } else { "#ffb900" }.into()),
+                source: Set("exchange".into()),
+                external_url: Set(Some(url.to_string())),
+                account_id: Set(Some(acc.id)),
+                created_at: Set(Utc::now()),
+                ..Default::default()
+            }
+            .insert(&state.db)
+            .await?
+        }
+    };
+    Ok(l.id)
 }

@@ -1818,6 +1818,36 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   flex-shrink: 0;
 }
 
+/* ---------- task rows (checkbox + clickable text) ---------- */
+.pm-task-row {
+  cursor: default;
+}
+
+.pm-task-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pm-task-main > * {
+  max-width: 100%;
+}
+
+.pm-task-row[data-done] .pm-task-title {
+  text-decoration: line-through;
+  color: var(--pm-text-3);
+}
+
 /* ---------- expandable section header (e.g. Server settings) ---------- */
 .pm-disclosure {
   display: block;

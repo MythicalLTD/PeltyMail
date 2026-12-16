@@ -26,6 +26,7 @@ mod rbac;
 mod routes;
 mod state;
 mod system_mail;
+mod todo;
 mod updater;
 
 use std::collections::HashMap;

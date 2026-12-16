@@ -1031,7 +1031,8 @@ fn parse_contact(item: &Node) -> Option<Contact> {
     })
 }
 
-pub async fn fetch_contacts(c: &Creds) -> AppResult<Vec<Contact>> {
+/// Every item id in a distinguished folder (`contacts`, `tasks`, `notes`), paged.
+async fn find_ids(c: &Creds, folder: &str) -> AppResult<Vec<String>> {
     let mut ids = vec![];
     let mut offset = 0usize;
     for _page in 0..50 {
@@ -1041,18 +1042,19 @@ pub async fn fetch_contacts(c: &Creds) -> AppResult<Vec<Contact>> {
                 concat!(
                     r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape>"#,
                     r#"<m:IndexedPageItemView MaxEntriesReturned="200" Offset="{o}" BasePoint="Beginning"/>"#,
-                    r#"<m:ParentFolderIds><t:DistinguishedFolderId Id="contacts"/></m:ParentFolderIds></m:FindItem>"#
+                    r#"<m:ParentFolderIds><t:DistinguishedFolderId Id="{f}"/></m:ParentFolderIds></m:FindItem>"#
                 ),
-                o = offset
+                o = offset,
+                f = folder,
             ),
         )
         .await?;
         let msg = first_message(&body)?;
-        let mut items = vec![];
-        msg.find_all("Contact", &mut items);
-        for it in &items {
-            if let Some(id) = it.child("ItemId").and_then(|i| i.attr("Id")) {
-                ids.push(id.to_string());
+        if let Some(items) = msg.find("Items") {
+            for it in &items.children {
+                if let Some(id) = it.child("ItemId").and_then(|i| i.attr("Id")) {
+                    ids.push(id.to_string());
+                }
             }
         }
         let root = msg.find("RootFolder");
@@ -1067,6 +1069,11 @@ pub async fn fetch_contacts(c: &Creds) -> AppResult<Vec<Contact>> {
             _ => break,
         }
     }
+    Ok(ids)
+}
+
+pub async fn fetch_contacts(c: &Creds) -> AppResult<Vec<Contact>> {
+    let ids = find_ids(c, "contacts").await?;
     let mut out = vec![];
     for batch in chunks(&ids, 100) {
         let id_xml: String = batch.iter().map(|i| item_id_xml(i)).collect();
@@ -1227,9 +1234,310 @@ pub async fn delete_contact(c: &Creds, id: &str) -> AppResult<()> {
     delete_item(c, id, "").await
 }
 
+// ------------------------------------------------------------------ tasks + notes
+
+use crate::{
+    entities::{memo, task},
+    todo::{RemoteMemo, RemoteTask, first_line},
+};
+
+fn importance_to_priority(v: Option<&str>) -> i32 {
+    match v {
+        Some("High") => 1,
+        Some("Low") => 9,
+        _ => 0,
+    }
+}
+
+fn priority_to_importance(p: i32) -> &'static str {
+    match p {
+        1..=4 => "High",
+        6..=9 => "Low",
+        _ => "Normal",
+    }
+}
+
+fn parse_task(item: &Node) -> Option<RemoteTask> {
+    let id = item.child("ItemId")?.attr("Id")?.to_string();
+    let completed = item.text_of("Status").as_deref() == Some("Completed")
+        || item.text_of("IsComplete").as_deref() == Some("true");
+    Some(RemoteTask {
+        uid: id.clone(),
+        title: item.text_of("Subject").unwrap_or_else(|| "(untitled)".into()),
+        notes: item.text_of("Body"),
+        // Due dates are whole days at local midnight.
+        due_at: item.text_of("DueDate").and_then(|d| parse_utc(&d)).map(snap_to_day),
+        completed,
+        completed_at: item.text_of("CompleteDate").and_then(|d| parse_utc(&d)),
+        priority: importance_to_priority(item.text_of("Importance").as_deref()),
+        href: Some(id),
+        raw: None,
+    })
+}
+
+/// Sticky notes come back as generic items (`IPM.StickyNote`); Outlook shows the body only,
+/// whose first line is the title.
+fn parse_note(item: &Node) -> Option<RemoteMemo> {
+    let id = item.child("ItemId")?.attr("Id")?.to_string();
+    let body = item.text_of("Body").unwrap_or_default();
+    let title = item.text_of("Subject").unwrap_or_else(|| first_line(&body));
+    let rest = match body.trim_start().strip_prefix(title.as_str()) {
+        Some(r) => r.trim().to_string(),
+        None => body.trim().to_string(),
+    };
+    Some(RemoteMemo {
+        uid: id.clone(),
+        title,
+        body: (!rest.is_empty()).then_some(rest),
+        href: Some(id),
+        raw: None,
+    })
+}
+
+async fn get_items<T>(
+    c: &Creds,
+    ids: &[String],
+    fields: &str,
+    parse: impl Fn(&Node) -> Option<T>,
+) -> AppResult<Vec<T>> {
+    let mut out = vec![];
+    for batch in chunks(ids, 100) {
+        let id_xml: String = batch.iter().map(|i| item_id_xml(i)).collect();
+        let body = call(
+            c,
+            &format!(
+                concat!(
+                    r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType>"#,
+                    r#"<t:AdditionalProperties>{fields}</t:AdditionalProperties></m:ItemShape>"#,
+                    r#"<m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#
+                ),
+                fields = fields,
+                ids = id_xml,
+            ),
+        )
+        .await?;
+        for m in messages(&body).into_iter().flatten() {
+            if let Some(item) = m.find("Items").and_then(|i| i.children.first()) {
+                out.extend(parse(item));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub async fn fetch_tasks(c: &Creds) -> AppResult<Vec<RemoteTask>> {
+    let ids = find_ids(c, "tasks").await?;
+    get_items(
+        c,
+        &ids,
+        concat!(
+            r#"<t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:Body"/>"#,
+            r#"<t:FieldURI FieldURI="item:Importance"/><t:FieldURI FieldURI="task:DueDate"/>"#,
+            r#"<t:FieldURI FieldURI="task:Status"/><t:FieldURI FieldURI="task:CompleteDate"/>"#
+        ),
+        parse_task,
+    )
+    .await
+}
+
+pub async fn fetch_notes(c: &Creds) -> AppResult<Vec<RemoteMemo>> {
+    let ids = find_ids(c, "notes").await?;
+    get_items(
+        c,
+        &ids,
+        r#"<t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:Body"/>"#,
+        parse_note,
+    )
+    .await
+}
+
+fn task_item_xml(t: &task::Model) -> String {
+    // ItemType fields (Subject, Body, Importance) come before TaskType fields.
+    let mut s = format!(
+        r#"<t:Subject>{}</t:Subject><t:Body BodyType="Text">{}</t:Body><t:Importance>{}</t:Importance>"#,
+        x(&t.title),
+        x(t.notes.as_deref().unwrap_or("")),
+        priority_to_importance(t.priority)
+    );
+    if let Some(d) = t.due_at {
+        s.push_str(&format!("<t:DueDate>{}</t:DueDate>", fmt_utc(d)));
+    }
+    s.push_str(&format!(
+        "<t:Status>{}</t:Status>",
+        if t.completed { "Completed" } else { "NotStarted" }
+    ));
+    s
+}
+
+fn task_updates_xml(t: &task::Model) -> String {
+    let set = |uri: &str, inner: String| {
+        format!(r#"<t:SetItemField><t:FieldURI FieldURI="{uri}"/><t:Task>{inner}</t:Task></t:SetItemField>"#)
+    };
+    let mut u = String::new();
+    u.push_str(&set("item:Subject", format!("<t:Subject>{}</t:Subject>", x(&t.title))));
+    u.push_str(&set(
+        "item:Body",
+        format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, x(t.notes.as_deref().unwrap_or(""))),
+    ));
+    u.push_str(&set(
+        "item:Importance",
+        format!("<t:Importance>{}</t:Importance>", priority_to_importance(t.priority)),
+    ));
+    match t.due_at {
+        Some(d) => u.push_str(&set("task:DueDate", format!("<t:DueDate>{}</t:DueDate>", fmt_utc(d)))),
+        None => u.push_str(r#"<t:DeleteItemField><t:FieldURI FieldURI="task:DueDate"/></t:DeleteItemField>"#),
+    }
+    u.push_str(&set(
+        "task:Status",
+        format!("<t:Status>{}</t:Status>", if t.completed { "Completed" } else { "NotStarted" }),
+    ));
+    u
+}
+
+/// Full note body as Outlook expects it: the title is the first line.
+fn note_body(m: &memo::Model) -> String {
+    match m.body.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        Some(b) if b.starts_with(m.title.trim()) => b.to_string(),
+        Some(b) => format!("{}\n\n{}", m.title.trim(), b),
+        None => m.title.trim().to_string(),
+    }
+}
+
+fn note_item_xml(m: &memo::Model) -> String {
+    format!(
+        r#"<t:ItemClass>IPM.StickyNote</t:ItemClass><t:Subject>{}</t:Subject><t:Body BodyType="Text">{}</t:Body>"#,
+        x(&m.title),
+        x(&note_body(m))
+    )
+}
+
+fn note_updates_xml(m: &memo::Model) -> String {
+    format!(
+        concat!(
+            r#"<t:SetItemField><t:FieldURI FieldURI="item:Subject"/><t:Message><t:Subject>{s}</t:Subject></t:Message></t:SetItemField>"#,
+            r#"<t:SetItemField><t:FieldURI FieldURI="item:Body"/><t:Message><t:Body BodyType="Text">{b}</t:Body></t:Message></t:SetItemField>"#
+        ),
+        s = x(&m.title),
+        b = x(&note_body(m)),
+    )
+}
+
+/// UpdateItem when `id` is set (recreating the item if it was deleted remotely), else
+/// CreateItem in `folder`. Returns the item id.
+async fn save_item(
+    c: &Creds,
+    id: Option<&str>,
+    folder: &str,
+    element: &str,
+    create_xml: String,
+    updates_xml: String,
+    create_attrs: &str,
+) -> AppResult<String> {
+    if let Some(id) = id.filter(|i| is_item_id(i)) {
+        let body = call(
+            c,
+            &format!(
+                concat!(
+                    r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite" MessageDisposition="SaveOnly">"#,
+                    r#"<m:ItemChanges><t:ItemChange>{id}<t:Updates>{u}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>"#
+                ),
+                id = item_id_xml(id),
+                u = updates_xml,
+            ),
+        )
+        .await?;
+        match messages(&body).into_iter().next() {
+            Some(Ok(m)) => return Ok(returned_item_id(m).unwrap_or_else(|| id.to_string())),
+            Some(Err(err)) if err.code == "ErrorItemNotFound" => {}
+            Some(Err(err)) => return Err(err.into()),
+            None => return Err(AppError::upstream("Exchange: empty response")),
+        }
+    }
+    let body = call(
+        c,
+        &format!(
+            concat!(
+                r#"<m:CreateItem{attrs}><m:SavedItemFolderId><t:DistinguishedFolderId Id="{folder}"/></m:SavedItemFolderId>"#,
+                r#"<m:Items><t:{el}>{item}</t:{el}></m:Items></m:CreateItem>"#
+            ),
+            attrs = create_attrs,
+            folder = folder,
+            el = element,
+            item = create_xml,
+        ),
+    )
+    .await?;
+    returned_item_id(first_message(&body)?)
+        .ok_or_else(|| AppError::upstream("Exchange saved the item but returned no id"))
+}
+
+pub async fn upsert_task(c: &Creds, t: &task::Model) -> AppResult<String> {
+    save_item(c, t.remote_href.as_deref(), "tasks", "Task", task_item_xml(t), task_updates_xml(t), "").await
+}
+
+pub async fn delete_task(c: &Creds, id: &str) -> AppResult<()> {
+    delete_item(c, id, r#" AffectedTaskOccurrences="AllOccurrences""#).await
+}
+
+pub async fn upsert_note(c: &Creds, m: &memo::Model) -> AppResult<String> {
+    save_item(
+        c,
+        m.remote_href.as_deref(),
+        "notes",
+        "Message",
+        note_item_xml(m),
+        note_updates_xml(m),
+        r#" MessageDisposition="SaveOnly""#,
+    )
+    .await
+}
+
+pub async fn delete_note(c: &Creds, id: &str) -> AppResult<()> {
+    delete_item(c, id, "").await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_tasks_and_notes() {
+        let xml = r#"<s:Envelope><s:Body><m:GetItemResponse><m:ResponseMessages>
+<m:GetItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items>
+<t:Task><t:ItemId Id="AAMkTASKTASKTASKTASKTASKTASKTASKTASKTASK0001=" ChangeKey="x"/><t:Subject>File taxes</t:Subject>
+<t:Body BodyType="Text">Receipts in the blue folder</t:Body><t:Importance>High</t:Importance>
+<t:DueDate>2026-04-14T22:00:00Z</t:DueDate><t:Status>Completed</t:Status><t:CompleteDate>2026-04-10T09:00:00Z</t:CompleteDate></t:Task>
+</m:Items></m:GetItemResponseMessage>
+<m:GetItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items>
+<t:Message><t:ItemId Id="AAMkNOTENOTENOTENOTENOTENOTENOTENOTENOTE0001=" ChangeKey="y"/><t:Subject>Wifi</t:Subject>
+<t:Body BodyType="Text">Wifi
+guest / hunter2</t:Body></t:Message>
+</m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>"#;
+        let doc = parse_xml(xml).unwrap();
+        let msgs: Vec<&Node> = messages(doc.find("Body").unwrap()).into_iter().flatten().collect();
+        let t = parse_task(msgs[0].find("Items").unwrap().children.first().unwrap()).unwrap();
+        assert_eq!(t.title, "File taxes");
+        assert!(t.completed);
+        assert_eq!(t.priority, 1);
+        // 22:00Z the day before (local midnight east of UTC) snaps to the 15th
+        assert_eq!(fmt_utc(t.due_at.unwrap()), "2026-04-15T00:00:00Z");
+        let n = parse_note(msgs[1].find("Items").unwrap().children.first().unwrap()).unwrap();
+        assert_eq!(n.title, "Wifi");
+        assert_eq!(n.body.as_deref(), Some("guest / hunter2"));
+
+        let m = memo::Model {
+            id: 1, list_id: 1, uid: "u".into(), title: "Wifi".into(), body: Some("guest".into()),
+            raw_ics: None, remote_href: None, created_at: 0, updated_at: 0,
+        };
+        assert!(note_item_xml(&m).contains("<t:Body BodyType=\"Text\">Wifi\n\nguest</t:Body>"));
+        let tm = task::Model {
+            id: 1, list_id: 1, uid: "u".into(), title: "A & B".into(), notes: None, due_at: None,
+            completed: false, completed_at: None, priority: 0, raw_ics: None, remote_href: None,
+            created_at: 0, updated_at: 0,
+        };
+        assert!(parse_xml(&format!("<r>{}</r>", task_item_xml(&tm))).is_some());
+        assert!(task_updates_xml(&tm).contains("DeleteItemField"));
+    }
 
     #[test]
     fn normalizes_urls() {

@@ -36,15 +36,15 @@ pub struct Invite {
 
 /// One content line: NAME;PARAM=V;PARAM2=V:VALUE
 #[derive(Debug, Clone)]
-struct Prop {
-    name: String,
+pub(crate) struct Prop {
+    pub(crate) name: String,
     params: Vec<(String, String)>,
-    value: String,
+    pub(crate) value: String,
     line: String,
 }
 
 impl Prop {
-    fn param(&self, k: &str) -> Option<&str> {
+    pub(crate) fn param(&self, k: &str) -> Option<&str> {
         self.params
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(k))
@@ -52,7 +52,7 @@ impl Prop {
     }
 }
 
-fn unfold(text: &str) -> Vec<String> {
+pub(crate) fn unfold(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for line in text.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
@@ -65,7 +65,7 @@ fn unfold(text: &str) -> Vec<String> {
     out
 }
 
-fn parse_line(line: &str) -> Option<Prop> {
+pub(crate) fn parse_line(line: &str) -> Option<Prop> {
     // find the first ':' that is not inside a quoted parameter
     let mut in_q = false;
     let mut split = None;
@@ -95,7 +95,7 @@ fn parse_line(line: &str) -> Option<Prop> {
     })
 }
 
-fn unescape(v: &str) -> String {
+pub(crate) fn unescape(v: &str) -> String {
     v.replace("\\n", "\n")
         .replace("\\N", "\n")
         .replace("\\,", ",")
@@ -130,7 +130,7 @@ fn person(p: &Prop) -> Attendee {
 }
 
 /// (unix seconds, all-day, tzid)
-fn when(p: &Prop) -> Option<(i64, bool, Option<String>)> {
+pub(crate) fn when(p: &Prop) -> Option<(i64, bool, Option<String>)> {
     let v = p.value.trim();
     if p.param("VALUE") == Some("DATE") || v.len() == 8 {
         let d = NaiveDate::parse_from_str(v, "%Y%m%d").ok()?;

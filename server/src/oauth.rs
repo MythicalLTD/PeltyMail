@@ -123,17 +123,21 @@ pub fn mail_servers(cfg: &Config, p: ProviderId) -> MailServers {
 pub const MS_GRAPH_SCOPES: &str =
     "offline_access https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite";
 
+/// Microsoft To Do, refreshed separately so mailboxes linked before task sync existed keep
+/// their calendar/contacts access until they reconnect.
+pub const MS_TODO_SCOPES: &str = "offline_access https://graph.microsoft.com/Tasks.ReadWrite";
+
 fn scopes(p: ProviderId, purpose: &Purpose, cfg: &Config) -> String {
     let link = *purpose == Purpose::Link;
     match p {
         // Mail + Calendar + People write so one mailbox link powers suite sync and push-back
         // (re-consent once for accounts that linked under the older read-only scopes).
         ProviderId::Google if link => {
-            "openid email profile https://mail.google.com/ https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts".into()
+            "openid email profile https://mail.google.com/ https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts https://www.googleapis.com/auth/tasks".into()
         }
         ProviderId::Microsoft if link => {
             format!(
-                "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send {}",
+                "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send {} https://graph.microsoft.com/Tasks.ReadWrite",
                 MS_GRAPH_SCOPES
             )
         }
@@ -490,6 +494,15 @@ pub async fn access_token(state: &AppState, acc: &account::Model) -> AppResult<S
 pub async fn graph_access_token(state: &AppState, acc: &account::Model) -> AppResult<String> {
     match ProviderId::parse(&acc.auth_type) {
         Ok(ProviderId::Microsoft) => refresh_access(state, acc, Some(MS_GRAPH_SCOPES)).await,
+        Ok(ProviderId::Google) => access_token(state, acc).await,
+        _ => Err(AppError::bad("link a Google or Microsoft mailbox first")),
+    }
+}
+
+/// Access token for Google Tasks / Microsoft To Do.
+pub async fn todo_access_token(state: &AppState, acc: &account::Model) -> AppResult<String> {
+    match ProviderId::parse(&acc.auth_type) {
+        Ok(ProviderId::Microsoft) => refresh_access(state, acc, Some(MS_TODO_SCOPES)).await,
         Ok(ProviderId::Google) => access_token(state, acc).await,
         _ => Err(AppError::bad("link a Google or Microsoft mailbox first")),
     }

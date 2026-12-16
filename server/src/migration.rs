@@ -20,7 +20,105 @@ impl MigratorTrait for Migrator {
             Box::new(M0012CustomRoles),
             Box::new(M0013Suite),
             Box::new(M0014FtsDav),
+            Box::new(M0015TasksMemos),
         ]
+    }
+}
+
+/// Tasks (VTODO) and memos (VJOURNAL / sticky notes): lists with the same sync sources as
+/// calendars, plus their items.
+struct M0015TasksMemos;
+
+impl MigrationName for M0015TasksMemos {
+    fn name(&self) -> &str {
+        "m0015_tasks_memos"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0015TasksMemos {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        table(
+            m,
+            "task_lists",
+            vec![
+                c("kind").string().not_null().default("tasks").to_owned(),
+                c("name").string().not_null().to_owned(),
+                c("color").string().not_null().default("#0a84ff").to_owned(),
+                c("source").string().not_null().default("local").to_owned(),
+                c("external_url").text().null().to_owned(),
+                c("external_id").text().null().to_owned(),
+                c("sync_token").text().null().to_owned(),
+                c("account_id").integer().null().to_owned(),
+                c("auth_user").string().null().to_owned(),
+                c("auth_pass").text().null().to_owned(),
+                ts("created_at"),
+            ],
+        )
+        .await?;
+
+        for (name, cols) in [
+            (
+                "tasks",
+                vec![
+                    c("title").string().not_null().to_owned(),
+                    c("notes").text().null().to_owned(),
+                    c("due_at").big_integer().null().to_owned(),
+                    c("completed").boolean().not_null().default(false).to_owned(),
+                    c("completed_at").big_integer().null().to_owned(),
+                    c("priority").integer().not_null().default(0).to_owned(),
+                ],
+            ),
+            (
+                "memos",
+                vec![
+                    c("title").string().not_null().to_owned(),
+                    c("body").text().null().to_owned(),
+                ],
+            ),
+        ] {
+            let mut t = Table::create();
+            t.table(Alias::new(name))
+                .if_not_exists()
+                .col(&mut id_col())
+                .col(&mut c("list_id").integer().not_null().to_owned())
+                .col(&mut c("uid").string().not_null().to_owned());
+            for mut col in cols {
+                t.col(&mut col);
+            }
+            t.col(&mut c("raw_ics").text().null().to_owned())
+                // CalDAV object URL or provider id once the item exists remotely.
+                .col(&mut c("remote_href").text().null().to_owned())
+                .col(&mut c("created_at").big_integer().not_null().to_owned())
+                .col(&mut c("updated_at").big_integer().not_null().to_owned())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new(name), Alias::new("list_id"))
+                        .to(Alias::new("task_lists"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                );
+            m.create_table(t.to_owned()).await?;
+            m.create_index(
+                Index::create()
+                    .if_not_exists()
+                    .name(format!("idx_{name}_list_uid"))
+                    .table(Alias::new(name))
+                    .col(Alias::new("list_id"))
+                    .col(Alias::new("uid"))
+                    .unique()
+                    .to_owned(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for t in ["memos", "tasks", "task_lists"] {
+            m.drop_table(Table::drop().table(Alias::new(t)).if_exists().to_owned())
+                .await?;
+        }
+        Ok(())
     }
 }
 

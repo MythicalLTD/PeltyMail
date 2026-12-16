@@ -45,6 +45,14 @@ export function KeyboardShortcuts() {
         e.preventDefault();
         navigate('/contacts');
       }
+      if (g && e.key === 't') {
+        e.preventDefault();
+        navigate('/tasks');
+      }
+      if (g && e.key === 'm') {
+        e.preventDefault();
+        navigate('/memos');
+      }
       if (g && e.key === 's') {
         e.preventDefault();
         navigate('/settings');

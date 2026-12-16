@@ -53,7 +53,7 @@ fn provider_err(status: reqwest::StatusCode, v: &Value) -> AppError {
     AppError::upstream(format!("provider HTTP {status}: {msg}.{hint}"))
 }
 
-async fn get_json(url: &str, token: &str) -> AppResult<Value> {
+pub(crate) async fn get_json(url: &str, token: &str) -> AppResult<Value> {
     let res = http()
         .get(url)
         .bearer_auth(token)
@@ -72,7 +72,7 @@ async fn get_json(url: &str, token: &str) -> AppResult<Value> {
     Ok(v)
 }
 
-async fn send_json(
+pub(crate) async fn send_json(
     method: reqwest::Method,
     url: &str,
     token: &str,
@@ -113,7 +113,7 @@ async fn send_json(
     Ok(v)
 }
 
-fn parse_rfc3339(s: &str) -> Option<i64> {
+pub(crate) fn parse_rfc3339(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s)
         .ok()
         .map(|d| d.timestamp())
@@ -804,6 +804,6 @@ async fn fetch_ms_contacts(
     Ok((out, format!("ms-people:{}", Utc::now().timestamp())))
 }
 
-fn urlencoding_encode(s: &str) -> String {
+pub(crate) fn urlencoding_encode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }

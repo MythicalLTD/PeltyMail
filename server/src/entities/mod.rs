@@ -773,6 +773,93 @@ pub mod folder_sync {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod task_list {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "task_lists")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        /// "tasks" | "memos"
+        pub kind: String,
+        pub name: String,
+        pub color: String,
+        /// "local" | "caldav" | "google" | "microsoft" | "exchange"
+        pub source: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub external_url: Option<String>,
+        /// Remote list id (Google Tasks / Microsoft To Do).
+        #[sea_orm(column_type = "Text", nullable)]
+        pub external_id: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub sync_token: Option<String>,
+        pub account_id: Option<i32>,
+        pub auth_user: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub auth_pass: Option<String>,
+        pub created_at: DateTimeUtc,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod task {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "tasks")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub list_id: i32,
+        /// iCal UID, or the provider's id once pushed / synced.
+        pub uid: String,
+        pub title: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub notes: Option<String>,
+        /// Unix seconds (date-only due dates are UTC midnight).
+        pub due_at: Option<i64>,
+        pub completed: bool,
+        pub completed_at: Option<i64>,
+        /// iCalendar PRIORITY: 0 none, 1-4 high, 5 normal, 6-9 low.
+        pub priority: i32,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub raw_ics: Option<String>,
+        /// CalDAV object URL or provider id; `None` until the item exists remotely.
+        #[sea_orm(column_type = "Text", nullable)]
+        pub remote_href: Option<String>,
+        pub created_at: i64,
+        pub updated_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod memo {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "memos")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub list_id: i32,
+        pub uid: String,
+        pub title: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub body: Option<String>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub raw_ics: Option<String>,
+        /// CalDAV object URL or provider id; `None` until the item exists remotely.
+        #[sea_orm(column_type = "Text", nullable)]
+        pub remote_href: Option<String>,
+        pub created_at: i64,
+        pub updated_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub use account::Entity as Account;
 pub use api_key::Entity as ApiKey;
 pub use calendar::Entity as Calendar;
@@ -784,6 +871,7 @@ pub use identity::Entity as Identity;
 pub use invite::Entity as Invite;
 pub use jmap_id::Entity as JmapId;
 pub use label::Entity as Label;
+pub use memo::Entity as Memo;
 pub use message_assignment::Entity as MessageAssignment;
 pub use message_index::Entity as MessageIndex;
 pub use message_label::Entity as MessageLabel;
@@ -798,6 +886,8 @@ pub use session::Entity as Session;
 pub use setting::Entity as Setting;
 pub use shared_mailbox::Entity as SharedMailbox;
 pub use snooze::Entity as Snooze;
+pub use task::Entity as Task;
+pub use task_list::Entity as TaskList;
 pub use template::Entity as Template;
 pub use user::Entity as User;
 pub use user_login::Entity as UserLogin;

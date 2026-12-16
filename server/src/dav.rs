@@ -81,6 +81,41 @@ pub async fn propfind(
     Ok((status, text))
 }
 
+/// CalDAV `calendar-query` REPORT (RFC 4791) for one component type, e.g. `VTODO`.
+pub async fn calendar_query(
+    url: &str,
+    component: &str,
+    auth_user: Option<&str>,
+    auth_pass: Option<&str>,
+) -> AppResult<String> {
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop><d:getetag/><c:calendar-data/></d:prop>
+  <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="{component}"/></c:comp-filter></c:filter>
+</c:calendar-query>"#
+    );
+    let client = crate::http::client();
+    let method = reqwest::Method::from_bytes(b"REPORT").unwrap_or(reqwest::Method::GET);
+    let req = apply_auth(
+        client
+            .request(method, url)
+            .header("Depth", "1")
+            .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+            .body(body),
+        auth_user,
+        auth_pass,
+    );
+    let res = req
+        .send()
+        .await
+        .map_err(|e| AppError::bad(format!("DAV request failed: {e}")))?;
+    let status = res.status().as_u16();
+    let text = res.text().await.unwrap_or_default();
+    check_dav_status(status, &text, true)?;
+    Ok(text)
+}
+
 /// Create or replace a calendar/addressbook object.
 pub async fn put(
     url: &str,
@@ -150,7 +185,7 @@ pub fn object_url(collection: &str, uid: &str, ext: &str) -> String {
     format!("{base}/{safe}.{ext}")
 }
 
-fn ical_escape(s: &str) -> String {
+pub(crate) fn ical_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace(';', "\\;")
         .replace(',', "\\,")
@@ -158,7 +193,7 @@ fn ical_escape(s: &str) -> String {
         .replace('\r', "")
 }
 
-fn ical_fold(line: &str) -> String {
+pub(crate) fn ical_fold(line: &str) -> String {
     let bytes = line.as_bytes();
     if bytes.len() <= 75 {
         return line.to_string();
