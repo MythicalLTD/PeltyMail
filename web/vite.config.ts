@@ -1,14 +1,44 @@
-import { defineConfig } from 'vite';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
+// The API reads PELTYMAIL_BIND from the environment or the project .env.
+const { PELTYMAIL_BIND } = loadEnv('development', fileURLToPath(new URL('../', import.meta.url)), 'PELTYMAIL_BIND');
+const apiTarget = new URL(`http://${PELTYMAIL_BIND || '127.0.0.1:8080'}`);
+if (apiTarget.hostname === '0.0.0.0') apiTarget.hostname = '127.0.0.1';
+if (apiTarget.hostname === '[::]') apiTarget.hostname = '[::1]';
+
+// Keep local TLS keys outside the Vite workspace and its static directories.
+function devHttps() {
+  const dir = join(homedir(), '.config', 'peltymail-dev');
+  const cert = join(dir, 'cert.pem');
+  const key = join(dir, 'key.pem');
+  if (!existsSync(cert) && !existsSync(key)) return undefined;
+  return { cert: readFileSync(cert), key: readFileSync(key) };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'preserve-module-scripts',
+      transformIndexHtml: {
+        order: 'post',
+        // Rocket Loader must also skip module tags injected by Vite and React Refresh.
+        handler: (html) => html.replace(/<script\b(?![^>]*\bdata-cfasync=)(?=[^>]*\btype="module")/g, '<script data-cfasync="false"'),
+      },
+    },
+  ],
   server: {
     port: 5173,
+    https: devHttps(),
     proxy: {
-      '/api': { target: 'http://127.0.0.1:18080', changeOrigin: false },
+      '/api': { target: apiTarget.origin, changeOrigin: false },
     },
-    allowedHosts: ['mail.01032008.xyz'],
+    allowedHosts: ['mail.01032008.xyz', '5173.01032008.xyz'],
   },
   build: {
     target: 'es2020',

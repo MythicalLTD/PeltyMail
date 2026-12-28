@@ -37,8 +37,10 @@ server:
 		cargo run; \
 	fi
 
+# Use WEB_HOST=127.0.0.1 to keep Vite local on untrusted networks.
+WEB_HOST ?= 0.0.0.0
 web:
-	cd web && pnpm dev
+	cd web && pnpm dev --host $(WEB_HOST)
 
 # Run both; Ctrl+C stops them. Needs GNU Make jobserver (-j).
 dev:

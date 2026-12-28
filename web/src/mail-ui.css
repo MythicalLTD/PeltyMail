@@ -1066,3 +1066,43 @@ html[data-style='float'] .pm-navitem[data-active='true'] {
   background: var(--pm-sunken) !important;
   box-shadow: none !important;
 }
+
+/* A message scrolls above its actions; neither the last line nor the dock
+   has to guess how tall the other is when text or safe-area insets change. */
+.pm-reader-phone {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: var(--pm-safe-top);
+  padding-inline: var(--pm-safe-left) var(--pm-safe-right);
+}
+.pm-reader-phone > .pm-reader-body {
+  animation: none;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+.pm-reader-dock {
+  margin-top: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px max(8px, var(--pm-safe-bottom));
+  background: var(--pm-surface);
+  border-top: 1px solid var(--pm-border);
+}
+.pm-reader-dock button { min-height: 44px; padding-inline: 12px; }
+.pm-reader-menu { max-height: min(60dvh, 30rem); overflow-y: auto; }
+.pm-reader-menu .mantine-Menu-item { min-height: 44px; }
+.pm-tabbar2 .pm-write-tab { color: var(--pm-accent); }
+
+@media (max-width: 48em) {
+  .pm-compose-tools { flex-wrap: wrap; margin-left: 0; }
+  .pm-compose-icon,
+  .pm-compose-editor .mantine-RichTextEditor-control,
+  .pm-sheet .mantine-Drawer-close { min-width: 44px; min-height: 44px; }
+  .pm-compose-send { width: 100%; justify-content: flex-end; }
+  .pm-compose-send .mantine-Button-root { flex: 1; min-height: 44px; }
+}

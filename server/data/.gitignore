@@ -1,1 +1,3 @@
-media/
+# Runtime mail data, including SQLite databases and their WAL/SHM sidecars.
+*
+!.gitignore

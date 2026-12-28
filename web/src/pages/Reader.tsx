@@ -4,6 +4,7 @@ import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   IconArchive,
+  IconDots,
   IconX,
   IconArrowBackUp,
   IconArrowBackUpDouble,
@@ -199,30 +200,57 @@ export function Reader({
     }
   };
 
-  const toolbar = (
+  const summarize = async () => {
+    if (!m) return;
+    try {
+      const text = m.text || m.subject || '';
+      const r = await api.post<{ text: string }>('/ai/complete', { action: 'summarize', text });
+      notifications.show({ title: 'Summary', message: r.text.slice(0, 400), autoClose: 12000 });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    }
+  };
+
+  const moveItems = (
+    <>
+      {m && (
+        <Menu.Item
+          leftSection={<IconDownload size={16} />}
+          component="a"
+          href={`/api/accounts/${accountId}/messages/${m.uid}/raw?folder=${encodeURIComponent(folder)}`}
+        >
+          Download .eml
+        </Menu.Item>
+      )}
+      <Menu.Item disabled={!canWrite} leftSection={<IconBan size={16} />} onClick={() => run('spam')}>
+        Mark as spam
+      </Menu.Item>
+      <Menu.Divider />
+      <Menu.Label>Move to</Menu.Label>
+      {folders
+        .filter((f) => f.selectable && f.path !== folder)
+        .map((f) => (
+          <Menu.Item disabled={!canWrite} key={f.path} onClick={() => run('move', f.path)}>
+            {f.name}
+          </Menu.Item>
+        ))}
+    </>
+  );
+
+  const toolbar = mobile ? null : (
     <Group
       justify="space-between"
       wrap="nowrap"
       px={{ base: 12, md: 16 }}
       py={8}
-      className={mobile ? 'pm-glass pm-reader-toolbar' : 'pm-reader-toolbar'}
-      style={mobile ? { position: 'sticky', top: 0, zIndex: 5, paddingTop: 'calc(8px + var(--pm-safe-top))' } : undefined}
+      className="pm-reader-toolbar"
     >
       <Group gap={2} wrap="nowrap">
-        {!mobile && (
-          <>
-            <Circle label="Close (Esc)" onClick={onBack} size={40}>
-              <IconX size={18} stroke={1.6} />
-            </Circle>
-            <span className="pm-reader-sep" aria-hidden />
-          </>
-        )}
-        {mobile && (
-          <Circle label="Back" onClick={onBack} size={40}>
-            <IconArrowLeft size={18} stroke={1.6} />
-          </Circle>
-        )}
-        {!mobile && !isDraft && canSend && (
+        <Circle label="Close (Esc)" onClick={onBack} size={40}>
+          <IconX size={18} stroke={1.6} />
+        </Circle>
+        <span className="pm-reader-sep" aria-hidden />
+        {!isDraft && canSend && (
           <>
             <Circle label="Reply" onClick={() => m && compose({ mode: 'reply', accountId, folder, message: m })} disabled={!m} size={40}>
               <IconArrowBackUp size={18} stroke={1.6} />
@@ -256,27 +284,7 @@ export function Reader({
             </span>
           </Menu.Target>
           <Menu.Dropdown mah={360} style={{ overflowY: 'auto' }}>
-            {m && (
-              <Menu.Item
-                leftSection={<IconDownload size={16} />}
-                component="a"
-                href={`/api/accounts/${accountId}/messages/${m.uid}/raw?folder=${encodeURIComponent(folder)}`}
-              >
-                Download .eml
-              </Menu.Item>
-            )}
-            <Menu.Item leftSection={<IconBan size={16} />} onClick={() => run('spam')}>
-              Mark as spam
-            </Menu.Item>
-            <Menu.Divider />
-            <Menu.Label>Move to</Menu.Label>
-            {folders
-              .filter((f) => f.selectable && f.path !== folder)
-              .map((f) => (
-                <Menu.Item key={f.path} onClick={() => run('move', f.path)}>
-                  {f.name}
-                </Menu.Item>
-              ))}
+            {moveItems}
           </Menu.Dropdown>
         </Menu>
       </Group>
@@ -291,16 +299,7 @@ export function Reader({
           label="Summarize with AI"
           disabled={!m}
           size={40}
-          onClick={async () => {
-            if (!m) return;
-            try {
-              const text = m.text || m.subject || '';
-              const r = await api.post<{ text: string }>('/ai/complete', { action: 'summarize', text });
-              notifications.show({ title: 'Summary', message: r.text.slice(0, 400), autoClose: 12000 });
-            } catch (e) {
-              notifications.show({ message: (e as Error).message });
-            }
-          }}
+          onClick={summarize}
         >
           <IconRobot size={18} stroke={1.6} />
         </Circle>
@@ -308,10 +307,35 @@ export function Reader({
     </Group>
   );
 
+  const mobileBar = mobile && (
+    <nav className="pm-reader-dock" aria-label="Message actions">
+      <Button variant="subtle" leftSection={<IconArrowLeft size={18} />} onClick={onBack}>Back</Button>
+      {m && !isDraft && canSend && (
+        <Button leftSection={<IconArrowBackUp size={18} />} onClick={() => compose({ mode: 'reply', accountId, folder, message: m })}>Reply</Button>
+      )}
+      {m && (
+        <Menu position="top-end" width={240}>
+          <Menu.Target><Button variant="subtle" leftSection={<IconDots size={18} />}>More</Button></Menu.Target>
+          <Menu.Dropdown className="pm-reader-menu">
+            {!isDraft && canSend && replyAllPossible && <Menu.Item onClick={() => compose({ mode: 'replyAll', accountId, folder, message: m })}>Reply all</Menu.Item>}
+            {!isDraft && canSend && <Menu.Item onClick={() => compose({ mode: 'forward', accountId, folder, message: m })}>Forward</Menu.Item>}
+            <Menu.Item disabled={!canWrite} onClick={() => run('archive')}>Archive</Menu.Item>
+            <Menu.Item disabled={!canWrite} onClick={() => run('delete')}>{isTrash ? 'Delete forever' : 'Delete'}</Menu.Item>
+            <Menu.Item disabled={!canWrite} onClick={() => setSnoozing(true)}>Snooze</Menu.Item>
+            <Menu.Item disabled={!canWrite} onClick={() => run(m.seen ? 'unread' : 'read')}>{m.seen ? 'Mark unread' : 'Mark read'}</Menu.Item>
+            <Menu.Item disabled={!canWrite} onClick={() => run(m.flagged ? 'unflag' : 'flag')}>{m.flagged ? 'Unstar' : 'Star'}</Menu.Item>
+            <Menu.Item onClick={summarize}>Summarize with AI</Menu.Item>
+            {moveItems}
+          </Menu.Dropdown>
+        </Menu>
+      )}
+    </nav>
+  );
+
   // Keep showing a sealed/cached body if a later refresh fails (502 etc.).
   if (isLoading && !m) {
     return (
-      <Box h="100%">
+      <Box h="100%" className={mobile ? 'pm-reader-phone' : undefined}>
         {toolbar}
         <Stack px={{ base: 16, md: 32 }} pt={16} gap="lg">
           <Skeleton height={28} width="70%" />
@@ -324,15 +348,17 @@ export function Reader({
           </Group>
           <Skeleton height={280} radius="lg" />
         </Stack>
+        {mobileBar}
       </Box>
     );
   }
 
   if (!m) {
     return (
-      <Box h="100%">
+      <Box h="100%" className={mobile ? 'pm-reader-phone' : undefined}>
         {toolbar}
         <EmptyState icon={<IconAlertCircle size={28} stroke={1.75} />} title="Couldn't open this message" text={(error as Error)?.message} />
+        {mobileBar}
       </Box>
     );
   }
@@ -341,9 +367,9 @@ export function Reader({
   const toLine = m.to.map((t) => t.name || t.address).join(', ') || 'undisclosed';
 
   return (
-    <Box h="100%" className="pm-scroll" style={{ position: 'relative' }}>
+    <Box h="100%" className={mobile ? 'pm-reader-phone' : 'pm-scroll'} style={{ position: 'relative' }}>
       {toolbar}
-      <div className="pm-reader-body">
+      <div className={mobile ? 'pm-reader-body pm-scroll' : 'pm-reader-body'}>
         <header className="pm-reader-head">
           <Group justify="space-between" wrap="nowrap" align="flex-start" gap="md">
             <Group gap={12} wrap="nowrap" style={{ minWidth: 0 }}>
@@ -567,28 +593,7 @@ export function Reader({
       </div>
 
       <SnoozeSheet opened={snoozing} onClose={() => setSnoozing(false)} onPick={snooze} />
-      {mobile && !isDraft && canSend && (
-        <Group
-          className="pm-glass"
-          gap={8}
-          wrap="nowrap"
-          px={16}
-          pt={12}
-          style={{ position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 20, paddingBottom: 'calc(12px + var(--pm-safe-bottom))', boxShadow: 'inset 0 1px 0 var(--pm-border)' }}
-        >
-          <Button fullWidth size="lg" leftSection={<IconArrowBackUp size={20} />} onClick={() => compose({ mode: 'reply', accountId, folder, message: m })}>
-            Reply
-          </Button>
-          {replyAllPossible && (
-            <Circle size={52} label="Reply all" onClick={() => compose({ mode: 'replyAll', accountId, folder, message: m })}>
-              <IconArrowBackUpDouble size={20} stroke={1.75} />
-            </Circle>
-          )}
-          <Circle size={52} label="Forward" onClick={() => compose({ mode: 'forward', accountId, folder, message: m })}>
-            <IconArrowForwardUp size={20} stroke={1.75} />
-          </Circle>
-        </Group>
-      )}
+      {mobileBar}
     </Box>
   );
 }

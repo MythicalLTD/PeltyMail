@@ -539,6 +539,7 @@ export function TabBar() {
   const location = useLocation();
   const [search] = useSearchParams();
   const accountId = useCurrentAccountId();
+  const compose = useCompose();
   const path = location.pathname;
   const onMail = path.startsWith('/mail');
   const unread = search.get('unread') === '1';
@@ -559,16 +560,18 @@ export function TabBar() {
           {t.label}
         </button>
       ))}
+      <button type="button" className="pm-tab pm-write-tab" onClick={() => compose({ mode: 'new', accountId })}>
+        <IconPlus size={22} stroke={2} />
+        Compose
+      </button>
     </nav>
   );
 }
 
-/** Phone top bar: avatar (profile) · search pill · mailbox picker · compose. */
+/** Phone top bar: avatar (profile) · search pill · mailbox picker. */
 export function TopBar({ onFolders, searchMode }: { onFolders?: () => void; searchMode?: boolean }) {
   const { data: me } = useMe();
   const navigate = useNavigate();
-  const compose = useCompose();
-  const accountId = useCurrentAccountId();
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState(params.get('q') || '');
   const [searching, setSearching] = useState(!!params.get('q') || !!searchMode);
@@ -598,9 +601,9 @@ export function TopBar({ onFolders, searchMode }: { onFolders?: () => void; sear
           <SelfAvatar name={me?.name} version={me?.avatar} size={48} plain />
         </button>
       )}
-      <label className="pm-glass-btn pm-searchpill" onClick={() => setSearching(true)}>
-        <IconSearch size={22} stroke={2} style={{ flexShrink: 0, color: 'var(--pm-text)' }} />
-        {searching ? (
+      {searching ? (
+        <label className="pm-glass-btn pm-searchpill">
+          <IconSearch size={22} aria-hidden />
           <input
             ref={inputRef}
             value={q}
@@ -612,10 +615,12 @@ export function TopBar({ onFolders, searchMode }: { onFolders?: () => void; sear
             enterKeyHint="search"
             aria-label="Search mail"
           />
-        ) : (
-          <span>Search</span>
-        )}
-      </label>
+        </label>
+      ) : (
+        <button type="button" className="pm-glass-btn pm-searchpill" onClick={() => setSearching(true)} aria-label="Search mail">
+          <IconSearch size={22} aria-hidden /> Search
+        </button>
+      )}
       {searching ? (
         <button className="pm-glass-btn" style={{ padding: '0 16px', fontSize: 15, fontWeight: 600 }} onClick={cancel}>
           Cancel
@@ -627,9 +632,6 @@ export function TopBar({ onFolders, searchMode }: { onFolders?: () => void; sear
               <IconLayoutList size={22} stroke={1.9} />
             </button>
           )}
-          <button className="pm-glass-btn" onClick={() => compose({ mode: 'new', accountId })} aria-label="Compose">
-            <IconPlus size={24} stroke={2} />
-          </button>
         </>
       )}
     </div>
