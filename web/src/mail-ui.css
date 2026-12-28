@@ -1067,6 +1067,14 @@ html[data-style='float'] .pm-navitem[data-active='true'] {
   box-shadow: none !important;
 }
 
+/* iOS Safari zooms on focus when the editable element itself is below 16px.
+   Target the fields, including those in portaled menus, not the viewport zoom. */
+@media (max-width: 61.99em) {
+  :where(input:not([type]), input:is([type='text'], [type='email'], [type='password'], [type='search'], [type='tel'], [type='url'], [type='number'], [type='date'], [type='time'], [type='datetime-local']), textarea, select, [contenteditable='true'], [contenteditable='plaintext-only']) {
+    font-size: max(16px, 1rem, 1em) !important;
+  }
+}
+
 /* A message scrolls above its actions; neither the last line nor the dock
    has to guess how tall the other is when text or safe-area insets change. */
 .pm-reader-phone {
