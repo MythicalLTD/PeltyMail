@@ -252,7 +252,7 @@ fn jmap_call(j: &mut Jmap, name: &str, a: &Value, before: &[Value]) -> Value {
     match name {
         "Mailbox/get" => json!({"list": j.boxes.iter().map(|(id, (n, p, r))| json!({"id": id, "name": n, "parentId": p, "role": r, "totalEmails": 0, "unreadEmails": 0})).collect::<Vec<_>>()}),
         "Mailbox/set" => {
-            for (_, c) in a["create"].as_object().into_iter().flatten() {
+            if let Some((_, c)) = a["create"].as_object().into_iter().flatten().next() {
                 j.boxes.insert("new".into(), (c["name"].as_str().unwrap().into(), c["parentId"].as_str().map(Into::into), None));
                 return json!({"created": {"n": {"id": "new"}}});
             }

@@ -74,6 +74,19 @@ fn default_web_dir() -> PathBuf {
         .unwrap_or(dev)
 }
 
+/// URL of the database file in `data_dir`. No `//` after the scheme: what follows it is
+/// read as host and port, which `C:\Users` is not.
+fn sqlite_url(data_dir: &std::path::Path) -> String {
+    // `%`, `?` and `#` have a meaning in a URL
+    let path = data_dir
+        .display()
+        .to_string()
+        .replace('%', "%25")
+        .replace('?', "%3F")
+        .replace('#', "%23");
+    format!("sqlite:{path}/peltymail.db?mode=rwc")
+}
+
 impl Config {
     pub fn from_env() -> Result<Self> {
         let data_dir = PathBuf::from(var("PELTYMAIL_DATA_DIR").unwrap_or_else(|| "./data".into()));
@@ -81,7 +94,7 @@ impl Config {
             .with_context(|| format!("cannot create data dir {}", data_dir.display()))?;
 
         let database_url = var("PELTYMAIL_DATABASE_URL")
-            .unwrap_or_else(|| format!("sqlite://{}/peltymail.db?mode=rwc", data_dir.display()));
+            .unwrap_or_else(|| sqlite_url(&data_dir));
 
         let public_url =
             var("PELTYMAIL_PUBLIC_URL").unwrap_or_else(|| "http://localhost:8080".into());
@@ -145,8 +158,6 @@ impl Config {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700))?;
         }
-        // these three would end the path part of the database URL
-        let path = data_dir.display().to_string().replace('%', "%25").replace('?', "%3F").replace('#', "%23");
         let baked = |id: Option<&str>, secret: Option<&str>| {
             id.filter(|v| !v.is_empty()).map(|id| OAuthClient {
                 client_id: id.into(),
@@ -162,7 +173,7 @@ impl Config {
         Ok(Self {
             desktop: true,
             bind: format!("127.0.0.1:{port}"),
-            database_url: format!("sqlite://{path}/peltymail.db?mode=rwc"),
+            database_url: sqlite_url(&data_dir),
             data_dir,
             public_url: Url::parse(&format!("http://localhost:{port}"))?,
             web_dir,
@@ -209,4 +220,29 @@ impl Config {
 
 fn var(key: &str) -> Option<String> {
     env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+#[cfg(test)]
+mod sqlite_url_tests {
+    use super::sqlite_url;
+    use sea_orm::sqlx::sqlite::SqliteConnectOptions;
+    use std::path::Path;
+
+    #[test]
+    fn any_data_dir_makes_a_usable_url() {
+        for dir in [
+            "./data",
+            "/var/lib/peltymail",
+            "/tmp/Application Support 100% a?b#c",
+            r"C:\Users\RUNNER~1\AppData\Local\pelty desk 100%",
+            r"\\server\share\mail",
+            r"\\?\C:\mail",
+        ] {
+            let url = sqlite_url(Path::new(dir));
+            // SeaORM refuses what is not a URL, SQLx then takes the path out of it
+            assert!(url::Url::parse(&url).is_ok(), "{url}");
+            let opts: SqliteConnectOptions = url.parse().unwrap();
+            assert_eq!(opts.get_filename(), Path::new(&format!("{dir}/peltymail.db")));
+        }
+    }
 }
