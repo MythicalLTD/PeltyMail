@@ -38,7 +38,7 @@ notify-rust = "4"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-tauri-winrt-notification = "0.7"
+tauri-winrt-notification = "0.8"
 
 [profile.release]
 lto = "thin"
