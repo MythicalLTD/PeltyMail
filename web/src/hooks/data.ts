@@ -3,7 +3,7 @@ import { loadServerSync, onSyncEvent } from '../lib/syncProgress';
 import { queryOptions, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { useNavigate } from 'react-router';
-import { getDesktop, isDesktopApp } from '../lib/desktop';
+import { appServer, getDesktop, isDesktopApp } from '../lib/desktop';
 import {
   api,
   ApiError,
@@ -11,7 +11,7 @@ import {
   type ContactInfo,
   type OutboxItem,
   type Prefs,
-  type SnoozedItem,
+  type Followup, type SnoozedItem,
   type Summary,
   type OAuthProviders,
   type Detail,
@@ -70,7 +70,8 @@ const INBOX_STUB: Folder[] = [
 /** Drop IndexedDB data into React Query only when that key is still empty (cache → screen → network). */
 function fillIfEmpty<T>(qc: ReturnType<typeof useQueryClient>, key: readonly unknown[], value: T): boolean {
   if (qc.getQueryData(key) != null) return false;
-  qc.setQueryData(key, value);
+  // old on purpose: the query still asks the network
+  qc.setQueryData(key, value, { updatedAt: 0 });
   markServingCache(true);
   return true;
 }
@@ -89,8 +90,9 @@ export function useSeedFromCache() {
       await ensureOfflineUser(boot.me.id).catch(() => {});
       if (cancelled) return;
       fillIfEmpty(qc, keys.me, boot.me);
-      fillIfEmpty(qc, keys.accounts, boot.accounts);
-      fillIfEmpty(qc, keys.identities, boot.identities);
+      // an old empty list would lead to the welcome page although there are accounts by now
+      if (boot.accounts.length) fillIfEmpty(qc, keys.accounts, boot.accounts);
+      if (boot.identities.length) fillIfEmpty(qc, keys.identities, boot.identities);
       fillIfEmpty(qc, keys.status, boot.status);
       await Promise.all(
         boot.accounts.map(async (a) => {
@@ -255,6 +257,18 @@ export const useOutbox = () =>
       }
     },
     refetchInterval: 15_000,
+  });
+export const useFollowups = () =>
+  useQuery({
+    queryKey: ['followups'],
+    queryFn: async () => {
+      try {
+        return await api.get<Followup[]>('/followups');
+      } catch (e) {
+        if (isOfflineError(e)) return [];
+        throw e;
+      }
+    },
   });
 export const useSnoozed = () =>
   useQuery({
@@ -533,6 +547,7 @@ export function useLiveEvents(enabled: boolean) {
           onSyncEvent(data);
           return;
         }
+        if (data.type === 'followups_changed') qc.invalidateQueries({ queryKey: ['followups'] });
         if (data.type === 'outbox_changed') {
           qc.invalidateQueries({ queryKey: ['outbox'] });
           qc.invalidateQueries({ queryKey: ['contacts'] });
@@ -582,6 +597,16 @@ export function useDesktopApp(enabled: boolean) {
       delete w.__pmDownloaded;
     };
   }, [navigate]);
+  useEffect(() => {
+    if (!enabled || !appServer) return;
+    // with a server, Gmail and Outlook mailboxes are connected in the browser: look when coming back
+    const onFocus = () => {
+      void qc.invalidateQueries({ queryKey: keys.accounts });
+      void qc.invalidateQueries({ queryKey: keys.identities });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [enabled, qc]);
   const { data: accounts = [] } = useAccounts();
   const unread = useQueries({
     queries: enabled && isDesktopApp ? accounts.map((a) => foldersQuery(qc, a.id)) : [],

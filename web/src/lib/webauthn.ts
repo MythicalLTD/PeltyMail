@@ -1,4 +1,5 @@
 // Passkeys: converts between the server's JSON (base64url) and the browser WebAuthn API.
+import { isDesktopApp } from './desktop';
 import { api, type Me, type PasskeyInfo } from './api';
 
 const b64urlToBuf = (s: string): ArrayBuffer => {
@@ -18,8 +19,9 @@ const bufToB64url = (buf: ArrayBuffer | null | undefined): string | undefined =>
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
+// the desktop window is not on the server's address, where passkeys belong
 export const passkeysSupported = () =>
-  typeof window !== 'undefined' && !!window.PublicKeyCredential && !!navigator.credentials;
+  !isDesktopApp && typeof window !== 'undefined' && !!window.PublicKeyCredential && !!navigator.credentials;
 
 export async function registerPasskey(name?: string): Promise<PasskeyInfo> {
   const { ceremony, options } = await api.post<{ ceremony: string; options: any }>('/passkeys/register/start');

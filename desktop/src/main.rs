@@ -3,8 +3,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod mailapp;
 mod notify;
 mod secret;
+mod update;
 
 use std::{
     collections::HashMap,
@@ -17,7 +19,8 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use peltymail::desktop::{Handle, Notice, Options, Prefs, Shell};
+use notify::{Button, Click};
+use peltymail::desktop::{Handle, MailAction, Notice, Options, Place, Prefs, Shell};
 use secret::Keys;
 use tauri::{
     AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Wry,
@@ -27,6 +30,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
@@ -47,6 +51,10 @@ struct Desktop {
     /// Checkboxes in the tray menu: notifications, start at login.
     checks: OnceLock<(CheckMenuItem<Wry>, CheckMenuItem<Wry>)>,
     lock_item: OnceLock<MenuItem<Wry>>,
+    update_item: OnceLock<MenuItem<Wry>>,
+    updates: update::Updates,
+    /// There when the app restarts itself after an update.
+    restart_file: PathBuf,
     downloads: Mutex<HashMap<String, PathBuf>>,
     last_download: Mutex<Option<PathBuf>>,
     windows: AtomicUsize,
@@ -100,7 +108,10 @@ impl Desktop {
         let (nav, new, down) = (self.clone(), self.clone(), self.clone());
         Ok(WebviewWindowBuilder::new(&self.app, label, WebviewUrl::External(url.parse()?))
             .title("PeltyMail")
-            .initialization_script(format!("window.__PELTYMAIL_DESKTOP__={{os:'{OS}'}};"))
+            .initialization_script(format!(
+                "window.__PELTYMAIL_DESKTOP__={};",
+                serde_json::json!({"os": OS, "server": self.server.get().and_then(Handle::server)})
+            ))
             // the web view keeps its own copy of mails on disk, which the PIN does not cover
             .incognito(self.keys.has_pin())
             // mails are dragged onto folders and files into the editor by the page itself
@@ -282,7 +293,9 @@ impl Desktop {
             let page = self.next_page.lock().unwrap().take().unwrap_or_else(|| "/".into());
             if let Err(e) = self.main_window(&page, false) {
                 tracing::error!("cannot open the window: {e:#}");
+                return;
             }
+            self.show(None);
         }
     }
 
@@ -400,6 +413,14 @@ impl Shell for Bridge {
         self.0.prefs()
     }
     fn save_prefs(&self, prefs: Prefs) -> Result<(), String> {
+        let before = self.0.prefs().compose_shortcut;
+        if prefs.compose_shortcut != before
+            && let Err(e) = self.0.set_shortcut(&prefs.compose_shortcut)
+        {
+            tracing::warn!("cannot use the shortcut {}: {e:#}", prefs.compose_shortcut);
+            let _ = self.0.set_shortcut(&before);
+            return Err("Another program uses these keys, or your system does not allow this".into());
+        }
         let text = serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?;
         std::fs::write(&self.0.prefs_file, text).map_err(|e| e.to_string())?;
         if !prefs.badge {
@@ -449,12 +470,104 @@ impl Shell for Bridge {
     fn lock(&self) {
         self.0.lock();
     }
+    fn reopen(&self, page: &str) {
+        let d = &self.0;
+        if d.locked.load(Ordering::SeqCst) {
+            // the window opens in the right place after the PIN
+            return;
+        }
+        let me = d.clone();
+        d.on_main(move || {
+            for (label, w) in me.app.webview_windows() {
+                if label != "main" && label != "lock" {
+                    let _ = w.destroy();
+                }
+            }
+        });
+        d.reopen_on(page);
+    }
     fn active(&self) {
         self.0.active();
+    }
+    fn mail_app(&self) -> Option<bool> {
+        mailapp::is_default(&self.0.app)
+    }
+    fn make_mail_app(&self) -> Result<(), String> {
+        mailapp::make_default(&self.0.app).map_err(|e| format!("{e:#}"))
+    }
+    fn updates(&self) -> serde_json::Value {
+        serde_json::json!(self.0.updates.status())
+    }
+    fn check_updates(&self) {
+        update::check(&self.0);
+    }
+    fn install_update(&self) -> Result<(), String> {
+        update::install(&self.0).map_err(|e| e.to_string())
     }
 }
 
 impl Desktop {
+    /// Someone clicked a notification or a button on it. Blocks until that is done.
+    fn clicked(self: &Arc<Self>, click: Click) {
+        // the click may be what started us
+        for _ in 0..150 {
+            if self.server.get().is_some() || self.keys.has_pin() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let action = match click.button {
+            Button::Open => return self.show_in(click.place, &click.url),
+            Button::Reply(None) => return self.show_in(click.place, &format!("{}#reply", click.url)),
+            Button::Reply(Some(text)) => MailAction::Reply(text),
+            Button::Archive => MailAction::Archive,
+            Button::Read => MailAction::Read,
+        };
+        match (self.server.get(), click.mail) {
+            // the notification is from before it was locked
+            (Some(server), Some(mail)) if !self.locked.load(Ordering::SeqCst) => {
+                tauri::async_runtime::block_on(server.act(&mail, action));
+            }
+            _ => {
+                let typed = match action {
+                    MailAction::Reply(text) => {
+                        let text: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
+                        format!("#reply={}", text.replace('+', "%20"))
+                    }
+                    _ => String::new(),
+                };
+                self.show_in(click.place, &format!("{}{typed}", click.url));
+            }
+        }
+    }
+
+    /// Shows a page of the mailboxes on this computer or of the server. Blocks.
+    fn show_in(self: &Arc<Self>, place: Place, page: &str) {
+        let changed = self
+            .server
+            .get()
+            .is_some_and(|s| tauri::async_runtime::block_on(s.look_at(place, page)));
+        // while locked, the page waits for the PIN; otherwise a new window opens on it
+        if !changed || self.locked.load(Ordering::SeqCst) {
+            self.show(Some(page));
+        }
+    }
+
+    /// Registers the keys that open a new message from any program.
+    fn set_shortcut(self: &Arc<Self>, keys: &str) -> Result<()> {
+        let shortcuts = self.app.global_shortcut();
+        shortcuts.unregister_all()?;
+        if !keys.is_empty() {
+            let me = self.clone();
+            shortcuts.on_shortcut(keys, move |_, _, e| {
+                if e.state() == ShortcutState::Pressed {
+                    me.show(Some("/?compose=1"));
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     fn open_url(&self, url: &str) {
         if let Err(e) = self.app.opener().open_url(url, None::<&str>) {
             tracing::warn!("cannot open the browser: {e}");
@@ -522,6 +635,7 @@ fn tray(d: &Arc<Desktop>) -> Result<()> {
     let notifications = CheckMenuItem::with_id(app, "notifications", "Notifications", true, on, None::<&str>)?;
     let autostart = CheckMenuItem::with_id(app, "autostart", label, true, auto, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Lock", d.keys.has_pin(), None::<&str>)?;
+    let update = item("update", "Check for updates")?;
     let line = || PredefinedMenuItem::separator(app);
     let menu = Menu::with_items(
         app,
@@ -532,12 +646,15 @@ fn tray(d: &Arc<Desktop>) -> Result<()> {
             &line()?,
             &notifications,
             &autostart,
+            &update,
             &line()?,
             &item("quit", "Quit PeltyMail")?,
         ],
     )?;
     let _ = d.checks.set((notifications, autostart));
     let _ = d.lock_item.set(lock);
+    let _ = d.update_item.set(update);
+    d.sync_update_item();
 
     let icon = if cfg!(target_os = "macos") {
         tauri::include_image!("icons/tray-mac.png")
@@ -571,6 +688,7 @@ fn tray(d: &Arc<Desktop>) -> Result<()> {
                 }
             }
             "lock" => me.lock(),
+            "update" => me.update_item_clicked(),
             "quit" => app.exit(0),
             _ => {}
         });
@@ -591,9 +709,15 @@ fn tray(d: &Arc<Desktop>) -> Result<()> {
 fn start(d: &Arc<Desktop>) -> Result<()> {
     let app = &d.app;
     d.keys.erase_if_asked()?;
+    let updated = std::fs::remove_file(&d.restart_file).is_ok();
+    update::watch(d);
 
     let click = d.clone();
-    notify::init(Arc::new(move |url| click.show(Some(&url))));
+    notify::init(Arc::new(move |c| {
+        // the system waits for our answer
+        let me = click.clone();
+        std::thread::spawn(move || me.clicked(c));
+    }));
 
     let links = app.deep_link().get_current().ok().flatten().unwrap_or_default();
     let page = links.first().map(|u| mailto_page(u.as_str()));
@@ -603,6 +727,10 @@ fn start(d: &Arc<Desktop>) -> Result<()> {
             opened.follow(&url);
         }
     });
+    let keys = d.prefs().compose_shortcut;
+    if let Err(e) = d.set_shortcut(&keys) {
+        tracing::warn!("cannot use the shortcut {keys}: {e:#}");
+    }
     let idle = d.clone();
     std::thread::spawn(move || {
         loop {
@@ -621,7 +749,7 @@ fn start(d: &Arc<Desktop>) -> Result<()> {
         return d.lock_window();
     }
     d.start_server(d.keys.load()?)?;
-    let hidden = d.prefs().start_hidden && std::env::args().any(|a| a == HIDDEN);
+    let hidden = !updated && d.prefs().start_hidden && std::env::args().any(|a| a == HIDDEN);
     d.main_window(page.as_deref().unwrap_or("/"), hidden)?;
     d.tray_once();
     Ok(())
@@ -676,6 +804,8 @@ fn main() {
         }))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![HIDDEN]),
@@ -731,6 +861,9 @@ fn main() {
                 last_download: Mutex::default(),
                 windows: AtomicUsize::new(0),
                 lock_item: OnceLock::new(),
+                update_item: OnceLock::new(),
+                updates: Default::default(),
+                restart_file: data_dir.join("updated"),
                 keys: Keys::new(&data_dir, &app.config().identifier),
                 key: Mutex::default(),
                 prefs: Mutex::new(prefs),

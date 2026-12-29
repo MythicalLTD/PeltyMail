@@ -363,6 +363,9 @@ pub async fn process_new(
     total_new: usize,
 ) -> AppResult<()> {
     list.sort_by_key(|s| s.uid);
+    if let Err(e) = crate::followup::check(state, acc, &list).await {
+        tracing::warn!("account {}: reply reminders: {e}", acc.id);
+    }
     let rules = user_rules(state, acc.user_id, acc.id).await?;
     let identities = Identity::find()
         .filter(identity::Column::AccountId.eq(acc.id))
@@ -413,11 +416,8 @@ pub async fn process_new(
             .and_then(|m| identities.iter().find(|i| i.id == m.identity_id))
             .map(|i| i.notify)
             .unwrap_or(true);
-        let wanted = match d.notify.as_deref() {
-            Some("never") => false,
-            Some("always") => true,
-            _ => acc.notify && address_on && sent < 5,
-        };
+        let always = d.notify.as_deref() == Some("always");
+        let wanted = always || (d.notify.as_deref() != Some("never") && acc.notify && address_on);
         if !wanted {
             continue;
         }
@@ -428,8 +428,10 @@ pub async fn process_new(
             .map(|f| f.name.clone().unwrap_or_else(|| f.address.clone()))
             .unwrap_or_else(|| "Unknown sender".into());
         let folder = d.move_to.clone().unwrap_or_else(|| "INBOX".into());
-        let payload = json!({
+        let mut payload = json!({
             "title": from,
+            "from": s.from.as_ref().map_or("", |f| f.address.as_str()),
+            "at": Utc::now().timestamp(),
             "body": if s.subject.is_empty() { "(no subject)".to_string() } else { s.subject.clone() },
             "to": s.identity.as_ref().map(|m| m.address.clone()).unwrap_or_else(|| acc.email.clone()),
             "tag": format!("pm-{}-{}", acc.id, s.uid),
@@ -437,10 +439,15 @@ pub async fn process_new(
             "account": acc.name,
             "more": skipped,
         });
-        state
-            .push
-            .notify_user(&state.db, acc.user_id, &payload)
-            .await;
+        if d.move_to.is_none() {
+            // for the buttons in the notification
+            payload["mail"] = json!({"account_id": acc.id, "folder": folder, "uid": s.uid});
+        }
+        if sent > 5 && !always {
+            state.push.notify_apps(acc.user_id, &payload);
+        } else {
+            state.push.notify_user(&state.db, acc.user_id, &payload).await;
+        }
     }
 
     // webhooks: fired when a rule points at them, when their address filter matches,

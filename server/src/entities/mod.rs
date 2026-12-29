@@ -366,6 +366,59 @@ pub mod snooze {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod smime_cert {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "smime_certs")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        pub fingerprint: String,
+        /// Base64, one per line: the certificate, then the authorities above it.
+        #[sea_orm(column_type = "Text")]
+        pub certs: String,
+        /// Sealed. Only for the user's own certificates.
+        #[sea_orm(column_type = "Text", nullable)]
+        pub private_key: Option<String>,
+        pub created_at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod followup {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "followups")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        pub account_id: i32,
+        /// Without the angle brackets, like `thread_root`.
+        #[sea_orm(column_type = "Text")]
+        pub message_id: String,
+        #[sea_orm(column_type = "Text")]
+        pub thread_root: String,
+        #[sea_orm(column_type = "Text")]
+        pub subject: String,
+        #[sea_orm(column_type = "Text")]
+        pub recipients: String,
+        pub sent_at: i64,
+        pub due_at: i64,
+        pub reminded: bool,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod contact {
     use sea_orm::entity::prelude::*;
 
@@ -886,6 +939,8 @@ pub use contact::Entity as Contact;
 pub use contact_source::Entity as ContactSource;
 pub use event::Entity as Event;
 pub use folder_sync::Entity as FolderSync;
+pub use followup::Entity as Followup;
+pub use smime_cert::Entity as SmimeCert;
 pub use identity::Entity as Identity;
 pub use invite::Entity as Invite;
 pub use jmap_id::Entity as JmapId;

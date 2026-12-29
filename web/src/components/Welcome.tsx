@@ -12,7 +12,7 @@ const PARTS = [
 ];
 
 /** The first thing a new person sees. The logo drops in and its parts come out of it. */
-export function Welcome({ name, onStart }: { name?: string; onStart: () => void }) {
+export function Welcome({ name, onStart, onServer }: { name?: string; onStart: () => void; onServer?: () => void }) {
   const brand = useBrand();
   const dark = useComputedColorScheme('dark') === 'dark';
   const [leaving, setLeaving] = useState(false);
@@ -53,6 +53,11 @@ export function Welcome({ name, onStart }: { name?: string; onStart: () => void 
       <Button className="pm-welcome-go" size="lg" h={56} onClick={start} autoFocus>
         Connect your email
       </Button>
+      {onServer && (
+        <Button className="pm-welcome-go" variant="subtle" color="gray" size="md" mt={-8} onClick={onServer}>
+          I use a PeltyMail server
+        </Button>
+      )}
     </main>
   );
 }

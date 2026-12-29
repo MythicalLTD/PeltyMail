@@ -14,17 +14,21 @@ mod events;
 mod ews;
 mod dav;
 pub mod desktop;
+mod followup;
 mod http;
 mod jmap;
 mod mail;
 mod media;
 mod migration;
+mod notices;
 mod oauth;
 mod provider_sync;
 mod outbox;
 mod push;
+mod remote;
 mod rbac;
 mod routes;
+mod smime;
 mod state;
 mod system_mail;
 mod todo;
@@ -144,7 +148,8 @@ async fn boot(cfg: Config, desktop: Option<desktop::Native>) -> Result<AppState>
         .await
         .context("failed to encrypt legacy plaintext fields")?;
     let mut push = Push::load(&db, &cfg).await?;
-    push.native = desktop.clone();
+    let (sender, notices) = notices::channel();
+    push.native = desktop.is_some().then_some(sender);
 
     let rp_name = branding::resolve_app_name(&db, &cfg).await;
     let rp_id = cfg.rp_id();
@@ -165,8 +170,15 @@ async fn boot(cfg: Config, desktop: Option<desktop::Native>) -> Result<AppState>
         limiter: Mutex::new(HashMap::new()),
         updater: updater::Updater::default(),
         desktop,
+        remote: Default::default(),
     });
 
+    if let Some(shell) = state.desktop.clone() {
+        notices::spawn(state.clone(), shell, notices);
+        // mail that arrived before we were started
+        state.push.tell(notices::Msg::CatchUp);
+        remote::load(&state).await;
+    }
     state.idle.start_all(&state).await;
     outbox::spawn_scheduler(state.clone());
     if state.desktop.is_none() {

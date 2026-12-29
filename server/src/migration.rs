@@ -23,7 +23,99 @@ impl MigratorTrait for Migrator {
             Box::new(M0015TasksMemos),
             Box::new(M0016EwsMailIds),
             Box::new(M0017WebmailUrl),
+            Box::new(M0018Followups),
+            Box::new(M0019SmimeCerts),
         ]
+    }
+}
+
+/// S/MIME certificates: own ones with a private key, and those of other people.
+struct M0019SmimeCerts;
+
+impl MigrationName for M0019SmimeCerts {
+    fn name(&self) -> &str {
+        "m0019_smime_certs"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0019SmimeCerts {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table(Alias::new("smime_certs"))
+                .col(&mut id_col())
+                .col(c("user_id").integer().not_null())
+                .col(c("fingerprint").string().not_null())
+                .col(c("certs").text().not_null())
+                .col(c("private_key").text().null())
+                .col(c("created_at").timestamp_with_time_zone().not_null())
+                .index(
+                    Index::create()
+                        .col(Alias::new("user_id"))
+                        .col(Alias::new("fingerprint"))
+                        .unique(),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("smime_certs"), Alias::new("user_id"))
+                        .to(Alias::new("users"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("smime_certs")).to_owned()).await
+    }
+}
+
+/// Sent messages that should get an answer.
+struct M0018Followups;
+
+impl MigrationName for M0018Followups {
+    fn name(&self) -> &str {
+        "m0018_followups"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0018Followups {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table(Alias::new("followups"))
+                .col(&mut id_col())
+                .col(c("user_id").integer().not_null())
+                .col(c("account_id").integer().not_null())
+                .col(c("message_id").text().not_null())
+                .col(c("thread_root").text().not_null())
+                .col(c("subject").text().not_null())
+                .col(c("recipients").text().not_null())
+                .col(c("sent_at").big_integer().not_null())
+                .col(c("due_at").big_integer().not_null())
+                .col(c("reminded").boolean().not_null().default(false))
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("followups"), Alias::new("user_id"))
+                        .to(Alias::new("users"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("followups"), Alias::new("account_id"))
+                        .to(Alias::new("accounts"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("followups")).to_owned()).await
     }
 }
 

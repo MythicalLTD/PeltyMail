@@ -6,6 +6,7 @@ import { IconPlus, IconTrash } from '@tabler/icons-react';
 import { api } from '../lib/api';
 import { useAccounts, useMe } from '../hooks/data';
 import { Circle, Group as RowGroup, ListRow } from '../components/ui';
+import { SmimeSettings } from '../components/Smime';
 import { generateKeyPair, loadLocalKey } from '../lib/pgp';
 
 type PageProps = { title: string; back?: boolean; action?: ReactNode; children: ReactNode };
@@ -22,7 +23,8 @@ export function SuiteEncryptionPage({ Page }: { Page: PageComp }) {
 
   return (
     <Page title="Encryption">
-      <RowGroup title="This device" footer="Private keys stay in this browser. Public keys are stored on the server for recipients.">
+      <SmimeSettings />
+      <RowGroup title="PGP on this device" footer="Private keys stay in this browser. Public keys are stored on the server for recipients.">
         <ListRow
           title={local ? `Key for ${local.email}` : 'No local key yet'}
           subtitle={local ? local.fingerprint : 'Generate a key to encrypt and decrypt mail'}
@@ -43,7 +45,7 @@ export function SuiteEncryptionPage({ Page }: { Page: PageComp }) {
           }}
         />
       </RowGroup>
-      <RowGroup title="Public keys on server">
+      <RowGroup title="Public PGP keys on server">
         {keys.map((k) => (
           <ListRow
             key={k.id}

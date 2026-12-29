@@ -28,7 +28,10 @@ import { Backdrop } from './components/Backdrop';
 import { TitleBar } from './components/Shell';
 import { PrefsSync } from './components/PrefsSync';
 import { useBrand } from './lib/brand';
-import { isDesktopApp } from './lib/desktop';
+import { appServer, isDesktopApp } from './lib/desktop';
+import { UpdateNotice } from './components/AppUpdate';
+import { ServerProblem } from './components/ServerConnect';
+import { ConnectAppPage } from './pages/ConnectApp';
 import { EmptyState } from './components/ui';
 import { IconMail } from '@tabler/icons-react';
 
@@ -58,11 +61,13 @@ function Authed() {
       <TwoFaRequiredGate>
         <ComposeProvider>
           <PrefsSync />
+          <UpdateNotice />
           <OAuthResult />
           <CommandPalette />
           <KeyboardShortcuts />
           <Routes>
             <Route path="/" element={<Home />} />
+            <Route path="/connect-app" element={<ConnectAppPage />} />
             <Route path="/welcome" element={<Onboarding />} />
             <Route path="/mail/:accountId/:folder" element={<MailLayout />} />
             <Route path="/mail/:accountId/:folder/:uid" element={<MailLayout />} />
@@ -105,6 +110,7 @@ function Screens() {
   if ((status.isLoading && !status.data) || (me.isLoading && me.data === undefined)) return <FullLoader />;
   if (status.data?.needs_setup) return <SetupPage />;
   // invite / verify links work signed-out
+  if (!me.data && appServer) return <ServerProblem signedOut={me.data === null} />;
   if (!me.data && isDesktopApp)
     // only possible when the window outlived its session
     return <EmptyState icon={<IconMail size={26} stroke={1.5} />} title="Please restart PeltyMail" text="Quit the app and open it again." />;

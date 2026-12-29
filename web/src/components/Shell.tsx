@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { Box, Button, Menu, Stack, Text, UnstyledButton, useMantineColorScheme, useComputedColorScheme } from '@mantine/core';
+import { Box, Button, Menu, SegmentedControl, Stack, Text, UnstyledButton, useMantineColorScheme, useComputedColorScheme } from '@mantine/core';
 import { useDebouncedCallback, useMediaQuery } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   IconAlarm,
   IconAlertOctagon,
@@ -55,7 +55,7 @@ import { ListRow, Sheet, IdentityMark, SelfAvatar } from './ui';
 import { PushCard, usePushState } from './PushCard';
 import { getOfflineStatus, subscribeOfflineStatus, type OfflineStatus } from '../lib/offline';
 import { enablePush } from '../lib/push';
-import { isDesktopApp } from '../lib/desktop';
+import { appServer, disconnectServer, getDesktop, isDesktopApp, isLocalApp, showPlace } from '../lib/desktop';
 
 const COLLAPSED_KEY = LOCAL.collapsed;
 
@@ -536,6 +536,7 @@ function UserMenu() {
   const { setColorScheme } = useMantineColorScheme();
   const scheme = useComputedColorScheme('dark');
   const logout = async () => {
+    if (isDesktopApp) return disconnectServer().catch((e: Error) => notifications.show({ message: e.message }));
     await api.post('/auth/logout').catch(() => {});
     const { clearOffline } = await import('../lib/offline');
     await clearOffline().catch(() => {});
@@ -552,7 +553,7 @@ function UserMenu() {
               {me?.name}
             </Text>
             <Text fz={11} c="dimmed" truncate lh={1.2}>
-              {isDesktopApp ? 'On this computer' : me?.email}
+              {isLocalApp ? 'On this computer' : me?.email}
             </Text>
           </span>
         </UnstyledButton>
@@ -569,7 +570,7 @@ function UserMenu() {
         <Menu.Item leftSection={scheme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />} onClick={() => setColorScheme(scheme === 'dark' ? 'light' : 'dark')}>
           {scheme === 'dark' ? 'Light mode' : 'Dark mode'}
         </Menu.Item>
-        {!isDesktopApp && (
+        {!isLocalApp && (
           <>
             <Menu.Divider />
             <Menu.Item leftSection={<IconLogout size={16} />} onClick={logout}>
@@ -579,6 +580,26 @@ function UserMenu() {
         )}
       </Menu.Dropdown>
     </Menu>
+  );
+}
+
+/** Desktop app with a server: goes between its mailboxes and those on this computer. */
+function PlaceSwitch() {
+  const { data } = useQuery({ queryKey: ['desktop'], queryFn: getDesktop, enabled: isDesktopApp });
+  if (!data?.server) return null;
+  return (
+    <SegmentedControl
+      fullWidth
+      size="xs"
+      mb={8}
+      aria-label="Mailboxes to show"
+      value={appServer ? 'server' : 'local'}
+      onChange={(v) => showPlace(v === 'local').catch((e: Error) => notifications.show({ message: e.message }))}
+      data={[
+        { value: 'server', label: data.server.name },
+        { value: 'local', label: 'This computer' },
+      ]}
+    />
   );
 }
 
@@ -619,6 +640,7 @@ export function Sidebar() {
         </button>
       </div>
       <Box className="pm-scroll" style={{ flex: 1, minHeight: 0, margin: '0 -2px', padding: '0 2px' }}>
+        <PlaceSwitch />
         <Stack gap={1} mb={accounts.length > 1 ? 6 : 0}>
           {accounts.length > 1 && (
             <button className="pm-navitem" data-active={location.pathname.startsWith('/mail/all')} onClick={() => navigate('/mail/all/INBOX')}>
@@ -902,7 +924,16 @@ export function PromoCard() {
 export function OfflineBanner({ context = 'mail' }: { context?: 'mail' | 'admin' }) {
   const [status, setStatus] = useState<OfflineStatus>(() => getOfflineStatus());
   useEffect(() => subscribeOfflineStatus(setStatus), []);
-  if (status.online && (context === 'admin' || !status.fromCache)) return null;
+  // The copy on this device is painted first every time; only say so when fresh mail takes long.
+  const cachedOnly = status.online && status.fromCache;
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!cachedOnly) return;
+    const t = setTimeout(() => setSlow(true), 3000);
+    return () => clearTimeout(t);
+  }, [cachedOnly]);
+  if (status.online && (context === 'admin' || !cachedOnly || !slow)) return null;
   const label = context === 'admin' ? 'Offline · reconnect to manage this server' : !status.online ? (status.fromCache ? 'Offline · cached' : 'Offline') : 'Showing cached mail';
   return (
     <div className="pm-offline-banner" role="status">

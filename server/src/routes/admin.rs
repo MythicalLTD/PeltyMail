@@ -775,6 +775,9 @@ pub async fn resend_user_invite(
         draft_id: None,
         mime_content_type: None,
         mime_body: None,
+        remind_days: None,
+        smime_sign: false,
+        smime_encrypt: false,
     };
     crate::outbox::deliver(&state, acc.user_id, &input).await?;
     Ok(Json(json!({ "ok": true })))

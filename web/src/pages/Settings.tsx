@@ -54,7 +54,7 @@ import {
   type OfflineDownloadLimit,
 } from '../lib/offline';
 import { currentEndpoint, disablePush } from '../lib/push';
-import { isDesktopApp } from '../lib/desktop';
+import { disconnectServer, isDesktopApp, isLocalApp } from '../lib/desktop';
 import { DesktopSettings } from '../components/DesktopSettings';
 import { friendlyPasskeyError, passkeysSupported, registerPasskey } from '../lib/webauthn';
 import { keys, useAccounts, useIdentities, useMe, useOAuthProviders, usePrefs } from '../hooks/data';
@@ -89,7 +89,7 @@ const NAV: NavItem[] = [
   { key: 'notifications', title: 'Notifications', tint: '#ff9f0a', icon: IconBell, group: 'You', terms: 'push devices' },
   { key: 'computer', title: 'This computer', tint: '#0a84ff', icon: IconDeviceDesktop, group: 'You', terms: 'pin lock startup login autostart background tray sound desktop' },
   { key: 'security', title: 'Security', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in 2fa totp passkey session device' },
-  { key: 'encryption', title: 'Encryption', tint: '#64d2ff', icon: IconLock, group: 'You', terms: 'pgp openpgp encrypt key' },
+  { key: 'encryption', title: 'Encryption', tint: '#64d2ff', icon: IconLock, group: 'You', terms: 'pgp openpgp smime s/mime certificate sign encrypt key' },
   { key: 'ai', title: 'AI assist', tint: '#bf5af2', icon: IconRobot, group: 'You', terms: 'ai summarize reply' },
   { key: 'accounts', title: 'Accounts', tint: '#0a84ff', icon: IconInbox, group: 'Mail', terms: 'mailbox imap gmail connect' },
   { key: 'identities', title: 'Addresses', tint: '#32ade6', icon: IconAt, group: 'Mail', terms: 'identities alias catch-all signature' },
@@ -112,7 +112,7 @@ function SettingsNav() {
   const { data: me } = useMe();
   const [q, setQ] = useState('');
   const needle = q.trim().toLowerCase();
-  const items = NAV.filter((n) => (!n.admin || me?.is_admin) && (n.key !== 'security' || !isDesktopApp) && (n.key !== 'computer' || isDesktopApp) && (!needle || `${n.title} ${n.terms ?? ''}`.toLowerCase().includes(needle)));
+  const items = NAV.filter((n) => (!n.admin || me?.is_admin) && (n.key !== 'security' || !isLocalApp) && (n.key !== 'computer' || isDesktopApp) && (!needle || `${n.title} ${n.terms ?? ''}`.toLowerCase().includes(needle)));
   const groups = [...new Set(items.map((n) => n.group))];
   const go = (key: string) => {
     if (key === 'admin') {
@@ -260,6 +260,7 @@ function Overview() {
   };
 
   const logout = async () => {
+    if (isDesktopApp) return disconnectServer().catch((e: Error) => notifications.show({ message: e.message }));
     await api.post('/auth/logout').catch(() => {});
     const { clearOffline } = await import('../lib/offline');
     await clearOffline().catch(() => {});
@@ -307,7 +308,7 @@ function Overview() {
           ) : null}
         </div>
         <Text className="pm-settings-profile-mail" truncate>
-          {isDesktopApp ? 'On this computer' : me?.email}
+          {isLocalApp ? 'On this computer' : me?.email}
           {me?.is_admin ? ' · Admin' : ''}
         </Text>
       </div>
@@ -385,7 +386,7 @@ function Overview() {
       </RowGroup>
 
       {!desktop && (<>
-      {!isDesktopApp && <RowGroup title="Security">
+      {!isLocalApp && <RowGroup title="Security">
         <ListRow
           tint="#30d158"
           icon={<IconFingerprint size={17} stroke={1.75} color="#fff" />}
@@ -417,7 +418,7 @@ function Overview() {
       </RowGroup>
       </>)}
 
-      {!isDesktopApp && (
+      {!isLocalApp && (
         <RowGroup>
           <ListRow tint="#ff453a" icon={<IconLogout size={17} stroke={1.75} color="#fff" />} title="Sign out" danger chevron={false} onClick={logout} />
         </RowGroup>
@@ -696,7 +697,7 @@ function NotificationsPage() {
       ) : (
         <PushCard onEnabled={() => { refresh(); refetch(); }} />
       )}
-      {!isDesktopApp && <RowGroup title="Devices" footer="Every phone, tablet and computer that gets notified.">
+      {!isLocalApp && <RowGroup title="Devices" footer="Every phone, tablet and computer that gets notified.">
         {devices.map((d) => {
           const mobile = /iphone|ipad|android/i.test(d.device_name);
           return (

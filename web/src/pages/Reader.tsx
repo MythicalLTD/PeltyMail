@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import { Anchor, Box, Button, Group, Menu, Select, Skeleton, Stack, Text, Textarea, Title, Tooltip, UnstyledButton } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
@@ -42,6 +43,7 @@ import { SnoozeSheet } from '../components/Snooze';
 import { Avatar, Circle, EmptyState } from '../components/ui';
 import { MailFrame, isSimpleHtml } from '../components/MailFrame';
 import { Markdown } from '../components/Markdown';
+import { SmimeBanner } from '../components/Smime';
 import { InviteCard } from '../components/InviteCard';
 import { useCompose, whenLabel } from '../components/Compose';
 import { folderLabel } from '../components/Shell';
@@ -113,6 +115,22 @@ export function Reader({
     () => meetingLinksFromText(`${m?.text || ''}\n${m?.html || ''}`),
     [m?.text, m?.html],
   );
+
+  // from a notification: "#reply", or "#reply=" with what was typed there
+  const { hash, pathname, search } = useLocation();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!m || m.uid !== uid || !hash.startsWith('#reply')) return;
+    navigate(pathname + search, { replace: true });
+    let bodyText: string | undefined;
+    try {
+      bodyText = decodeURIComponent(hash.slice('#reply='.length)) || undefined;
+    } catch {
+      /* not ours */
+    }
+    if (canSend) compose({ mode: 'reply', accountId, folder, message: m, bodyText });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m, uid, hash]);
 
   const snooze = async (until: Date) => {
     setSnoozing(false);
@@ -516,6 +534,8 @@ export function Reader({
             </Group>
           </Group>
         )}
+
+        {m.smime && <SmimeBanner info={m.smime} accountId={accountId} folder={folder} uid={uid} />}
 
         {unsubscribeUrl && (
           <Group justify="space-between" wrap="nowrap" gap="sm" className="pm-reader-banner">

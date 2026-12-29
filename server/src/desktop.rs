@@ -31,11 +31,18 @@ use crate::{
     config::Config,
     entities::{Session, Setting, User, session, user},
     error::{AppError, AppResult},
+    notices::Msg,
+    routes::mail::{ActionInput, run_action},
     state::{AppState, Ceremony},
 };
 
 /// The local user's address. Never used for mail and not shown in the app.
 const LOCAL_USER: &str = "me@this-device.localhost";
+/// Of this build, see build.rs.
+pub use crate::updater::{CHANNEL, VERSION};
+
+pub use crate::notices::MailRef;
+
 const DEFAULT_PORT: u16 = 41735;
 const NOTIFY_KEY: &str = "desktop_notifications";
 
@@ -47,6 +54,26 @@ pub struct Notice {
     /// Page to open when it is clicked.
     pub url: String,
     pub sound: bool,
+    /// Set when the notification gets buttons to answer, archive and mark as read.
+    pub mail: Option<MailRef>,
+    pub place: Place,
+}
+
+/// Where the page of a notification is, while the app shows two places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Whatever the window shows.
+    Any,
+    Here,
+    Server,
+}
+
+/// What someone did with a notification of a mail, without opening the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MailAction {
+    Read,
+    Archive,
+    Reply(String),
 }
 
 /// How the app behaves on this computer. Kept by the app, outside of the encrypted data.
@@ -60,15 +87,43 @@ pub struct Prefs {
     /// Sender and subject in notifications.
     pub preview: bool,
     pub sound: bool,
+    /// No notifications between these times, in minutes after midnight.
+    pub quiet: bool,
+    pub quiet_from: u16,
+    pub quiet_to: u16,
+    pub quiet_weekend: bool,
+    /// Important people get through anyway.
+    pub quiet_important: bool,
+    /// Never about mail from anyone else.
+    pub only_important: bool,
+    /// Keys that open a new message from any program, like "CmdOrCtrl+Shift+M"; empty is none.
+    pub compose_shortcut: String,
     /// Unread count on the icon.
     pub badge: bool,
+    /// Look for newer versions and download them.
+    pub auto_update: bool,
     /// With a PIN: lock after this many minutes without use, 0 is never.
     pub lock_after: u32,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { keep_running: true, start_hidden: true, preview: true, sound: true, badge: true, lock_after: 0 }
+        Self {
+            keep_running: true,
+            start_hidden: true,
+            preview: true,
+            sound: true,
+            quiet: false,
+            quiet_from: 22 * 60,
+            quiet_to: 7 * 60,
+            quiet_weekend: false,
+            quiet_important: true,
+            only_important: false,
+            compose_shortcut: String::new(),
+            badge: true,
+            auto_update: true,
+            lock_after: 0,
+        }
     }
 }
 
@@ -95,8 +150,19 @@ pub trait Shell: Send + Sync {
     /// `page`. Slow on purpose, call it from a blocking thread.
     fn set_pin(&self, current: Option<&str>, new: Option<&str>, page: &str) -> Result<(), String>;
     fn lock(&self);
+    /// Closes every window and opens the main one again on `page`, at [`Handle::origin`].
+    fn reopen(&self, page: &str);
+    /// Whether mailto: links open here, if that can be known.
+    fn mail_app(&self) -> Option<bool>;
+    /// Asks the system to make it so. Most systems ask the person in turn.
+    fn make_mail_app(&self) -> Result<(), String>;
     /// Someone is using the window.
     fn active(&self);
+    /// Where the app's own update stands, for the page.
+    fn updates(&self) -> Value;
+    fn check_updates(&self);
+    /// Installs the downloaded update and restarts. Blocks.
+    fn install_update(&self) -> Result<(), String>;
 }
 
 pub type Native = Arc<dyn Shell>;
@@ -191,6 +257,8 @@ async fn watch_sleep(state: AppState) {
             tracing::info!("woke up after {}s, reconnecting", slept.as_secs());
             // give the network a moment to come back
             tokio::time::sleep(Duration::from_secs(4)).await;
+            state.push.tell(Msg::CatchUp);
+            crate::remote::watch(&state);
             state.idle.start_all(&state).await;
         }
     }
@@ -198,7 +266,25 @@ async fn watch_sleep(state: AppState) {
 
 impl Handle {
     pub fn origin(&self) -> String {
-        format!("http://localhost:{}", self.port)
+        // see `crate::remote`: another site for the web view, with its own cookies and storage
+        let host = if self.server().is_some() { "127.0.0.1" } else { "localhost" };
+        format!("http://{host}:{}", self.port)
+    }
+
+    /// Makes the window show `place`, on `page`. False when it already does, then nothing happens.
+    pub async fn look_at(&self, place: Place, page: &str) -> bool {
+        if place == Place::Any {
+            return false;
+        }
+        crate::remote::look_at(&self.state, place == Place::Here, page).await.unwrap_or_else(|e| {
+            tracing::warn!("cannot change what the window shows: {e:#}");
+            false
+        })
+    }
+
+    /// Address of the PeltyMail server, if the window shows that.
+    pub fn server(&self) -> Option<String> {
+        self.state.remote.shown().map(|l| l.origin.clone())
     }
 
     /// Address for the app's own window. Signs it in, works once.
@@ -219,14 +305,75 @@ impl Handle {
         Ok(())
     }
 
+    /// Does what someone chose in a notification. If that fails, another notification says so.
+    pub async fn act(&self, mail: &MailRef, action: MailAction) {
+        let Err(e) = self.try_act(mail, &action).await else { return };
+        tracing::warn!("cannot do this from the notification: {e:#}");
+        let mut url = format!("/mail/{}/{}/{}", mail.account_id, encode(&mail.folder), mail.uid);
+        let title = match &action {
+            MailAction::Read => "Not marked as read",
+            MailAction::Archive => "Not archived",
+            MailAction::Reply(text) => {
+                // clicking it opens the reply with what was typed
+                url.push_str(&format!("#reply={}", encode(text)));
+                "Your reply was not sent"
+            }
+        };
+        let place = if mail.server.is_some() { Place::Server } else { Place::Here };
+        if let Some(shell) = &self.state.desktop {
+            shell.notify(Notice {
+                title: title.into(),
+                body: format!("{e:#}"),
+                tag: format!("pm-failed-{}-{}", mail.account_id, mail.uid),
+                url,
+                sound: false,
+                mail: None,
+                place,
+            });
+        }
+    }
+
+    async fn try_act(&self, mail: &MailRef, action: &MailAction) -> Result<()> {
+        let link = match &mail.server {
+            Some(origin) => match self.state.remote.link().filter(|l| l.origin == *origin) {
+                Some(l) => Some(l),
+                None => anyhow::bail!("PeltyMail is no longer connected to this server"),
+            },
+            None => None,
+        };
+        let name = match action {
+            MailAction::Read => "read",
+            MailAction::Archive => "archive",
+            MailAction::Reply(text) => {
+                return match link {
+                    Some(l) => l.quick_reply(mail, text).await,
+                    None => {
+                        let (st, user) = (&self.state, self.user_id);
+                        crate::outbox::quick_reply(st, user, mail.account_id, &mail.folder, mail.uid, text)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                    }
+                };
+            }
+        };
+        if let Some(l) = link {
+            return l.mail_action(mail, name).await;
+        }
+        let input = ActionInput { folder: mail.folder.clone(), uids: vec![mail.uid], action: name.into(), to: None };
+        let done = run_action(&self.state, self.user_id, mail.account_id, input).await;
+        done.map(|_| ()).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
     /// Signs every window out. Mail keeps arriving.
     pub async fn sign_out_windows(&self) -> Result<()> {
-        Session::delete_many()
-            .filter(session::Column::UserId.eq(self.user_id))
-            .exec(&self.state.db)
-            .await?;
-        Ok(())
+        end_sessions(&self.state.db).await
     }
+}
+
+/// Signs every window out. There is only one user here.
+pub(crate) async fn end_sessions(db: &DatabaseConnection) -> Result<()> {
+    Session::delete_many().exec(db).await?;
+    Ok(())
 }
 
 /// SQLCipher key of the database file, made from the app's key. Encrypts a database that
@@ -272,23 +419,13 @@ pub(crate) async fn prepare_db(cfg: &Config) -> Result<String> {
     Ok(key)
 }
 
-async fn notifications_on(db: &DatabaseConnection) -> bool {
+pub(crate) async fn notifications_on(db: &DatabaseConnection) -> bool {
     !matches!(Setting::find_by_id(NOTIFY_KEY.to_string()).one(db).await, Ok(Some(s)) if s.value == "off")
 }
 
-/// Shows a push payload as a notification of this computer. Returns how many were shown.
-pub async fn notify(shell: &dyn Shell, db: &DatabaseConnection, payload: &Value) -> usize {
-    if !notifications_on(db).await {
-        return 0;
-    }
-    let prefs = shell.prefs();
-    let mut n = notice(payload);
-    n.sound = prefs.sound;
-    if !prefs.preview {
-        n.hide_content();
-    }
-    shell.notify(n);
-    1
+fn encode(text: &str) -> String {
+    // decodeURIComponent does not know "+"
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>().replace('+', "%20")
 }
 
 impl Notice {
@@ -296,10 +433,11 @@ impl Notice {
     pub fn hide_content(&mut self) {
         self.title = "PeltyMail".into();
         self.body = "You have a new notification".into();
+        self.mail = None;
     }
 }
 
-fn notice(payload: &Value) -> Notice {
+pub(crate) fn notice(payload: &Value) -> Notice {
     let text = |k: &str| payload[k].as_str().unwrap_or_default().to_string();
     let mut body = text("body");
     if let Some(to) = payload["to"].as_str() {
@@ -314,6 +452,8 @@ fn notice(payload: &Value) -> Notice {
         tag: text("tag"),
         url: payload["url"].as_str().filter(|u| u.starts_with('/')).unwrap_or("/").to_string(),
         sound: true,
+        mail: None,
+        place: if payload["server"].is_string() { Place::Server } else { Place::Here },
     }
 }
 
@@ -326,6 +466,12 @@ pub fn routes() -> Router<AppState> {
         .route("/desktop/badge", post(badge))
         .route("/desktop/reveal", post(reveal))
         .route("/desktop/pin", post(set_pin))
+        .route("/desktop/server", post(crate::remote::connect).delete(crate::remote::disconnect))
+        .route("/desktop/view", post(crate::remote::view))
+        .route("/desktop/mail-app", post(make_mail_app))
+        .route("/desktop/server/done", get(crate::remote::done))
+        .route("/desktop/update", get(updates).post(check_updates))
+        .route("/desktop/update/install", post(install_update))
         .route("/desktop/lock", post(lock))
         .route("/desktop/active", post(active))
         .route("/desktop/print", post(print).layer(DefaultBodyLimit::max(40 * 1024 * 1024)))
@@ -337,7 +483,7 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
     let port = state.cfg.public_url.port().unwrap_or(80);
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     if host == format!("localhost:{port}") || host == format!("127.0.0.1:{port}") {
-        next.run(req).await
+        crate::remote::forward(state, req, next).await
     } else {
         StatusCode::FORBIDDEN.into_response()
     }
@@ -382,7 +528,10 @@ async fn settings(State(state): State<AppState>, _: AuthUser) -> AppResult<Json<
         "autostart": shell.autostart(),
         "pin": shell.has_pin(),
         "prefs": shell.prefs(),
-        "version": env!("CARGO_PKG_VERSION"),
+        "important": crate::notices::important(&state).await,
+        "server": state.remote.link().map(|l| json!({"url": l.origin, "name": l.app_name, "email": l.email})),
+        "mail_app": shell.mail_app(),
+        "version": VERSION,
     })))
 }
 
@@ -390,6 +539,8 @@ async fn settings(State(state): State<AppState>, _: AuthUser) -> AppResult<Json<
 struct SettingsInput {
     notifications: Option<bool>,
     autostart: Option<bool>,
+    /// Addresses of important people.
+    important: Option<Vec<String>>,
     /// Only the ones that change.
     #[serde(default)]
     prefs: serde_json::Map<String, Value>,
@@ -406,6 +557,9 @@ async fn save_settings(
     }
     if let Some(on) = input.autostart {
         shell(&state)?.set_autostart(on).map_err(AppError::upstream)?;
+    }
+    if let Some(list) = &input.important {
+        crate::notices::set_important(&state, list).await.map_err(AppError::BadRequest)?;
     }
     if !input.prefs.is_empty() {
         let shell = shell(&state)?;
@@ -445,6 +599,34 @@ async fn set_pin(
     .await
     .map_err(|e| AppError::Internal(e.into()))?
     .map_err(AppError::BadRequest)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn make_mail_app(State(state): State<AppState>, _: AuthUser) -> AppResult<Json<Value>> {
+    let shell = shell(&state)?.clone();
+    tokio::task::spawn_blocking(move || shell.make_mail_app())
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?
+        .map_err(AppError::upstream)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn updates(State(state): State<AppState>, _: AuthUser) -> AppResult<Json<Value>> {
+    Ok(Json(shell(&state)?.updates()))
+}
+
+async fn check_updates(State(state): State<AppState>, _: AuthUser) -> AppResult<Json<Value>> {
+    let shell = shell(&state)?;
+    shell.check_updates();
+    Ok(Json(shell.updates()))
+}
+
+async fn install_update(State(state): State<AppState>, _: AuthUser) -> AppResult<Json<Value>> {
+    let shell = shell(&state)?.clone();
+    tokio::task::spawn_blocking(move || shell.install_update())
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?
+        .map_err(AppError::BadRequest)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -565,6 +747,20 @@ mod tests {
         }
         fn lock(&self) {}
         fn active(&self) {}
+        fn mail_app(&self) -> Option<bool> {
+            None
+        }
+        fn make_mail_app(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn reopen(&self, _: &str) {}
+        fn updates(&self) -> Value {
+            Value::Null
+        }
+        fn check_updates(&self) {}
+        fn install_update(&self) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     #[cfg(feature = "cipher")]
@@ -652,6 +848,12 @@ mod tests {
         let test = || http.post(format!("{base}/api/push/test")).header("cookie", &cookie).send();
         let r: Value = test().await.unwrap().json().await.unwrap();
         assert_eq!(r["delivered"], 1);
+        for _ in 0..50 {
+            if !fake.shown.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         assert_eq!(fake.shown.lock().unwrap().len(), 1);
         h.set_notifications(false).await.unwrap();
         let r: Value = test().await.unwrap().json().await.unwrap();
@@ -661,6 +863,208 @@ mod tests {
         let again = start(opts()).await.unwrap();
         assert_eq!(again.user_id, h.user_id);
         assert_eq!(code(get("auth/me").await.unwrap()), 401);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Connects to a real server in the same process, the way the browser would do it.
+    #[tokio::test]
+    async fn works_with_a_server_and_comes_back() {
+        let dir = std::env::temp_dir().join(format!("pelty-remote-{}", uuid::Uuid::new_v4()));
+        let page = |name: &str| {
+            let web = dir.join(name).join("web");
+            std::fs::create_dir_all(&web).unwrap();
+            std::fs::write(web.join("index.html"), format!("page of {name}")).unwrap();
+            web
+        };
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let key = || Some("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=".to_string());
+
+        // the server
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sport = listener.local_addr().unwrap().port();
+        let mut cfg = Config::desktop(dir.join("server"), page("server"), sport, key()).unwrap();
+        cfg.desktop = false;
+        let remote = crate::boot(cfg, None).await.unwrap();
+        let app = crate::routes::router(remote.clone());
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let sbase = format!("http://localhost:{sport}");
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let cookie_of = |r: &reqwest::Response| {
+            r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string()
+        };
+        let r = http
+            .post(format!("{sbase}/api/setup"))
+            .json(&json!({"name": "Bo", "email": "bo@example.test", "password": "long enough 123"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let browser = cookie_of(&r);
+
+        // the app
+        let fake = Arc::new(Fake::default());
+        let h = start(Options {
+            data_dir: dir.join("app"),
+            web_dir: page("app"),
+            user_name: "Ana".into(),
+            secret_key: key(),
+            shell: fake.clone(),
+        })
+        .await
+        .unwrap();
+        let enter = async || {
+            let r = http.get(h.enter_url("/")).send().await.unwrap();
+            cookie_of(&r)
+        };
+        let window = enter().await;
+        let old_origin = h.origin();
+        let r = http
+            .post(format!("{old_origin}/api/desktop/server"))
+            .header("cookie", &window)
+            .json(&json!({"url": sbase}))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+
+        // the browser
+        let opened = url::Url::parse(fake.opened.lock().unwrap().last().unwrap()).unwrap();
+        assert_eq!(opened.path(), "/connect-app");
+        let q: std::collections::HashMap<_, _> = opened.query_pairs().into_owned().collect();
+        let allow = || http.post(format!("{sbase}/api/auth/app")).json(&json!({"challenge": q["challenge"]}));
+        assert_eq!(allow().send().await.unwrap().status(), 401);
+        let r: Value = allow().header("cookie", &browser).send().await.unwrap().json().await.unwrap();
+        // a stolen code is worth nothing without the verifier
+        let other: Value = allow().header("cookie", &browser).send().await.unwrap().json().await.unwrap();
+        let r2 = http
+            .post(format!("{sbase}/api/auth/app/token"))
+            .json(&json!({"code": other["code"], "verifier": "guess"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), 401);
+        let done = format!(
+            "http://127.0.0.1:{}/api/desktop/server/done?state={}&code={}",
+            q["port"], q["state"], r["code"].as_str().unwrap()
+        );
+        let text = http.get(&done).send().await.unwrap().text().await.unwrap();
+        assert!(text.contains("Connected."), "{text}");
+        assert!(!http.get(&done).send().await.unwrap().text().await.unwrap().contains("Connected."));
+
+        // now the window shows the server, on another origin; the old window is signed out
+        let base = h.origin();
+        assert_ne!(base, old_origin);
+        let me = async |base: &str, cookie: &str| {
+            let r = http.get(format!("{base}/api/auth/me")).header("cookie", cookie).send().await.unwrap();
+            (r.status().as_u16(), r.headers().contains_key("set-cookie"), r.json::<Value>().await.unwrap_or_default())
+        };
+        assert_eq!(me(&base, &window).await.0, 401);
+        assert_eq!(me(&old_origin, &window).await.0, 401);
+        let window = enter().await;
+        let (status, leaks, who) = me(&base, &window).await;
+        assert_eq!((status, leaks, who["name"].as_str()), (200, false, Some("Bo")));
+        assert_eq!(http.get(format!("{base}/settings")).send().await.unwrap().text().await.unwrap(), "page of server");
+        let desk = async |base: &str, cookie: &str| -> Value {
+            http.get(format!("{base}/api/desktop")).header("cookie", cookie).send().await.unwrap().json().await.unwrap()
+        };
+        assert_eq!(desk(&base, &window).await["server"]["email"], "bo@example.test");
+        // another page on this computer cannot change anything
+        let r = http
+            .put(format!("{base}/api/prefs"))
+            .header("cookie", &window)
+            .header("origin", "http://127.0.0.1:3000")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403);
+
+        // the server's notifications show up here
+        let mut shown = 0;
+        for _ in 0..50 {
+            let r = http.post(format!("{base}/api/push/test")).header("cookie", &window).send().await.unwrap();
+            assert!(r.status().is_success());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            shown = fake.shown.lock().unwrap().len();
+            if shown > 0 {
+                break;
+            }
+        }
+        assert!(shown > 0);
+
+        // what arrives while we are not listening comes later, all of it as one
+        if let Some(task) = h.state.remote.stop_watching() {
+            task.abort();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        fake.shown.lock().unwrap().clear();
+        for i in 0..5 {
+            let notice = json!({"title": format!("P{i}"), "from": "p@example.test", "body": "x", "to": "bo@example.test"});
+            remote.push.notify_apps(1, &notice);
+        }
+        crate::remote::watch(&h.state);
+        for _ in 0..50 {
+            if !fake.shown.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(*fake.shown.lock().unwrap(), ["5 new messages|From P0, P1, P2 and 2 others|/mail/all/INBOX"]);
+        // a mailbox that is not ours, or not there, is never new
+        let check = [crate::notices::Check { account_id: 99, folder: "INBOX".into(), uid: 1, at: None }];
+        assert_eq!(h.state.remote.link().unwrap().still_new(&check).await.unwrap(), [false]);
+        // a button that fails says so, and keeps what was typed
+        fake.shown.lock().unwrap().clear();
+        let mail = MailRef { account_id: 99, folder: "INBOX".into(), uid: 7, server: h.server() };
+        h.act(&mail, MailAction::Reply("Da, vin & eu".into())).await;
+        let said = fake.shown.lock().unwrap().pop().unwrap();
+        assert!(said.starts_with("Your reply was not sent|") && said.ends_with("|/mail/99/INBOX/7#reply=Da%2C%20vin%20%26%20eu"), "{said}");
+        // from another server: must not touch a mail of the same number on this one
+        h.act(&MailRef { server: Some("https://other.test".into()), ..mail }, MailAction::Archive).await;
+        assert!(fake.shown.lock().unwrap().pop().unwrap().contains("no longer connected"));
+
+        // both at once: the window goes to this computer's mailboxes and back
+        assert!(h.look_at(Place::Here, "/").await && !h.look_at(Place::Here, "/").await);
+        assert_eq!(h.origin(), old_origin);
+        assert_eq!(me(&base, &window).await.0, 401);
+        let local = enter().await;
+        assert_eq!(me(&old_origin, &local).await.2["name"], "Ana");
+        assert_eq!(desk(&old_origin, &local).await["server"]["email"], "bo@example.test");
+        assert!(h.look_at(Place::Server, "/").await);
+        assert_eq!(me(&old_origin, &local).await.0, 401);
+        let window = enter().await;
+        assert_eq!(me(&base, &window).await.2["name"], "Bo");
+
+        // server gone: our own page, and an error the page understands
+        serving.abort();
+        let _ = serving.await;
+        // open connections outlive the listener, so point at a port nobody has
+        let link = h.state.remote.link().unwrap();
+        let mut dead = serde_json::to_value(&*link).unwrap();
+        dead["origin"] = json!("http://127.0.0.1:1");
+        h.state.remote.set(Some(serde_json::from_value(dead).unwrap()));
+        assert_eq!(http.get(&base).send().await.unwrap().text().await.unwrap(), "page of app");
+        assert_eq!(me(&base, &window).await.0, 502);
+
+        // back to this computer
+        let r = http.delete(format!("{base}/api/desktop/server")).header("cookie", &window).send().await.unwrap();
+        assert!(r.status().is_success());
+        for _ in 0..50 {
+            if h.server().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(h.origin(), old_origin);
+        let window = enter().await;
+        assert_eq!(me(&old_origin, &window).await.2["name"], "Ana");
+        assert!(desk(&old_origin, &window).await["server"].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

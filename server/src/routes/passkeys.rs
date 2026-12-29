@@ -264,6 +264,9 @@ pub async fn login_finish(
 }
 
 pub fn guess_device(ua: &str) -> String {
+    if let Some(system) = ua.strip_prefix("PeltyMail desktop (").and_then(|s| s.strip_suffix(')')) {
+        return format!("PeltyMail app on {system}");
+    }
     let ua = ua.to_lowercase();
     let os = if ua.contains("iphone") {
         "iPhone"

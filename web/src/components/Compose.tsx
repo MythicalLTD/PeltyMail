@@ -7,7 +7,7 @@ import { RichTextEditor } from '@mantine/tiptap';
 import { useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
-import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconDots, IconLock, IconPencil, IconPencilPlus, IconPaperclip, IconTemplate, IconTrash, IconUsers, IconX } from '@tabler/icons-react';
+import { IconRepeat, IconAlarm, IconArrowUp, IconCheck, IconChevronDown, IconClock, IconDots, IconLock, IconPencil, IconPencilPlus, IconPaperclip, IconTemplate, IconTrash, IconUsers, IconX } from '@tabler/icons-react';
 import { stripHtml, useTemplates } from '../hooks/automation';
 import { api, type ContactInfo, type Detail, type Identity, type SendInput } from '../lib/api';
 import { composeOrigin, enterCompose, leaveCompose, type Leave } from '../lib/composeMotion';
@@ -15,6 +15,7 @@ import { addrFull, escapeHtml, fullDate, htmlToText, humanSize } from '../lib/fo
 import { keys, useAccounts, useContacts, useIdentities, useMe, usePrefs } from '../hooks/data';
 import { buildPgpMimeEncrypted, encryptText, loadLocalKey, signAndEncrypt, signText } from '../lib/pgp';
 import { mailMerge } from '../lib/suiteExtras';
+import { useSmimeCerts } from './Smime';
 import { ListRow, Sheet, SuccessCheck, IdentityMark } from './ui';
 
 import { useLocalDirectory } from './OabSync';
@@ -121,6 +122,8 @@ function forwardBlock(m: Detail) {
     .join('<br>');
   return `<p></p><p>${header}</p><p>${escapeHtml(body).split('\n').join('<br>')}</p>`;
 }
+
+const daysLabel = (d: number) => (d === 1 ? 'a day' : d % 7 === 0 ? (d === 7 ? 'a week' : `${d / 7} weeks`) : `${d} days`);
 
 function htmlFromText(t: string) {
   return t
@@ -265,7 +268,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     if (opts.mode === 'draft')
       return { to: m.to.map(addrFull), cc: m.cc.map(addrFull), bcc: m.bcc.map(addrFull), subject: m.subject, html: m.html || htmlFromText(m.text || '') };
     const replyTarget = (m.reply_to.length ? m.reply_to : m.from ? [m.from] : []).map(addrFull);
-    if (opts.mode === 'reply') return { to: replyTarget, cc: [], bcc: [], subject: prefixed(m.subject, 'Re'), html: quoteBlock(m) };
+    if (opts.mode === 'reply') return { to: replyTarget, cc: [], bcc: [], subject: prefixed(m.subject, 'Re'), html: (opts.bodyText ? htmlFromText(opts.bodyText) : '') + quoteBlock(m) };
     if (opts.mode === 'replyAll') {
       const others = [...m.to, ...m.cc].filter((a) => !ownAddresses.has(a.address.toLowerCase())).map(addrFull);
       return { to: replyTarget, cc: others.filter((o) => !replyTarget.includes(o)), bcc: [], subject: prefixed(m.subject, 'Re'), html: quoteBlock(m) };
@@ -293,12 +296,18 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   const [mergeIds, setMergeIds] = useState<number[]>([]);
   const [mergeFilter, setMergeFilter] = useState('');
   const [customOpen, setCustomOpen] = useState(false);
+  const [remindOpen, setRemindOpen] = useState(false);
+  const [remindDays, setRemindDays] = useState<number | undefined>(r?.remind_days ?? undefined);
   const [customAt, setCustomAt] = useState(() => toLocalInput(new Date(Date.now() + 3600_000)));
   const [draftId, setDraftId] = useState<string | undefined>(r?.draft_id || (opts.mode === 'draft' ? m?.draft_id || undefined : undefined));
   const [draftState, setDraftState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [edits, setEdits] = useState(0);
-  const [encrypt, setEncrypt] = useState(false);
-  const [sign, setSign] = useState(false);
+  // an answer to a secret message stays secret
+  const wasSecret = !!r?.smime_encrypt || !!m?.smime?.encrypted;
+  const [encrypt, setEncrypt] = useState(wasSecret);
+  const [sign, setSign] = useState(wasSecret || !!r?.smime_sign);
+  const [method, setMethod] = useState<'smime' | 'pgp' | undefined>(wasSecret || r?.smime_sign ? 'smime' : undefined);
+  const { data: certs = [] } = useSmimeCerts();
   const savedVersion = useRef(0);
   const primaryTo = to[0]?.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0]?.toLowerCase() ?? '';
   const { data: features } = useQuery({
@@ -371,7 +380,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
       return;
     }
     setEdits((e) => e + 1);
-  }, [to, cc, bcc, subject, identityId, localPart, files]);
+  }, [to, cc, bcc, subject, identityId, localPart, files, encrypt]);
 
   const addFiles = async (list: File[]) => {
     const total = files.reduce((s, f) => s + f.size, 0) + list.reduce((s, f) => s + f.size, 0);
@@ -386,6 +395,13 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   };
 
   const fromAddress = identity?.wildcard ? `${localPart.trim()}@${identity.email.slice(2)}` : identity?.email;
+
+  const ownCert = certs.find((c) => c.own && !c.expired && !!fromAddress && c.emails.includes(fromAddress.toLowerCase()));
+  const pgpOn = features?.pgp !== false;
+  const smime = method === 'smime' || (method === undefined && !!ownCert);
+  const canProtect = pgpOn || smime;
+  const both = pgpOn && !!ownCert;
+  const switchMethod = () => setMethod(smime ? 'pgp' : 'smime');
 
   const buildBody = (forDraft = false): SendInput | null => {
     if (!identity) return null;
@@ -404,6 +420,9 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
       html: fullHtml,
       attachments: files.map(({ filename, content_type, data }) => ({ filename, content_type, data })),
       draft_id: draftId,
+      remind_days: forDraft ? undefined : remindDays,
+      smime_sign: smime && sign,
+      smime_encrypt: smime && encrypt,
       ...threadRef.current,
     };
   };
@@ -465,14 +484,17 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     if (identity.wildcard && !localPart.trim()) return notifications.show({ message: 'Type the address to send from.' });
     if (to.length + cc.length + bcc.length === 0) return notifications.show({ message: 'Add at least one recipient.' });
     if (at && at.getTime() < Date.now() + 60_000) return notifications.show({ message: 'Pick a time at least a minute from now.' });
-    if (encrypt && !recipientKey?.armored) {
+    if (smime && encrypt && bcc.length > 0) {
+      return notifications.show({ message: 'An encrypted message shows for whom it was encrypted. Remove the Bcc recipients first.' });
+    }
+    if (!smime && encrypt && !recipientKey?.armored) {
       return notifications.show({ message: 'No public key for the first To recipient. Save their key under Encryption, or turn Encrypt off.' });
     }
-    if ((encrypt || sign) && !loadLocalKey()) {
+    if (!smime && (encrypt || sign) && !loadLocalKey()) {
       return notifications.show({ message: 'Create a PGP key under Settings → Encryption first.' });
     }
     const body = buildBody()!;
-    if (encrypt || sign) {
+    if (!smime && (encrypt || sign)) {
       try {
         const plain = body.text;
         if (encrypt && recipientKey?.armored) {
@@ -684,21 +706,29 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
           <Menu.Item leftSection={<IconClock size={18} />} onClick={() => setCustomOpen(true)}>
             Send later…
           </Menu.Item>
+          <Menu.Item leftSection={<IconAlarm size={18} />} rightSection={remindDays ? <IconCheck size={16} /> : undefined} onClick={() => setRemindOpen(true)}>
+            Remind me if nobody replies…
+          </Menu.Item>
           <Menu.Item leftSection={<IconTemplate size={18} />} onClick={() => setTemplatesOpen(true)}>
             Templates…
           </Menu.Item>
           <Menu.Item leftSection={<IconUsers size={18} />} onClick={startMerge}>
             Mail merge…
           </Menu.Item>
-          {features?.pgp !== false && (
+          {canProtect && (
             <>
               <Menu.Divider />
               <Menu.Item leftSection={<IconPencil size={18} />} rightSection={sign ? <IconCheck size={16} /> : undefined} onClick={() => setSign((v) => !v)}>
-                Sign (PGP)
+                Sign ({smime ? 'S/MIME' : 'PGP'})
               </Menu.Item>
               <Menu.Item leftSection={<IconLock size={18} />} rightSection={encrypt ? <IconCheck size={16} /> : undefined} onClick={() => setEncrypt((v) => !v)}>
-                Encrypt (PGP)
+                Encrypt ({smime ? 'S/MIME' : 'PGP'})
               </Menu.Item>
+              {both && (
+                <Menu.Item leftSection={<IconRepeat size={18} />} onClick={switchMethod}>
+                  Use {smime ? 'PGP' : 'S/MIME'} instead
+                </Menu.Item>
+              )}
             </>
           )}
           <Menu.Divider />
@@ -888,13 +918,13 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                     </Menu.Item>
                   </Menu.Dropdown>
                 </Menu>
-                {features?.pgp !== false && (
+                {canProtect && (
                   <>
                     <button
                       type="button"
                       className="pm-compose-icon"
-                      aria-label="Sign with OpenPGP"
-                      title={loadLocalKey() ? 'Sign with your PGP key' : 'Sign (create a key under Encryption)'}
+                      aria-label={smime ? 'Sign with S/MIME' : 'Sign with OpenPGP'}
+                      title={smime ? 'Sign with your S/MIME certificate' : loadLocalKey() ? 'Sign with your PGP key' : 'Sign (create a key under Encryption)'}
                       aria-pressed={sign}
                       data-active={sign || undefined}
                       onClick={() => setSign((v) => !v)}
@@ -905,8 +935,8 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                     <button
                       type="button"
                       className="pm-compose-icon"
-                      aria-label="Encrypt with OpenPGP"
-                      title={recipientKey ? 'Encrypt for first To recipient (PGP/MIME)' : 'Encrypt (needs recipient public key)'}
+                      aria-label={smime ? 'Encrypt with S/MIME' : 'Encrypt with OpenPGP'}
+                      title={smime ? 'Encrypt with S/MIME, for all recipients' : recipientKey ? 'Encrypt for first To recipient (PGP/MIME)' : 'Encrypt (needs recipient public key)'}
                       aria-pressed={encrypt}
                       data-active={encrypt || undefined}
                       onClick={() => setEncrypt((v) => !v)}
@@ -914,6 +944,11 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                     >
                       <IconLock size={18} stroke={1.75} />
                     </button>
+                    {both && (sign || encrypt) && (
+                      <button type="button" className="pm-compose-icon" style={{ width: 'auto', padding: '0 6px', fontSize: 12 }} onClick={switchMethod} title={`Use ${smime ? 'PGP' : 'S/MIME'} instead`}>
+                        {smime ? 'S/MIME' : 'PGP'}
+                      </button>
+                    )}
                   </>
                 )}
                 <button type="button" className="pm-compose-icon" onClick={discard} aria-label="Discard draft" title="Discard draft">
@@ -927,6 +962,17 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
               </div>
 
               <div className="pm-compose-send">
+                <button
+                  type="button"
+                  className="pm-compose-icon"
+                  style={remindDays ? { color: 'var(--pm-accent)' } : undefined}
+                  aria-label="Remind me if nobody replies"
+                  aria-pressed={!!remindDays}
+                  title={remindDays ? `Reminder after ${daysLabel(remindDays)} without a reply` : 'Remind me if nobody replies'}
+                  onClick={() => setRemindOpen(true)}
+                >
+                  <IconAlarm size={18} stroke={1.75} />
+                </button>
                 <Menu position="top-end" width={260}>
                   <Menu.Target>
                     <button type="button" className="pm-compose-icon" aria-label="Schedule send" title="Schedule send">
@@ -983,6 +1029,22 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
             Schedule
           </Button>
         </Stack>
+      </Sheet>
+      <Sheet opened={remindOpen} onClose={() => setRemindOpen(false)} title="Remind me if nobody replies" size="auto" width={420}>
+        <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
+          {[undefined, 1, 3, 7, 14].map((d) => (
+            <ListRow
+              key={d ?? 0}
+              title={d ? `After ${daysLabel(d)}` : 'No reminder'}
+              chevron={false}
+              right={remindDays === d ? <IconCheck size={18} color="var(--pm-accent)" /> : undefined}
+              onClick={() => {
+                setRemindDays(d);
+                setRemindOpen(false);
+              }}
+            />
+          ))}
+        </div>
       </Sheet>
       <Sheet opened={templatesOpen} onClose={() => setTemplatesOpen(false)} title="Templates" size="auto" width={420}>
         <Stack>

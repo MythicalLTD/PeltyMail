@@ -346,6 +346,8 @@ export interface Detail extends Summary {
   disposition_notification_to?: string | null;
   mdn_status?: string | null;
   is_read_receipt?: boolean;
+  /** signed or encrypted with S/MIME; the rest is already decrypted */
+  smime?: SmimeInfo;
 }
 
 export interface InviteAttendee {
@@ -386,6 +388,18 @@ export interface SnoozedItem {
   subject: string;
   sender: string;
   wake_at: number;
+}
+
+/** A sent message still waiting for an answer. */
+export interface Followup {
+  id: number;
+  account_id: number;
+  message_id: string;
+  subject: string;
+  recipients: string;
+  sent_at: number;
+  due_at: number;
+  reminded: boolean;
 }
 
 export interface ContactInfo {
@@ -459,6 +473,37 @@ export interface SendInput {
   mime_content_type?: string;
   /** PGP/MIME body matching mime_content_type */
   mime_body?: string;
+  /** remind me when nobody answered after this many days */
+  remind_days?: number;
+  smime_sign?: boolean;
+  smime_encrypt?: boolean;
+}
+
+export interface SmimeCert {
+  id: number;
+  /** we have the private key */
+  own: boolean;
+  name: string;
+  emails: string[];
+  issuer: string;
+  not_after: number;
+  expired: boolean;
+  can_encrypt: boolean;
+  fingerprint: string;
+}
+
+export interface SmimeInfo {
+  encrypted: boolean;
+  /** why it could not be decrypted */
+  error: string | null;
+  signature: {
+    verdict: 'valid' | 'unknown_issuer' | 'other_signer' | 'changed' | 'unsupported';
+    name: string;
+    email: string;
+    issuer: string;
+    fingerprint: string;
+    expired: boolean;
+  } | null;
 }
 
 export type MailAction = 'read' | 'unread' | 'flag' | 'unflag' | 'move' | 'delete' | 'archive' | 'spam';

@@ -58,12 +58,13 @@ export function LinkMailboxButtons({ returnTo }: { returnTo?: string }) {
 
 /** Single sign-on buttons on the login screen. */
 export function LoginProviderButtons() {
+  const location = useLocation();
   const { data } = useOAuthProviders();
   if (!data?.login.length) return null;
   return (
     <Stack gap={10}>
       {data.login.map((p) => (
-        <Button key={p.id} variant="default" size="lg" h={56} fullWidth leftSection={<ProviderIcon id={p.id} size={22} />} onClick={() => oauthStart(p.id, 'login')}>
+        <Button key={p.id} variant="default" size="lg" h={56} fullWidth leftSection={<ProviderIcon id={p.id} size={22} />} onClick={() => oauthStart(p.id, 'login', location.pathname === '/connect-app' ? location.pathname + location.search : undefined)}>
           Continue with {p.name}
         </Button>
       ))}

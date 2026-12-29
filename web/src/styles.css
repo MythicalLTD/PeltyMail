@@ -3601,6 +3601,7 @@ html[data-glass='on'] .mantine-Button-root[data-variant='default'] {
 /* switches: Apple green-ish via system blue for Mail */
 .mantine-Switch-track {
   border: 0 !important;
+  background: rgba(120, 120, 128, 0.36) !important;
 }
 .mantine-Switch-input:checked + .mantine-Switch-track {
   background: var(--pm-nav-icon) !important;

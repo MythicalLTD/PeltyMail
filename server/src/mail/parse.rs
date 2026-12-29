@@ -112,6 +112,9 @@ pub struct Detail {
     /// True when this message *is* a disposition-notification report (a receipt).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_read_receipt: bool,
+    /// Whether it was signed or encrypted with S/MIME. Everything else here is already decrypted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smime: Option<crate::smime::Info>,
 }
 
 pub struct Flags {
@@ -234,6 +237,11 @@ fn has_attachments(msg: &Message<'_>) -> bool {
     let mut count = 0usize;
     let mut non_inline = false;
     for p in msg.attachments() {
+        // an S/MIME signature or envelope is no file someone attached
+        if p.content_type().and_then(|c| c.subtype()).is_some_and(|s| s.to_ascii_lowercase().contains("pkcs7-")) {
+            count += 1;
+            continue;
+        }
         count += 1;
         if !is_inline(&p) {
             non_inline = true;
@@ -389,7 +397,7 @@ pub fn summary(input: SummaryInput<'_>, identities: &[identity_entity::Model]) -
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let mut headers = HashMap::new();
-    for name in ["List-Id", "List-Unsubscribe", "X-Mailer", "Precedence", "Auto-Submitted"] {
+    for name in ["List-Id", "List-Unsubscribe", "X-Mailer", "Precedence", "Auto-Submitted", "In-Reply-To", "References"] {
         if let Some(v) = raw_header_values(input.raw_header, name)
             .into_iter()
             .next()
@@ -551,6 +559,7 @@ pub fn detail(
         disposition_notification_to,
         mdn_status: None,
         is_read_receipt,
+        smime: None,
         summary,
     })
 }

@@ -1,3 +1,4 @@
+import { appServer } from '../lib/desktop';
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { ActionIcon, Button, Code, CopyButton, FileButton, Group, MultiSelect, SegmentedControl, Select, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
 import { modals } from '@mantine/modals';
@@ -683,7 +684,7 @@ export function ApiKeysPage({ Page }: { Page: PageComp }) {
   const [shown, setShown] = useState<string | null>(null);
   const [chatgptKey, setChatgptKey] = useState<string | null>(null);
   const [chatgptBusy, setChatgptBusy] = useState(false);
-  const origin = window.location.origin;
+  const origin = appServer ?? window.location.origin;
   const openapiUrl = `${origin}/api/v1/openapi.json`;
   const mcpUrl = `${origin}/api/v1/mcp`;
 

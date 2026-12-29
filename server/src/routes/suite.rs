@@ -1751,6 +1751,9 @@ pub async fn maybe_vacation_reply(
         draft_id: None,
         mime_content_type: None,
         mime_body: None,
+        remind_days: None,
+        smime_sign: false,
+        smime_encrypt: false,
     };
     let _ = crate::outbox::deliver(state, acc.user_id, &input).await;
     Ok(())

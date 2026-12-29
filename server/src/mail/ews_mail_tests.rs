@@ -116,6 +116,47 @@ async fn exchange_mail_route_round_trip() {
     .await
     .unwrap();
     assert_eq!(sent.0["from"], user.email);
+    // "remind me if nobody replies"
+    let ask = async |days: u16| {
+        let input = json!({"identity_id": ident.id, "bcc": ["Blind <blind@example.org>"], "subject": "Lunch?", "text": "x", "remind_days": days});
+        let _ = compose::send(State(state.clone()), auth(), Json(serde_json::from_value(input).unwrap())).await.unwrap();
+        crate::entities::Followup::find().all(&state.db).await.unwrap().pop()
+    };
+    let f = ask(3).await.unwrap();
+    assert_eq!(f.due_at - f.sent_at, 3 * 86_400);
+    assert_eq!(state.cipher.open(&f.recipients).unwrap(), "Bcc: Blind <blind@example.org>");
+    let reply = |from: &str, extra: &str| {
+        let head = format!("From: {from}\r\nSubject: Re: Lunch?\r\nMessage-ID: <r@x>\r\nIn-Reply-To: <{}>\r\n{extra}\r\n", f.message_id);
+        super::super::parse::summary(
+            super::super::parse::SummaryInput { uid: 1, raw_header: head.as_bytes(), flags: Flags { seen: false, flagged: false, answered: false, draft: false }, size: 1, internal_date: None, text_part: None },
+            std::slice::from_ref(&ident),
+        )
+    };
+    let waiting = async || crate::entities::Followup::find().all(&state.db).await.unwrap().len();
+    crate::followup::check(&state, &acc, &[reply("alice@example.org", ""), reply("bo@x.test", "Auto-Submitted: auto-replied\r\n")]).await.unwrap();
+    assert_eq!(waiting().await, 1);
+    crate::followup::check(&state, &acc, &[reply("bo@x.test", "")]).await.unwrap();
+    assert_eq!(waiting().await, 0);
+    // nobody answers: one reminder, and it stays in the list
+    let f = ask(1).await.unwrap();
+    let mut am = f.into_active_model();
+    am.due_at = Set(1);
+    am.update(&state.db).await.unwrap();
+    let mut told = state.push.apps.subscribe(user.id, 0).live;
+    crate::followup::run_due(&state).await.unwrap();
+    crate::followup::run_due(&state).await.unwrap();
+    assert!(told.try_recv().unwrap().1.contains("No reply yet") && told.try_recv().is_err());
+    assert_eq!(waiting().await, 1);
+    // a few words typed into a notification
+    crate::outbox::quick_reply(&state, user.id, acc.id, "INBOX", uid, " Sure <3\nAna ").await.unwrap();
+    let row = crate::entities::Outbox::find().one(&state.db).await.unwrap().unwrap();
+    let reply = crate::outbox::payload(&state, &row).unwrap();
+    assert_eq!((reply.to, reply.subject.as_str()), (vec!["from@example.org".to_string()], "Re: Hello"));
+    assert!(reply.text.starts_with("Sure <3\nAna\n\nOn ") && reply.text.contains("from@example.org wrote:\n> Test message"), "{}", reply.text);
+    assert!(reply.html.unwrap().starts_with("<p>Sure &lt;3<br>Ana</p>"));
+    assert_eq!(reply.reply.unwrap().uid, uid);
+    assert!(crate::outbox::quick_reply(&state, user.id + 1, acc.id, "INBOX", uid, "x").await.is_err());
+    assert!(crate::outbox::quick_reply(&state, user.id, acc.id, "INBOX", uid, "  ").await.is_err());
     User::delete_by_id(user.id).exec(&state.db).await.unwrap();
     assert!(matches!(
         resolve(&state.db, acc.id, &[uid]).await,
@@ -152,6 +193,7 @@ pub(crate) async fn setup(url: String) -> (AppState, user::Model, account::Model
         limiter: Default::default(),
         updater: Default::default(),
         desktop: None,
+        remote: Default::default(),
     });
     let user = user::ActiveModel {
         email: Set("alice@example.org".into()),
@@ -393,4 +435,80 @@ async fn exchange_drafts_threads_search_oof_and_new_mail() {
     check_new(&state, &acc, &mut None).await.unwrap();
     assert_eq!(ex.lock().unwrap().moved.len(), 1);
     server.abort();
+}
+
+// Certificates through the real routes and the real way messages are built.
+#[tokio::test]
+async fn smime_from_import_to_reading() {
+    use crate::{routes::smime, smime::{Verdict, tests::{openssl, person}}};
+    if std::process::Command::new("openssl").arg("version").output().is_err() {
+        eprintln!("no openssl program, skipped");
+        return;
+    }
+    let (state, user, _, ident) = setup("http://127.0.0.1:1/ews".into()).await;
+    let auth = || auth_of(&user);
+    let me = ident.email.split('@').next().unwrap().to_string();
+    let dir = std::env::temp_dir().join(format!("pm-smime-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    openssl(&dir, "req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 -subj /CN=Test-CA");
+    person(&dir, "bo", "rsa:2048");
+    person(&dir, "me", "rsa:2048");
+    // for the address of the account
+    std::fs::write(dir.join("me.ext"), format!("subjectAltName=email:{}\n", ident.email)).unwrap();
+    openssl(&dir, "x509 -req -in me.csr -CA ca.pem -CAkey ca.key -days 30 -extfile me.ext -out me.pem");
+    openssl(&dir, "pkcs12 -export -inkey me.key -in me.pem -certfile ca.pem -passout pass:secret -out me.p12");
+    let input = |v: serde_json::Value| -> crate::outbox::SendInput {
+        let mut all = json!({"identity_id": ident.id, "to": ["Bo <Bo@example.test>"], "subject": "Plan", "text": "Secret words",
+            "html": "<p>Secret words</p>", "attachments": [{"filename": "a.txt", "content_type": "text/plain", "data": STANDARD.encode("in the file")}]});
+        all.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        serde_json::from_value(all).unwrap()
+    };
+    let build = async |v: serde_json::Value, draft: bool| crate::outbox::build(&state, user.id, &input(v), draft).await.map(|b| b.message.formatted());
+    let failed = |r: crate::error::AppResult<Vec<u8>>| r.err().unwrap().to_string();
+    let import = async |file: &str, password: &str| {
+        let body = json!({"data": STANDARD.encode(std::fs::read(dir.join(file)).unwrap()), "password": password});
+        smime::import(State(state.clone()), auth(), Json(serde_json::from_value(body).unwrap())).await
+    };
+    let read = async |raw: Vec<u8>| {
+        let (raw, info) = smime::open(&state, user.id, raw, None).await.unwrap();
+        let flags = super::super::parse::Flags { seen: true, flagged: false, answered: false, draft: false };
+        (super::super::parse::detail(1, &raw, flags, None, std::slice::from_ref(&ident)).unwrap(), info)
+    };
+
+    assert!(failed(build(json!({"smime_sign": true}), false).await).contains("no valid S/MIME certificate"));
+    assert!(import("me.p12", "nope").await.is_err());
+    assert_eq!(import("me.p12", "secret").await.unwrap().0["own"], true);
+    let stored = crate::entities::SmimeCert::find().one(&state.db).await.unwrap().unwrap();
+    assert!(stored.private_key.unwrap().starts_with("v1:"));
+
+    // signed: everything is still there, and the signature is no attachment
+    let (m, info) = read(build(json!({"smime_sign": true}), false).await.unwrap()).await;
+    assert_eq!(info.unwrap().signature.unwrap().verdict, Verdict::Valid);
+    assert_eq!((m.attachments.len(), m.attachments[0].filename.as_str(), m.summary.subject.as_str()), (1, "a.txt", "Plan"));
+    assert!(m.html.unwrap().contains("Secret words"), "{me}");
+
+    // encrypted: only with the certificates of everyone
+    let e = failed(build(json!({"smime_encrypt": true}), false).await);
+    assert!(e.contains("bo@example.test"), "{e}");
+    assert_eq!(import("bo.pem", "").await.unwrap().0["own"], false);
+    assert!(failed(build(json!({"smime_encrypt": true, "bcc": ["x@example.test"]}), false).await).contains("Bcc"));
+    let raw = build(json!({"smime_encrypt": true, "smime_sign": true}), false).await.unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("a.txt"));
+    std::fs::write(dir.join("m"), &raw).unwrap();
+    openssl(&dir, "cms -decrypt -in m -recip bo.pem -inkey bo.key -out inner");
+    openssl(&dir, "cms -verify -in inner -CAfile ca.pem -out plain");
+    assert!(std::fs::read_to_string(dir.join("plain")).unwrap().contains("a.txt"));
+    let (m, info) = read(raw).await;
+    let info = info.unwrap();
+    assert!(info.encrypted && info.signature.unwrap().verdict == Verdict::Valid && m.attachments.len() == 1);
+
+    // a draft is for our eyes only, and may have unfinished recipients
+    let raw = build(json!({"smime_encrypt": true, "smime_sign": true, "to": ["nobody@example.test"]}), true).await.unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("a.txt"));
+    let (m, info) = read(raw).await;
+    assert!(info.unwrap().encrypted && m.attachments.len() == 1);
+
+    let list = smime::list(State(state.clone()), auth()).await.unwrap().0;
+    assert_eq!(list.len(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

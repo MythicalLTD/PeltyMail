@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::accounts::owned_account;
 use crate::{
     auth::AuthUser,
-    entities::{Contact, ContactSource, Outbox, Snooze, account, contact, outbox, snooze},
+    entities::{Followup, followup, Contact, ContactSource, Outbox, Snooze, account, contact, outbox, snooze},
     error::{AppError, AppResult},
     outbox::{self as ob, SendInput},
     state::AppState,
@@ -439,6 +439,23 @@ pub async fn send(
     }
 }
 
+#[derive(Deserialize)]
+pub struct QuickReply {
+    folder: String,
+    text: String,
+}
+
+/// Answers the sender with plain words, as typed into a notification.
+pub async fn quick_reply(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path((id, uid)): Path<(i32, u32)>,
+    Json(input): Json<QuickReply>,
+) -> AppResult<Json<Value>> {
+    ob::quick_reply(&state, user.id, id, &input.folder, uid, &input.text).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 // ------------------------------------------------------------------ outbox
 
 #[derive(Serialize)]
@@ -753,6 +770,56 @@ pub async fn list_snoozed(
             })
             .collect::<AppResult<Vec<_>>>()?,
     ))
+}
+
+#[derive(Serialize)]
+pub struct FollowupOut {
+    id: i32,
+    account_id: i32,
+    message_id: String,
+    subject: String,
+    recipients: String,
+    sent_at: i64,
+    due_at: i64,
+    reminded: bool,
+}
+
+/// Sent messages still waiting for an answer.
+pub async fn list_followups(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+) -> AppResult<Json<Vec<FollowupOut>>> {
+    let rows = Followup::find()
+        .filter(followup::Column::UserId.eq(user.id))
+        .order_by_asc(followup::Column::DueAt)
+        .all(&state.db)
+        .await?;
+    let out = rows.into_iter().map(|f| {
+        Ok(FollowupOut {
+            id: f.id,
+            account_id: f.account_id,
+            message_id: format!("<{}>", f.message_id),
+            subject: state.cipher.open(&f.subject)?,
+            recipients: state.cipher.open(&f.recipients)?,
+            sent_at: f.sent_at,
+            due_at: f.due_at,
+            reminded: f.reminded,
+        })
+    });
+    Ok(Json(out.collect::<AppResult<Vec<_>>>()?))
+}
+
+pub async fn delete_followup(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Path(id): Path<i32>,
+) -> AppResult<Json<Value>> {
+    Followup::delete_many()
+        .filter(followup::Column::Id.eq(id))
+        .filter(followup::Column::UserId.eq(user.id))
+        .exec(&state.db)
+        .await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 /// Brings a snoozed message back right now.

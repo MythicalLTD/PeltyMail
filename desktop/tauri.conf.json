@@ -11,7 +11,10 @@
       "capabilities": [{ "identifier": "lock", "windows": ["lock"], "permissions": ["allow-unlock", "allow-erase"] }]
     }
   },
-  "plugins": { "deep-link": { "desktop": { "schemes": ["mailto"] } } },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["mailto"] } },
+    "updater": { "pubkey": "", "endpoints": [], "requireSignedVersion": true, "windows": { "installMode": "passive" } }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

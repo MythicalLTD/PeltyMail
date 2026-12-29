@@ -14,6 +14,7 @@ use web_push_native::{
 use crate::{
     config::Config,
     entities::{PushSubscription, push_subscription},
+    notices::Msg,
     state::set_setting,
 };
 
@@ -22,8 +23,10 @@ pub struct Push {
     pub public_key: String,
     subject: String,
     http: reqwest::Client,
-    /// Shows notifications directly when we run inside the desktop app.
-    pub native: Option<crate::desktop::Native>,
+    /// Set inside the desktop app, which shows notifications itself.
+    pub native: Option<crate::notices::Sender>,
+    /// Desktop apps connected to this server show their notifications themselves.
+    pub apps: crate::events::Notices,
 }
 
 impl Push {
@@ -66,7 +69,24 @@ impl Push {
                 .timeout(std::time::Duration::from_secs(15))
                 .build()?,
             native: None,
+            apps: Default::default(),
         })
+    }
+
+    /// Only inside the desktop app.
+    pub fn tell(&self, msg: Msg) {
+        if let Some(native) = &self.native {
+            let _ = native.send(msg);
+        }
+    }
+
+    /// Only to desktop apps. They make one summary of many, a phone would show each.
+    pub fn notify_apps(&self, user_id: i32, payload: &Value) {
+        if self.native.is_some() {
+            self.tell(Msg::Show(payload.clone()));
+        } else {
+            self.apps.send(user_id, payload.clone());
+        }
     }
 
     /// Sends `payload` to every device the user has registered. Dead subscriptions are removed.
@@ -77,8 +97,10 @@ impl Push {
         payload: &Value,
     ) -> usize {
         if let Some(native) = &self.native {
-            return crate::desktop::notify(native.as_ref(), db, payload).await;
+            let on = crate::desktop::notifications_on(db).await;
+            return (on && native.send(Msg::Show(payload.clone())).is_ok()) as usize;
         }
+        let mut delivered = self.apps.send(user_id, payload.clone());
         let subs = match PushSubscription::find()
             .filter(push_subscription::Column::UserId.eq(user_id))
             .all(db)
@@ -87,11 +109,10 @@ impl Push {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("cannot load push subscriptions: {e}");
-                return 0;
+                return delivered;
             }
         };
         let body = payload.to_string();
-        let mut delivered = 0;
         for sub in subs {
             match self.send_one(&sub, &body).await {
                 Ok(true) => delivered += 1,
@@ -163,6 +184,7 @@ mod tests {
             subject: "mailto:admin@example.com".into(),
             http: crate::http::client(),
             native: None,
+            apps: Default::default(),
         };
         // the "browser" side
         let ua_secret = SecretKey::from_slice(&rand::random::<[u8; 32]>()).unwrap();

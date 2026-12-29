@@ -34,6 +34,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       build_version: ${{ steps.meta.outputs.build_version }}
+      desktop_version: ${{ steps.meta.outputs.desktop_version }}
       tag: ${{ steps.meta.outputs.tag }}
       nightly: ${{ steps.meta.outputs.nightly }}
       skip: ${{ steps.meta.outputs.skip }}
@@ -49,6 +50,7 @@ jobs:
             {
               echo "version=$version"
               echo "build_version=$version"
+              echo "desktop_version=$version"
               echo "tag=$GITHUB_REF_NAME"
               echo "nightly=false"
               echo "skip=false"
@@ -58,6 +60,8 @@ jobs:
           {
             echo "version=nightly"
             echo "build_version=$cargo_version-nightly.$(date -u +%Y%m%d)"
+            # with the time: apps only update to a higher version, also twice on one day
+            echo "desktop_version=$cargo_version-nightly.$(date -u +%Y%m%d%H%M)"
             echo "tag=nightly"
             echo "nightly=true"
           } >> "$GITHUB_OUTPUT"
@@ -470,6 +474,9 @@ jobs:
     needs: [prepare]
     if: needs.prepare.outputs.skip != 'true'
     uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ needs.prepare.outputs.desktop_version }}
+      channel: ${{ needs.prepare.outputs.nightly == 'true' && 'nightly' || 'stable' }}
     secrets: inherit
 
   # On its own, so that a problem with an installer never holds back a server release.
@@ -481,11 +488,27 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
       - uses: actions/download-artifact@v8
         with:
           pattern: desktop-*
           path: out
           merge-multiple: true
+      # Lets installed apps update themselves. The key is only used here, not while building.
+      - name: Sign updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY }}
+          VERSION: ${{ needs.prepare.outputs.desktop_version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if [[ -z "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            echo "::warning::DESKTOP_UPDATE_KEY secret is not set; installed apps will not see this version."
+            exit 0
+          fi
+          ./scripts/desktop-update-manifest.sh out "$VERSION" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -493,8 +516,11 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           cd out
+          # last, so that no app hears of files that are not there yet
+          if [[ -f desktop-latest.json ]]; then mv desktop-latest.json ..; fi
           sha256sum * > SHA256SUMS-desktop.txt
           gh release upload "$TAG" * --clobber
+          if [[ -f ../desktop-latest.json ]]; then gh release upload "$TAG" ../desktop-latest.json --clobber; fi
 
   # Like desktop-release on its own: neither a macOS / Windows installer nor the other
   # architecture holds it back.

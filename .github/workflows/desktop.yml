@@ -5,6 +5,14 @@ name: Desktop app
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      # What the app updates itself from; a run by hand makes a build that does not.
+      version:
+        type: string
+        default: ""
+      channel:
+        type: string
+        default: dev
 
 permissions:
   contents: read
@@ -61,6 +69,8 @@ jobs:
         working-directory: desktop
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          PELTYMAIL_BUILD_VERSION: ${{ inputs.version }}
+          PELTYMAIL_BUILD_CHANNEL: ${{ inputs.channel || 'dev' }}
           # App ids for "Continue with Gmail / Outlook"; without them those buttons are hidden.
           PELTYMAIL_DESKTOP_GOOGLE_CLIENT_ID: ${{ secrets.DESKTOP_GOOGLE_CLIENT_ID }}
           PELTYMAIL_DESKTOP_GOOGLE_CLIENT_SECRET: ${{ secrets.DESKTOP_GOOGLE_CLIENT_SECRET }}
@@ -73,6 +83,11 @@ jobs:
           cd "desktop/target/${{ matrix.target }}/release/bundle"
           find . -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
             -exec cp {} "$GITHUB_WORKSPACE/out/" \;
+          # what installed Mac apps download to update; named like the .dmg
+          for dmg in dmg/*.dmg; do
+            [[ -f "$dmg" ]] || continue
+            COPYFILE_DISABLE=1 tar -czf "$GITHUB_WORKSPACE/out/$(basename "$dmg" .dmg).app.tar.gz" -C macos PeltyMail.app
+          done
           ls -l "$GITHUB_WORKSPACE/out"
       - uses: actions/upload-artifact@v7
         with:

@@ -74,7 +74,8 @@ pub async fn invite_ics(
     Query(q): Query<FolderQ>,
 ) -> AppResult<Response> {
     let acc = owned_account(&state, user.id, id).await?;
-    let (raw, _, _) = load_raw(&state, &acc, q.folder.as_deref().unwrap_or("INBOX"), uid).await?;
+    let (raw, _, date) = load_raw(&state, &acc, q.folder.as_deref().unwrap_or("INBOX"), uid).await?;
+    let (raw, _) = super::smime::open(&state, user.id, raw, date).await?;
     let inv = calendar::from_message(&raw).ok_or(AppError::NotFound)?;
     Ok(download(
         inv.ics().into_bytes(),
@@ -115,13 +116,14 @@ pub async fn rsvp(
     };
     let acc = owned_account(&state, user.id, id).await?;
     let identities = account_identities(&state, acc.id).await?;
-    let (raw, _, _) = load_raw(
+    let (raw, _, date) = load_raw(
         &state,
         &acc,
         input.folder.as_deref().unwrap_or("INBOX"),
         uid,
     )
     .await?;
+    let (raw, _) = super::smime::open(&state, user.id, raw, date).await?;
 
     let inv = calendar::from_message(&raw)
         .ok_or_else(|| AppError::BadRequest("this message has no invitation".into()))?;
@@ -184,6 +186,9 @@ pub async fn rsvp(
         draft_id: None,
         mime_content_type: None,
         mime_body: None,
+        remind_days: None,
+        smime_sign: false,
+        smime_encrypt: false,
     };
     outbox::deliver(&state, user.id, &input).await?;
     state
@@ -311,6 +316,9 @@ pub async fn mdn(
         draft_id: None,
         mime_content_type: None,
         mime_body: None,
+        remind_days: None,
+        smime_sign: false,
+        smime_encrypt: false,
     };
     outbox::deliver(&state, user.id, &send).await?;
     state.set_setting(&key, "sent").await?;

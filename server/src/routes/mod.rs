@@ -18,6 +18,7 @@ pub mod oab;
 pub mod oauth;
 pub mod passkeys;
 pub mod push;
+pub mod smime;
 pub mod suite;
 pub mod tasks;
 pub mod transfer;
@@ -69,6 +70,8 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", post(auth::login))
         .route("/auth/register", post(auth::register))
         .route("/auth/logout", post(auth::logout))
+        .route("/auth/app", post(auth::app_allow))
+        .route("/auth/app/token", post(auth::app_token))
         .route("/auth/me", get(auth::me).put(auth::update_profile))
         .route("/auth/invite/{token}", get(auth::invite_preview))
         .route("/auth/invite/{token}/accept", post(auth::invite_accept))
@@ -130,6 +133,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/accounts/{id}/actions", post(mail::action))
         .route("/accounts/{id}/messages/{uid}/thread", get(mail::thread))
+        .route("/accounts/{id}/messages/{uid}/reply", post(compose::quick_reply))
         .route("/accounts/{id}/snooze", post(mail::snooze))
         .route("/unified", get(mail::unified))
         .route("/sync", get(mail::sync_status))
@@ -156,6 +160,8 @@ pub fn router(state: AppState) -> Router {
             put(compose::update_contact).delete(compose::delete_contact),
         )
         .route("/snoozed", get(compose::list_snoozed))
+        .route("/followups", get(compose::list_followups))
+        .route("/followups/{id}", delete(compose::delete_followup))
         .route(
             "/accounts/{id}/messages/{uid}/invite.ics",
             get(transfer::invite_ics),
@@ -231,6 +237,8 @@ pub fn router(state: AppState) -> Router {
         .route("/push/devices/{id}", delete(push::delete_device))
         .route("/push/test", post(push::test))
         .route("/events", get(events::stream))
+        .route("/events/notices", get(events::notices))
+        .route("/events/notices/check", post(events::still_new))
         // suite: calendar, search, labels, vacation, pgp, ai, team
         .route("/features", get(suite::features))
         .route(
@@ -302,6 +310,9 @@ pub fn router(state: AppState) -> Router {
             "/pgp/keys",
             get(suite::list_pgp_keys).put(suite::put_pgp_key),
         )
+        .route("/smime/certs", get(smime::list).post(smime::import))
+        .route("/smime/certs/{id}", delete(smime::remove))
+        .route("/smime/trust", post(smime::trust))
         .route("/pgp/keys/lookup", get(suite::lookup_pgp_key))
         .route("/pgp/keys/{id}", delete(suite::delete_pgp_key))
         .route("/ai/settings", get(suite::get_ai_settings))

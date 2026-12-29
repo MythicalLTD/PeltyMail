@@ -7,12 +7,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { AccountForm } from '../components/AccountForm';
 import { Logo } from '../components/Logo';
 import { PinForm } from '../components/DesktopSettings';
+import { ServerForm } from '../components/ServerConnect';
+import { Sheet } from '../components/ui';
 import { Welcome } from '../components/Welcome';
 import { IosInstallSteps, usePushState } from '../components/PushCard';
 import { keys, useAccounts, useMe } from '../hooks/data';
 import { api } from '../lib/api';
 import { useAppName } from '../lib/brand';
-import { isDesktopApp } from '../lib/desktop';
+import { isDesktopApp, isLocalApp } from '../lib/desktop';
 import { enablePush } from '../lib/push';
 
 type StepId = 'hello' | 'mailbox' | 'domain' | 'notify' | 'pin';
@@ -57,6 +59,7 @@ export function Onboarding() {
 
   const [accountId, setAccountId] = useState<number | null>(params.get('account') ? Number(params.get('account')) : null);
   const [step, setStep] = useState<StepId>(Number(params.get('step')) ? 'domain' : params.get('account') || params.get('oauth_error') ? 'mailbox' : 'hello');
+  const [server, setServer] = useState(false);
   const [enabling, setEnabling] = useState(false);
   const [savingCatchAll, setSavingCatchAll] = useState(false);
   const qc = useQueryClient();
@@ -141,7 +144,14 @@ export function Onboarding() {
   };
 
   if (step === 'hello') {
-    return <Welcome name={me?.name?.split(' ')[0]} onStart={() => setStep('mailbox')} />;
+    return (
+      <>
+        <Welcome name={me?.name?.split(' ')[0]} onStart={() => setStep('mailbox')} onServer={isLocalApp ? () => setServer(true) : undefined} />
+        <Sheet opened={server} onClose={() => setServer(false)} title="Connect to a server">
+          <ServerForm />
+        </Sheet>
+      </>
+    );
   }
 
   return (

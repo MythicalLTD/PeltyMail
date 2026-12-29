@@ -9,7 +9,10 @@ use futures::TryStreamExt;
 use lettre::{
     Address, Message,
     address::Envelope,
-    message::{Attachment as LAttachment, Mailbox, MultiPart, SinglePart, header::ContentType},
+    message::{
+        Attachment as LAttachment, Body, Mailbox, MultiPart, SinglePart,
+        header::{ContentDisposition, ContentTransferEncoding, ContentType},
+    },
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter,
@@ -29,6 +32,7 @@ use crate::{
         imap::{self, quote},
         smtp,
     },
+    routes::smime,
     state::AppState,
 };
 
@@ -79,6 +83,18 @@ pub struct SendInput {
     /// PGP/MIME: body bytes matching `mime_content_type` (multipart parts).
     #[serde(default)]
     pub mime_body: Option<String>,
+    /// Remind the sender when nobody answered after this many days.
+    #[serde(default)]
+    pub remind_days: Option<u16>,
+    #[serde(default)]
+    pub smime_sign: bool,
+    #[serde(default)]
+    pub smime_encrypt: bool,
+}
+
+enum Part {
+    Single(SinglePart),
+    Multi(MultiPart),
 }
 
 pub struct Built {
@@ -235,6 +251,9 @@ pub async fn build(
         // PGP/MIME (or other client-built MIME): Content-Type carries the boundary.
         let parsed = ContentType::parse(ct)
             .map_err(|e| AppError::bad(format!("invalid mime_content_type: {e}")))?;
+        if input.smime_sign || input.smime_encrypt {
+            return Err(AppError::bad("use either PGP or S/MIME, not both"));
+        }
         b.singlepart(
             SinglePart::builder()
                 .header(parsed)
@@ -246,11 +265,11 @@ pub async fn build(
             Some(html) => MultiPart::alternative_plain_html(input.text.clone(), html.to_string()),
             None => MultiPart::mixed().singlepart(SinglePart::plain(input.text.clone())),
         };
-        if input.attachments.is_empty() {
+        let part = if input.attachments.is_empty() {
             if has_html {
-                b.multipart(body_part())
+                Part::Multi(body_part())
             } else {
-                b.singlepart(SinglePart::plain(input.text.clone()))
+                Part::Single(SinglePart::plain(input.text.clone()))
             }
         } else {
             let mut mixed = MultiPart::mixed().multipart(body_part());
@@ -267,7 +286,47 @@ pub async fn build(
                     .unwrap_or_else(|| ContentType::parse("application/octet-stream").unwrap());
                 mixed = mixed.singlepart(LAttachment::new(a.filename.clone()).body(data, ct));
             }
-            b.multipart(mixed)
+            Part::Multi(mixed)
+        };
+        if input.smime_encrypt || (input.smime_sign && !draft) {
+            if input.smime_encrypt && !draft && input.bcc.iter().any(|t| !t.trim().is_empty()) {
+                return Err(AppError::bad(
+                    "An encrypted message shows for whom it was encrypted, so it cannot have Bcc recipients",
+                ));
+            }
+            let mut to = vec![];
+            if !draft {
+                for t in input.to.iter().chain(&input.cc).filter(|t| !t.trim().is_empty()) {
+                    to.push(parse_mailbox(t)?.email.to_string());
+                }
+            }
+            let entity = match &part {
+                Part::Single(p) => p.formatted(),
+                Part::Multi(p) => p.formatted(),
+            };
+            let how = smime::Protect {
+                from: &from_addr,
+                to: smime::bare(to.into_iter()),
+                sign: input.smime_sign,
+                encrypt: input.smime_encrypt,
+                draft,
+            };
+            let done = smime::protect(state, user_id, entity, how).await?;
+            let ct = ContentType::parse(&done.content_type).map_err(|e| AppError::Internal(e.into()))?;
+            let single = SinglePart::builder().header(ct);
+            if input.smime_encrypt {
+                let body = Body::new_with_encoding(done.body, ContentTransferEncoding::Base64)
+                    .map_err(|_| AppError::bad("cannot build message"))?;
+                b.singlepart(single.header(ContentDisposition::attachment("smime.p7m")).body(body))
+            } else {
+                // exactly these bytes were signed
+                b.singlepart(single.body(Body::dangerous_pre_encoded(done.body, ContentTransferEncoding::SevenBit)))
+            }
+        } else {
+            match part {
+                Part::Single(p) => b.singlepart(p),
+                Part::Multi(p) => b.multipart(p),
+            }
         }
     }
     .map_err(|e| AppError::bad(format!("cannot build message: {e}")))?;
@@ -275,6 +334,119 @@ pub async fn build(
         account: acc,
         message,
         from: from_addr,
+    })
+}
+
+/// Answers a message with a few words, the way the composer would. Goes through the outbox, so
+/// a failure is reported and the text is kept.
+pub async fn quick_reply(
+    state: &AppState,
+    user_id: i32,
+    account_id: i32,
+    folder: &str,
+    uid: u32,
+    text: &str,
+) -> AppResult<()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(AppError::bad("the reply is empty"));
+    }
+    let access = crate::routes::accounts::accessible_account(state, user_id, account_id).await?;
+    access.require_send()?;
+    let acc = access.account;
+    let identities = Identity::find().filter(identity::Column::AccountId.eq(acc.id)).all(&state.db).await?;
+    let (raw, flags, date) = crate::routes::mail::load_raw(state, &acc, folder, uid).await?;
+    let (raw, protection) = smime::open(state, user_id, raw, date).await?;
+    let known = identities.clone();
+    let mut m = tokio::task::spawn_blocking(move || mail::parse::detail(uid, &raw, flags, date, &known))
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?
+        .ok_or_else(|| AppError::upstream("could not parse this message"))?;
+    m.smime = protection;
+    let input = reply_to(&m, &identities, account_id, folder, text)?;
+    enqueue(state, user_id, &input, Utc::now().timestamp()).await?;
+    let read = crate::routes::mail::ActionInput {
+        folder: folder.to_string(),
+        uids: vec![uid],
+        action: "read".into(),
+        to: None,
+    };
+    if let Err(e) = crate::routes::mail::run_action(state, user_id, account_id, read).await {
+        tracing::info!("answered, but not marked as read: {e}");
+    }
+    Ok(())
+}
+
+fn reply_to(
+    m: &mail::parse::Detail,
+    identities: &[identity::Model],
+    account_id: i32,
+    folder: &str,
+    text: &str,
+) -> AppResult<SendInput> {
+    let full = |a: &mail::parse::Addr| match a.name.as_deref().filter(|n| !n.is_empty()) {
+        Some(n) => format!("\"{}\" <{}>", n.replace(['"', '\\'], ""), a.address),
+        None => a.address.clone(),
+    };
+    let to: Vec<String> = if m.reply_to.is_empty() {
+        m.summary.from.iter().map(full).collect()
+    } else {
+        m.reply_to.iter().map(full).collect()
+    };
+
+    // from the address it was sent to, else from the account's main one
+    let hit = m.summary.identity.as_ref();
+    let ident = hit
+        .and_then(|h| identities.iter().find(|i| i.id == h.identity_id && i.can_send))
+        .or_else(|| {
+            let mut own: Vec<_> = identities.iter().filter(|i| i.can_send && !is_wildcard(&i.email)).collect();
+            own.sort_by_key(|i| !i.is_default);
+            own.first().copied()
+        })
+        .ok_or_else(|| AppError::bad("this account has no address to send from"))?;
+    let from_address = hit.filter(|_| is_wildcard(&ident.email)).map(|h| h.address.clone());
+
+    let subject = m.summary.subject.trim();
+    let subject = if subject.to_lowercase().starts_with("re:") { subject.to_string() } else { format!("Re: {subject}") };
+    let who = m.summary.from.as_ref().map_or_else(|| "someone".into(), full);
+    let day = chrono::DateTime::from_timestamp(m.summary.date, 0).unwrap_or_default().format("%-d %B %Y");
+    let intro = format!("On {day}, {who} wrote:");
+    let old = m.text.as_deref().unwrap_or_default().trim_end();
+    let signature = ident.signature.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    let esc = |t: &str| {
+        t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "<br>")
+    };
+    let quoted: String = old.lines().map(|l| format!("> {l}\n")).collect();
+    let mut plain = format!("{text}\n\n{intro}\n{quoted}");
+    let mut html = format!("<p>{}</p><p>{}</p><blockquote><p>{}</p></blockquote>", esc(text), esc(&intro), esc(old));
+    if let Some(s) = signature {
+        plain.push_str(&format!("\n-- \n{s}"));
+        html.push_str(&format!("<p>--<br>{}</p>", esc(s)));
+    }
+    let mut references = m.references.clone();
+    references.extend(m.message_id.clone());
+    Ok(SendInput {
+        identity_id: ident.id,
+        from_address,
+        to,
+        cc: vec![],
+        bcc: vec![],
+        subject,
+        text: plain,
+        html: Some(html),
+        in_reply_to: m.message_id.clone(),
+        references,
+        reply: Some(ReplyRef { account_id, folder: folder.to_string(), uid: m.summary.uid }),
+        attachments: vec![],
+        send_at: None,
+        draft_id: None,
+        mime_content_type: None,
+        mime_body: None,
+        remind_days: None,
+        // what was secret stays secret
+        smime_sign: m.smime.as_ref().is_some_and(|s| s.encrypted),
+        smime_encrypt: m.smime.as_ref().is_some_and(|s| s.encrypted),
     })
 }
 
@@ -309,6 +481,11 @@ pub async fn deliver(state: &AppState, user_id: i32, input: &SendInput) -> AppRe
         .await?;
     }
     learn_contacts(state, user_id, input).await;
+    if let Some(id) = built.message.headers().get_raw("Message-ID")
+        && let Err(e) = crate::followup::remember(state, user_id, &built.account, input, id).await
+    {
+        tracing::warn!("no reminder for this message: {e}");
+    }
     let st = state.clone();
     let acc = built.account.clone();
     let reply = input.reply.clone();
@@ -487,6 +664,9 @@ pub fn spawn_scheduler(state: AppState) {
             if tick % 10 == 0 {
                 if let Err(e) = wake_snoozed(&state).await {
                     tracing::warn!("snooze: {e}");
+                }
+                if let Err(e) = crate::followup::run_due(&state).await {
+                    tracing::warn!("reply reminders: {e}");
                 }
             }
             tick += 1;

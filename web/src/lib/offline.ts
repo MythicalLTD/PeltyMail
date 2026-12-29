@@ -408,6 +408,8 @@ export async function getListPage(
 }
 
 export async function putDetail(accountId: number, folder: string, detail: Detail): Promise<void> {
+  // decrypted here, so it does not stay on the device
+  if (detail.smime?.encrypted) return;
   try {
     const key = `${accountId}|${folder}|${detail.uid}`;
     const sealed = await seal(detail);

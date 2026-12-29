@@ -33,6 +33,8 @@ pub struct Inner {
     pub updater: crate::updater::Updater,
     /// The desktop app around us, if there is one.
     pub desktop: Option<crate::desktop::Native>,
+    /// The server the desktop app is connected to, if any.
+    pub remote: crate::remote::Remote,
 }
 
 pub enum Ceremony {
@@ -46,6 +48,10 @@ pub enum Ceremony {
     DesktopEnter { user_id: i32, to: String },
     /// A page waiting to be printed by the desktop app.
     DesktopPrint { user_id: i32, html: String },
+    /// The desktop app waits for the browser to come back from its server.
+    DesktopServer { origin: String, app_name: String, verifier: String },
+    /// A signed-in user let an app in; it still has to prove that it asked.
+    AppCode { user_id: i32, challenge: String },
     /// Pending authenticator enrollment (secret not yet confirmed).
     TotpSetup {
         user_id: i32,

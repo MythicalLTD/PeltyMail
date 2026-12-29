@@ -66,8 +66,23 @@ PeltyMail also comes as an app for macOS, Windows and Linux. It talks to your ma
 
 - **Gmail and Outlook buttons** need app ids. Create a *Desktop app* client at Google and a *Mobile and desktop* client at Microsoft (redirect URI `http://localhost/api/oauth/microsoft/callback`), then set the secrets `DESKTOP_GOOGLE_CLIENT_ID`, `DESKTOP_GOOGLE_CLIENT_SECRET` and `DESKTOP_MICROSOFT_CLIENT_ID` for the build. To try it locally, start the app with `PELTYMAIL_GOOGLE_CLIENT_ID` etc. set. Without them you can still use Gmail with an app password.
 - **Build it yourself:** `cd web && pnpm install && pnpm build`, then `cd ../desktop && npx @tauri-apps/cli@2 build`. For the Linux packages from any computer: `./scripts/build-desktop-linux.sh` (needs Docker).
+- **Updates:** the app downloads new versions in the background and asks before it restarts (**Settings → This computer → Updates**). `.deb` and `.rpm` packages are updated by your system instead. Nightly builds follow nightlies, stable builds follow stable releases, and a copy you built yourself does not update. Every update is signed: the public key is `desktop/updater.pub`, the private one the secret `DESKTOP_UPDATE_KEY`.
+- **Notifications** have Reply, Archive and Mark as read buttons. Many new mails at once become one summary. **Settings → This computer** has quiet hours and important people, who always get through.
+- **Email links and a shortcut:** the same page makes PeltyMail your default mail app and sets keys that open a new message from any program (on Linux only in an X11 session).
 - **Encryption:** the local database is encrypted. Without a PIN its key lies next to it (in the system's password store on Windows and Linux). Set a PIN in **Settings → This computer** and the key only comes out with it. A forgotten PIN cannot be recovered.
 - **Data** is in `~/Library/Application Support/org.mythicalsystems.peltymail` (macOS), `%APPDATA%\org.mythicalsystems.peltymail` (Windows) or `~/.local/share/org.mythicalsystems.peltymail` (Linux).
+
+### Use it with your PeltyMail server
+
+Choose **I use a PeltyMail server** on the welcome screen, or **Settings → This computer → Connect to a server**, and enter the address. You sign in through your normal browser, so passkeys, SSO and two-factor codes work. Notifications, PIN, tray and printing stay native. Mailboxes you added on the computer keep working next to it: the sidebar switches between the two, and notifications come from both. The server must be at least as new as this feature, and needs `https://` unless it is on your local network. To sign a lost computer out, remove it in **Settings → Security** in the browser.
+
+## Signed and encrypted mail (S/MIME)
+
+Import your `.p12` or `.pfx` certificate under **Settings → Encryption**, then use the pen and lock buttons when you write. Whole messages are protected, attachments included. PeltyMail keeps the certificate of everyone whose trusted signature you open, and can then encrypt mail to them; you can also import a `.cer` or `.pem` file.
+
+- Signing and decrypting happen on the server (in the desktop app: on your computer). The private key is stored encrypted there, like your mail passwords. PGP keys stay in the browser instead.
+- The subject and the recipients are not encrypted. Drafts of encrypted messages are encrypted for you alone.
+- Encryption needs RSA certificates; P-256 and P-384 certificates can only sign. Whether a certificate was revoked is not checked.
 
 ## Updates
 

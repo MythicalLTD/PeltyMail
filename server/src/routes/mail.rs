@@ -318,6 +318,7 @@ pub async fn message(
     let allow_mark = access.can_write && q.mark_seen.unwrap_or(true);
     if mail::is_jmap(&acc) || mail::is_ews(&acc) {
         let (raw, flags, idate) = load_raw(&state, &acc, &folder, uid).await?;
+        let (raw, protection) = super::smime::open(&state, user.id, raw, idate).await?;
         let was_seen = flags.seen;
         let mut detail = tokio::task::spawn_blocking(move || {
             parse::detail(uid, &raw, flags, idate, &identities)
@@ -325,6 +326,7 @@ pub async fn message(
         .await
         .map_err(|e| AppError::Internal(e.into()))?
         .ok_or_else(|| AppError::upstream("could not parse this message"))?;
+        detail.smime = protection;
         if let Some(inv) = &detail.invite {
             if let Some(s) = state
                 .get_setting(&super::transfer::rsvp_key(user.id, &inv.uid))
@@ -355,12 +357,14 @@ pub async fn message(
     let mut sess = open(&state, &acc).await?;
     imap::select(&mut sess, &folder).await?;
     let (raw, flags, idate) = fetch_raw(&mut sess, uid).await?;
+    let (raw, protection) = super::smime::open(&state, user.id, raw, idate).await?;
     let was_seen = flags.seen;
     let mut detail =
         tokio::task::spawn_blocking(move || parse::detail(uid, &raw, flags, idate, &identities))
             .await
             .map_err(|e| AppError::Internal(e.into()))?
             .ok_or_else(|| AppError::upstream("could not parse this message"))?;
+    detail.smime = protection;
     if let Some(inv) = &detail.invite {
         if let Some(s) = state
             .get_setting(&super::transfer::rsvp_key(user.id, &inv.uid))
@@ -404,7 +408,8 @@ pub async fn attachment(
     Query(q): Query<AttachmentQuery>,
 ) -> AppResult<Response> {
     let acc = accessible_account(&state, user.id, id).await?.account;
-    let (raw, _, _) = load_raw(&state, &acc, q.folder.as_deref().unwrap_or("INBOX"), uid).await?;
+    let (raw, _, date) = load_raw(&state, &acc, q.folder.as_deref().unwrap_or("INBOX"), uid).await?;
+    let (raw, _) = super::smime::open(&state, user.id, raw, date).await?;
     let (name, ct, bytes) = parse::attachment(&raw, index).ok_or(AppError::NotFound)?;
 
     // Only render known-safe types inline; never serve HTML/SVG from our origin.
@@ -476,11 +481,11 @@ pub async fn attachment(
 
 #[derive(Deserialize)]
 pub struct ActionInput {
-    folder: String,
-    uids: Vec<u32>,
+    pub folder: String,
+    pub uids: Vec<u32>,
     /// read | unread | flag | unflag | move | delete | archive | spam
-    action: String,
-    to: Option<String>,
+    pub action: String,
+    pub to: Option<String>,
 }
 
 pub async fn action(
@@ -489,28 +494,32 @@ pub async fn action(
     Path(id): Path<i32>,
     Json(input): Json<ActionInput>,
 ) -> AppResult<Json<Value>> {
+    run_action(&state, user.id, id, input).await
+}
+
+pub async fn run_action(state: &AppState, user_id: i32, id: i32, input: ActionInput) -> AppResult<Json<Value>> {
     if input.uids.is_empty() {
         return Ok(Json(json!({"ok": true})));
     }
     if input.uids.len() > 1000 {
         return Err(AppError::bad("too many messages at once"));
     }
-    let access = accessible_account(&state, user.id, id).await?;
+    let access = accessible_account(state, user_id, id).await?;
     access.require_write()?;
     let acc = access.account;
     if mail::is_jmap(&acc) || mail::is_ews(&acc) {
         if mail::is_ews(&acc) {
-            mail::ews_mail::action(&state, &acc, Some(&input.folder), &input.uids, &input.action, input.to.as_deref()).await?;
+            mail::ews_mail::action(state, &acc, Some(&input.folder), &input.uids, &input.action, input.to.as_deref()).await?;
         } else {
-            crate::jmap::action(&state, &acc, &input.folder, &input.uids, &input.action, input.to.as_deref()).await?;
+            crate::jmap::action(state, &acc, &input.folder, &input.uids, &input.action, input.to.as_deref()).await?;
         }
         state.events.send(
-            user.id,
+            user_id,
             json!({"type": "mailbox_changed", "account_id": acc.id, "folder": input.folder}),
         );
         return Ok(Json(json!({"ok": true})));
     }
-    let mut sess = open(&state, &acc).await?;
+    let mut sess = open(state, &acc).await?;
     imap::select(&mut sess, &input.folder).await?;
     let set = input
         .uids
@@ -581,12 +590,12 @@ pub async fn action(
         }
     }
     imap::logout(sess).await;
-    mail::sync::apply_action(&state, acc.id, &input.folder, &input.uids, &input.action).await?;
+    mail::sync::apply_action(state, acc.id, &input.folder, &input.uids, &input.action).await?;
     // moved mail lands in another folder: let a full pass pick it up there
     let moved = !matches!(input.action.as_str(), "read" | "unread" | "flag" | "unflag");
     state.idle.sync.trigger(acc.id, if moved { None } else { Some(&input.folder) });
     state.events.send(
-        user.id,
+        user_id,
         json!({"type": "mailbox_changed", "account_id": acc.id, "folder": input.folder}),
     );
     Ok(Json(json!({"ok": true})))

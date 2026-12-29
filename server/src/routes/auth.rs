@@ -19,7 +19,7 @@ use crate::{
     crypto,
     entities::{Passkey, Session, User, passkey, session, user},
     error::{AppError, AppResult},
-    state::AppState,
+    state::{AppState, Ceremony},
 };
 
 #[derive(Serialize)]
@@ -106,6 +106,8 @@ pub async fn status(State(state): State<AppState>) -> AppResult<Json<Value>> {
         },
         "secure_context": state.cfg.secure_cookies() || state.cfg.rp_id() == "localhost",
         "version": env!("CARGO_PKG_VERSION"),
+        // the desktop app can connect to this server
+        "app_sign_in": true,
     })))
 }
 
@@ -311,6 +313,68 @@ pub async fn logout(
         jar.add(auth::clear_cookie(&state)),
         Json(json!({"ok": true})),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct AppAllowInput {
+    challenge: String,
+}
+
+/// The user allowed the desktop app, in the browser: a code for it, good for one use.
+pub async fn app_allow(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Json(input): Json<AppAllowInput>,
+) -> AppResult<Json<Value>> {
+    // base64url of a SHA-256
+    if input.challenge.len() != 43 {
+        return Err(AppError::bad("bad challenge"));
+    }
+    let code = state.put_ceremony(Ceremony::AppCode { user_id: user.id, challenge: input.challenge });
+    Ok(Json(json!({ "code": code })))
+}
+
+#[derive(Deserialize)]
+pub struct AppTokenInput {
+    code: String,
+    verifier: String,
+    #[serde(default)]
+    system: String,
+}
+
+/// The desktop app trades the code for a session of its own.
+pub async fn app_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<AppTokenInput>,
+) -> AppResult<Json<Value>> {
+    if state.rate_limited("app-token", 60, Duration::from_secs(60)) {
+        return Err(AppError::TooManyRequests);
+    }
+    let Some(Ceremony::AppCode { user_id, challenge }) = state.take_ceremony(&input.code) else {
+        return Err(AppError::Unauthorized);
+    };
+    if crate::remote::challenge(&input.verifier) != challenge {
+        return Err(AppError::Unauthorized);
+    }
+    let user = User::find_by_id(user_id).one(&state.db).await?.ok_or(AppError::Unauthorized)?;
+    let system = match input.system.as_str() {
+        "macos" => "Mac",
+        "windows" => "Windows",
+        _ => "Linux",
+    };
+    let ua = format!("PeltyMail desktop ({system})");
+    let cookie = auth::start_session(&state, user.id, Some(ua), auth::client_ip(&headers)).await?;
+    // it stays signed in until someone signs it out, here or in Settings
+    Session::update_many()
+        .col_expr(
+            session::Column::ExpiresAt,
+            sea_orm::sea_query::Expr::value(chrono::Utc::now() + chrono::Duration::days(3650)),
+        )
+        .filter(session::Column::TokenHash.eq(crypto::digest_token(cookie.value())))
+        .exec(&state.db)
+        .await?;
+    Ok(Json(json!({ "token": cookie.value(), "email": user.email })))
 }
 
 pub async fn me(
