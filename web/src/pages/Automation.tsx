@@ -292,7 +292,7 @@ function RuleForm({
       {labels.length > 0 && (
         <MultiSelect
           label="Apply labels"
-          description="Add-only — matching mail gets these labels"
+          description="Matching mail gets these labels. None are removed."
           searchable
           clearable
           data={labels.map((l) => ({ value: String(l.id), label: l.name }))}

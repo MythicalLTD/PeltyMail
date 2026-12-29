@@ -30,9 +30,9 @@ fn open_pass(state: &AppState, sealed: Option<&str>) -> Option<String> {
     sealed.and_then(|s| state.cipher.open(s).ok()).filter(|s| !s.is_empty())
 }
 
-/// A mailbox that can lend its login to EWS: password-based IMAP accounts only.
+/// A mailbox that can lend its login to EWS: Exchange or password-based IMAP accounts.
 pub fn usable_mailbox(acc: &account::Model) -> AppResult<()> {
-    if acc.auth_type != "password" {
+    if !matches!(acc.auth_type.as_str(), "password" | "ews") {
         return Err(AppError::bad(
             "link a mailbox connected with a password (Exchange accounts use their Exchange login)",
         ));
@@ -106,6 +106,12 @@ pub async fn resolve_url(
     };
     // Credentials with a placeholder URL; the URL is filled in below.
     let mut c = creds(state, user_id, Some("-"), account_id, auth_user, auth_pass).await?;
+    // An Exchange mailbox already knows its (verified) endpoint.
+    let given = given.or_else(|| {
+        acc.as_ref()
+            .filter(|a| a.auth_type == "ews")
+            .map(|a| a.imap_host.clone())
+    });
     if let Some(u) = given {
         c.url = u.clone();
         ews::verify(&c).await?;

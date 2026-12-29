@@ -24,6 +24,7 @@ use crate::{
 #[derive(Serialize)]
 pub struct AccountOut {
     id: i32,
+    webmail_url: Option<String>,
     name: String,
     email: String,
     color: String,
@@ -37,7 +38,7 @@ pub struct AccountOut {
     smtp_username: String,
     accept_invalid_certs: bool,
     notify: bool,
-    /// "password" | "google" | "microsoft"
+    /// "password" | "google" | "microsoft" | "jmap" | "ews"
     auth_type: String,
     position: i32,
     /// True when this mailbox is shared to the caller (not owned).
@@ -50,6 +51,7 @@ impl From<account::Model> for AccountOut {
     fn from(a: account::Model) -> Self {
         Self {
             id: a.id,
+            webmail_url: a.webmail_url,
             name: a.name,
             email: a.email,
             color: a.color,
@@ -99,11 +101,7 @@ impl AccountAccess {
 }
 
 async fn feature_shared_mail(state: &AppState) -> bool {
-    state
-        .get_setting("feature_shared_mail")
-        .await
-        .as_deref()
-        == Some("true")
+    state.get_setting("feature_shared_mail").await.as_deref() == Some("true")
 }
 
 /// Owner always has full access; otherwise check shared_mailbox membership.
@@ -399,8 +397,11 @@ pub async fn update(
     Json(input): Json<AccountInput>,
 ) -> AppResult<Json<AccountOut>> {
     let existing = owned_account(&state, user.id, id).await?;
-    if super::oauth::is_oauth(&existing) || crate::mail::is_jmap(&existing) {
-        // Gmail / Outlook: servers and credentials come from the provider
+    if super::oauth::is_oauth(&existing)
+        || crate::mail::is_jmap(&existing)
+        || existing.auth_type == "ews"
+    {
+        // Only IMAP accounts take server settings from this form.
         let acc =
             super::oauth::update_oauth_account(&state, existing, &input.name, input.notify).await?;
         return Ok(Json(acc.into()));
@@ -524,7 +525,310 @@ pub async fn create_jmap(
             )?
         }
     };
-    let position = next_position(&state, user.id).await?;
+    store_http_account(
+        &state,
+        &user,
+        email,
+        HttpAccount {
+            protocol: "jmap",
+            name: input.name,
+            url,
+            security: if input.bearer { "bearer" } else { "basic" },
+            username: input.username,
+            password: input.secret,
+            webmail_url: None,
+            oab_url: None,
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct EwsInput {
+    username: String,
+    password: String,
+    /// Left empty, it is found with Autodiscover.
+    #[serde(default)]
+    host_url: Option<String>,
+    webmail_url: Option<String>,
+    oab_url: Option<String>,
+    email: Option<String>,
+}
+
+fn https_endpoint(value: &str, field: &str) -> AppResult<url::Url> {
+    let value = value.trim();
+    let invalid = || {
+        AppError::bad(format!(
+            "{field} must be an absolute HTTPS URL without embedded credentials or a fragment"
+        ))
+    };
+    let url = url::Url::parse(value).map_err(|_| invalid())?;
+    if !value
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url)
+}
+
+pub async fn create_ews(
+    State(state): State<AppState>,
+    AuthUser { user, .. }: AuthUser,
+    Json(input): Json<EwsInput>,
+) -> AppResult<Json<AccountOut>> {
+    let mut d = validate_ews(input)?;
+    let hints: Vec<String> = [&d.webmail_url, &d.oab_url]
+        .into_iter()
+        .flatten()
+        .filter_map(|u| u.host_str().map(str::to_owned))
+        .fold(vec![], |mut v, h| {
+            if !v.contains(&h) {
+                v.push(h);
+            }
+            v
+        });
+    let (url, mut found_oab) = match d.host.take() {
+        Some(url) => (url, None),
+        None => {
+            if d.email.is_none() && hints.is_empty() {
+                return Err(AppError::bad(
+                    "Enter your webmail address so the server can be found, or your email address",
+                ));
+            }
+            let found = crate::ews::discover(
+                d.email.as_deref().unwrap_or_default(),
+                &d.login,
+                &d.password,
+                false,
+                &hints,
+            )
+            .await?;
+            (https_endpoint(&found.ews, "Discovered EWS URL")?, found.oab)
+        }
+    };
+    let creds = crate::ews::Creds {
+        url: url.to_string(),
+        login: d.login.clone(),
+        password: d.password.clone(),
+        accept_invalid_certs: false,
+    };
+    crate::ews::verify_inbox(&creds).await?;
+    let email = match d.email.take() {
+        Some(e) => e,
+        None => {
+            let e = crate::ews::own_address(&creds, &d.login).await?.ok_or_else(|| {
+                AppError::bad("Signed in, but Exchange didn't say which address is yours. Enter it under Advanced.")
+            })?;
+            if d.oab_url.is_none() && found_oab.is_none() {
+                found_oab =
+                    crate::ews::find_oab(&e, &d.login, &d.password, &hints, url.as_str()).await;
+            }
+            super::auth::validate_email(&e)?
+        }
+    };
+    if d.oab_url.is_none() {
+        d.oab_url = found_oab.as_deref().and_then(|u| https_endpoint(u, "OAB URL").ok());
+    }
+    store_http_account(&state, &user, email, d.into_account(url)).await
+}
+
+/// Validated EWS sign-in; `host` is `None` until Autodiscover finds it, and `email` is
+/// `None` for a `DOMAIN\user` login until Exchange tells us the address.
+struct EwsDraft {
+    email: Option<String>,
+    host: Option<url::Url>,
+    login: String,
+    password: String,
+    webmail_url: Option<url::Url>,
+    oab_url: Option<url::Url>,
+}
+
+impl EwsDraft {
+    fn into_account(self, url: url::Url) -> HttpAccount {
+        HttpAccount {
+            protocol: "ews",
+            name: None,
+            url,
+            security: "tls",
+            username: self.login,
+            password: self.password,
+            webmail_url: self.webmail_url,
+            oab_url: self.oab_url,
+        }
+    }
+}
+
+fn validate_ews(input: EwsInput) -> AppResult<EwsDraft> {
+    let host = input
+        .host_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| https_endpoint(s, "Host URL"))
+        .transpose()?;
+    let webmail_url = input.webmail_url.as_deref().map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let url = https_endpoint(s, "Webmail URL")?;
+            let authority = s[8..].split('/').next().unwrap_or_default();
+            if authority.is_empty() || authority.contains('@') || s.contains('\\')
+                || s.chars().any(|c| c.is_control() || c.is_whitespace()) || url.query().is_some() {
+                return Err(AppError::bad("Enter a clean HTTPS Webmail URL without credentials, tokens, or a query string"));
+            }
+            Ok(url)
+        }).transpose()?;
+    let oab_url = input
+        .oab_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| https_endpoint(s, "OAB URL"))
+        .transpose()?;
+    let email_in = input.email.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    // The username defaults to the email address, as in Outlook.
+    let login = input.username.trim();
+    let login = if login.is_empty() { email_in.unwrap_or_default() } else { login };
+    if login.is_empty() || input.password.is_empty() {
+        return Err(AppError::bad("enter your username or email address, and password"));
+    }
+    let email = match email_in.or_else(|| login.contains('@').then_some(login)) {
+        Some(e) => Some(
+            super::auth::validate_email(e)
+                .map_err(|_| AppError::bad("enter a valid mailbox email address"))?,
+        ),
+        None => None,
+    };
+    Ok(EwsDraft {
+        email,
+        host,
+        login: login.into(),
+        password: input.password,
+        webmail_url,
+        oab_url,
+    })
+}
+
+#[cfg(test)]
+mod ews_account_tests {
+    use super::*;
+
+    fn input() -> EwsInput {
+        EwsInput {
+            username: " person@example.org ".into(),
+            password: " secret ".into(),
+            host_url: Some("https://mail.example.org:8443/EWS/Exchange.asmx".into()),
+            oab_url: None,
+            webmail_url: None,
+            email: None,
+        }
+    }
+
+    #[test]
+    fn validates_mailbox_identity_and_separate_endpoints() {
+        let d = validate_ews(input()).unwrap();
+        assert_eq!(d.email.as_deref(), Some("person@example.org"));
+        assert_eq!(d.password, " secret ");
+        assert!(d.oab_url.is_none() && d.webmail_url.is_none());
+        let d = validate_ews(EwsInput {
+            username: r"DOMAIN\user".into(),
+            email: Some("person@example.org".into()),
+            webmail_url: Some("  https://WEB.example.org/owa/  ".into()),
+            oab_url: Some("https://directory.example.org/OAB/".into()),
+            ..input()
+        })
+        .unwrap();
+        assert_eq!(d.email.as_deref(), Some("person@example.org"));
+        assert_eq!(d.login, r"DOMAIN\user");
+        assert_eq!(d.host.as_ref().unwrap().as_str(), input().host_url.unwrap());
+        assert_eq!(d.webmail_url.as_ref().unwrap().as_str(), "https://web.example.org/owa/");
+        assert_eq!(d.oab_url.as_ref().unwrap().as_str(), "https://directory.example.org/OAB/");
+        let a = d.into_account(url::Url::parse("https://mail.example.org/EWS/Exchange.asmx").unwrap());
+        assert_eq!(a.protocol, "ews");
+        assert_eq!(a.username, r"DOMAIN\user");
+    }
+
+    #[test]
+    fn email_and_password_are_enough() {
+        let d = validate_ews(EwsInput {
+            username: " ".into(),
+            email: Some(" person@example.org ".into()),
+            host_url: Some("  ".into()),
+            ..input()
+        })
+        .unwrap();
+        assert!(d.host.is_none(), "an empty Host URL means Autodiscover");
+        assert_eq!(d.login, "person@example.org");
+        assert_eq!(d.email.as_deref(), Some("person@example.org"));
+        // A domain login alone is fine: the address is resolved after signing in.
+        let d = validate_ews(EwsInput { username: r"internal\cassian.gherman".into(), host_url: None, ..input() }).unwrap();
+        assert_eq!(d.login, r"internal\cassian.gherman");
+        assert!(d.email.is_none());
+        assert!(validate_ews(EwsInput { email: Some("not-an-email".into()), ..input() }).is_err());
+    }
+
+    #[test]
+    fn webmail_accepts_blank_but_not_credential_bearing_links() {
+        let with_url = |s: &str| {
+            validate_ews(EwsInput {
+                webmail_url: Some(s.into()),
+                ..input()
+            })
+        };
+        assert!(with_url("  ").unwrap().webmail_url.is_none());
+        for bad in [
+            "/owa",
+            "http://example.org",
+            "https:///owa",
+            "https://@example.org",
+            "https://user:pass@example.org/",
+            "https://example.org/?token=test",
+            "https://example.org/#token=test",
+            "javascript:void(0)",
+        ] {
+            assert!(with_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_credentials_and_urls() {
+        for bad in [
+            "http://localhost/ews",
+            "example.org",
+            "https://",
+            "https://user:pass@example.org/",
+            "https://example.org/#fragment",
+        ] {
+            assert!(validate_ews(EwsInput { host_url: Some(bad.into()), ..input() }).is_err());
+            assert!(validate_ews(EwsInput { oab_url: Some(bad.into()), ..input() }).is_err());
+        }
+        assert!(validate_ews(EwsInput { password: String::new(), ..input() }).is_err());
+        assert!(validate_ews(EwsInput { username: " ".into(), ..input() }).is_err());
+    }
+}
+
+struct HttpAccount {
+    protocol: &'static str,
+    name: Option<String>,
+    url: url::Url,
+    security: &'static str,
+    username: String,
+    password: String,
+    oab_url: Option<url::Url>,
+    webmail_url: Option<url::Url>,
+}
+
+async fn store_http_account(
+    state: &AppState,
+    user: &crate::entities::user::Model,
+    email: String,
+    input: HttpAccount,
+) -> AppResult<Json<AccountOut>> {
+    let position = next_position(state, user.id).await?;
     let acc = account::ActiveModel {
         user_id: Set(user.id),
         name: Set(input
@@ -536,12 +840,18 @@ pub async fn create_jmap(
             .to_string()),
         email: Set(email.clone()),
         color: Set("violet".into()),
-        imap_host: Set(url.to_string()),
-        imap_port: Set(443),
-        imap_security: Set(if input.bearer { "bearer" } else { "basic" }.into()),
+        imap_host: Set(input.url.to_string()),
+        webmail_url: Set(input.webmail_url.map(|url| url.to_string())),
+        imap_port: Set(if input.protocol == "ews" {
+            i32::from(input.url.port().unwrap_or(443))
+        } else {
+            443
+        }),
+        imap_security: Set(input.security.into()),
         imap_username: Set(input.username.trim().to_string()),
-        imap_password: Set(state.cipher.encrypt(&input.secret)?),
-        smtp_host: Set(String::new()),
+        imap_password: Set(state.cipher.encrypt(&input.password)?),
+        // HTTP mailboxes do not use SMTP. EWS keeps its optional OAB endpoint here.
+        smtp_host: Set(input.oab_url.map(|url| url.to_string()).unwrap_or_default()),
         smtp_port: Set(0),
         smtp_security: Set("none".into()),
         smtp_username: Set(String::new()),
@@ -551,7 +861,7 @@ pub async fn create_jmap(
         last_uid: Set(0),
         uid_validity: Set(0),
         created_at: Set(Utc::now()),
-        auth_type: Set("jmap".into()),
+        auth_type: Set(input.protocol.into()),
         oauth_refresh: Set(None),
         oauth_access: Set(None),
         oauth_expires: Set(None),

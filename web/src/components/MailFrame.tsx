@@ -54,6 +54,7 @@ export function MailFrame({ html, allowRemote }: { html: string; allowRemote: bo
 <meta name="color-scheme" content="${adapt && dark ? 'dark' : 'light'}">
 <base target="_blank">
 <style>
+  html{overflow-y:hidden;} /* the reader scrolls, never the frame */
   body{word-wrap:break-word;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;}
   pre{white-space:pre-wrap;}
   a{text-decoration:none;}

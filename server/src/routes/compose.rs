@@ -233,7 +233,7 @@ async fn user_prefs_raw(state: &AppState, user_id: i32) -> Prefs {
         glass: false,
         style: match get("style").await {
             Some(s) if ["glass", "solid", "simple", "float"].contains(&s.as_str()) => s,
-            // older setting / unset — default floating cards, not liquid glass
+            // older setting / unset: default floating cards, not liquid glass
             _ => if get("glass").await.map(|v| v == "1").unwrap_or(false) {
                 "glass".into()
             } else {

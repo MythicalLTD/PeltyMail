@@ -1,20 +1,32 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Checkbox, FileButton, Group, Menu, Stack, TagsInput, Text, TextInput, UnstyledButton } from '@mantine/core';
-import { useHotkeys } from '@mantine/hooks';
+import { Button, Checkbox, FileButton, Group, Menu, Stack, TagsInput, Text, TextInput, Textarea, UnstyledButton } from '@mantine/core';
+import { useHotkeys, useMediaQuery } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RichTextEditor } from '@mantine/tiptap';
 import { useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
-import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconLock, IconPencilPlus, IconPaperclip, IconTemplate, IconTrash, IconUsers, IconX } from '@tabler/icons-react';
+import { IconArrowUp, IconCheck, IconChevronDown, IconClock, IconDots, IconLock, IconPencil, IconPencilPlus, IconPaperclip, IconTemplate, IconTrash, IconUsers, IconX } from '@tabler/icons-react';
 import { stripHtml, useTemplates } from '../hooks/automation';
 import { api, type ContactInfo, type Detail, type Identity, type SendInput } from '../lib/api';
+import { composeOrigin, enterCompose, leaveCompose, type Leave } from '../lib/composeMotion';
 import { addrFull, escapeHtml, fullDate, htmlToText, humanSize } from '../lib/format';
-import { useAccounts, useContacts, useIdentities, usePrefs } from '../hooks/data';
+import { keys, useAccounts, useContacts, useIdentities, useMe, usePrefs } from '../hooks/data';
 import { buildPgpMimeEncrypted, encryptText, loadLocalKey, signAndEncrypt, signText } from '../lib/pgp';
 import { mailMerge } from '../lib/suiteExtras';
 import { ListRow, Sheet, SuccessCheck, IdentityMark } from './ui';
+
+import { useLocalDirectory } from './OabSync';
+import { recipientSuggestions } from '../lib/recipientSuggestions';
+
+function RecipientInput({ contacts, directory, ...props }: { contacts: ContactInfo[]; directory: [string, string][]; value: string[]; onChange: (v: string[]) => void; label: string }) {
+  const [query, setQuery] = useState('');
+  const data = useMemo(() => recipientSuggestions(query, contacts, directory), [query, contacts, directory]);
+  return <TagsInput value={props.value} onChange={props.onChange} aria-label={props.label} style={{ flex: 1 }}
+    searchValue={query} onSearchChange={setQuery} splitChars={[',', ';', ' ']} acceptValueOnBlur
+    variant="unstyled" data={data} limit={6} comboboxProps={{ withinPortal: true, zIndex: 3000 }} />;
+}
 
 const MERGE_CAP = 50;
 
@@ -27,6 +39,8 @@ export interface ComposeOptions {
   /** reply/forward source, or the draft being continued */
   message?: Detail;
   to?: string[];
+  cc?: string[];
+  bcc?: string[];
   /** Prefill for share-target / mail-merge starters */
   subject?: string;
   bodyHtml?: string;
@@ -56,7 +70,7 @@ export function ComposeProvider({ children }: { children: React.ReactNode }) {
   return (
     <Ctx.Provider value={open}>
       {children}
-      {opts && <ComposeModal key={key} opts={opts} onClose={() => setOpts(null)} reopen={open} />}
+      {opts && <ComposeModal key={key} opts={opts} onClose={() => setOpts((cur) => (cur === opts ? null : cur))} reopen={open} />}
     </Ctx.Provider>
   );
 }
@@ -161,6 +175,24 @@ function UndoToast({ seconds, onUndo }: { seconds: number; onUndo: () => void })
 }
 
 function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose: () => void; reopen: (o: ComposeOptions) => void }) {
+  const [origin] = useState(composeOrigin);
+  const box = useRef<HTMLElement | null>(null);
+  const leaving = useRef(false);
+  const entered = useCallback(
+    (el: HTMLElement | null) => {
+      const content = el?.closest<HTMLElement>('.mantine-Modal-content, .mantine-Drawer-content');
+      if (!content || content === box.current) return;
+      box.current = content;
+      enterCompose(content, origin);
+    },
+    [origin],
+  );
+  const leave = async (how: Leave) => {
+    if (leaving.current) return;
+    leaving.current = true;
+    await leaveCompose(box.current, how, origin);
+    onClose();
+  };
   const qc = useQueryClient();
   const { data: templates = [] } = useTemplates();
   const { data: identities = [] } = useIdentities();
@@ -228,7 +260,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     if (r) return { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, html: r.html || htmlFromText(r.text) };
     if (!m) {
       const html = opts.bodyHtml || (opts.bodyText ? htmlFromText(opts.bodyText) : '');
-      return { to: opts.to ?? [], cc: [] as string[], bcc: [] as string[], subject: opts.subject ?? '', html };
+      return { to: opts.to ?? [], cc: opts.cc ?? [], bcc: opts.bcc ?? [], subject: opts.subject ?? '', html };
     }
     if (opts.mode === 'draft')
       return { to: m.to.map(addrFull), cc: m.cc.map(addrFull), bcc: m.bcc.map(addrFull), subject: m.subject, html: m.html || htmlFromText(m.text || '') };
@@ -297,7 +329,15 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
           : {},
   );
 
+  const mobile = useMediaQuery('(max-width: 48em)', window.matchMedia('(max-width: 48em)').matches);
+  const keyboard = useKeyboardInset(!!mobile);
+  // The phone's bars float over the text: keep the line being typed clear of them (and of the keyboard).
+  const clear = useRef({ top: 5, right: 5, bottom: 5, left: 5 });
+  clear.current.top = mobile ? 80 : 5;
+  clear.current.bottom = mobile ? 72 + keyboard : 5;
+
   const editor = useEditor({
+    editorProps: { scrollThreshold: clear.current, scrollMargin: clear.current },
     extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true } }), Placeholder.configure({ placeholder: 'Write your message…' })],
     content: initial.html,
     shouldRerenderOnTransaction: true,
@@ -401,19 +441,23 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   }, [edits, sent]);
 
   const close = async () => {
-    if (!sent && edits !== savedVersion.current && !isEmpty()) {
-      await saveDraft();
+    if (leaving.current) return;
+    // the draft is on its way before the window goes, so closing never waits for the server
+    const saving = !sent && edits !== savedVersion.current && !isEmpty() ? saveDraft() : null;
+    void leave('close');
+    if (saving) {
+      await saving;
       notifications.show({ message: 'Saved to Drafts' });
     }
-    onClose();
   };
 
   const discard = async () => {
+    if (leaving.current) return;
+    void leave('discard');
     if (draftId && identity) {
       await api.del(`/drafts/${draftId}?account_id=${identity.account_id}`).catch(() => {});
       qc.invalidateQueries({ queryKey: ['messages'] });
     }
-    onClose();
   };
 
   const send = async (at?: Date) => {
@@ -459,7 +503,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
       if ('vibrate' in navigator) navigator.vibrate?.(12);
       if (res.queued && !res.scheduled) {
         const nid = `undo-${res.queued}`;
-        onClose();
+        await leave('send');
         notifications.show({
           id: nid,
           withCloseButton: false,
@@ -485,14 +529,14 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
       qc.invalidateQueries({ queryKey: ['messages'] });
       qc.invalidateQueries({ queryKey: ['outbox'] });
       setSent({ scheduled: res.scheduled ? at : undefined });
-      setTimeout(onClose, 1500);
+      setTimeout(() => void leave('close'), 1500);
     } catch (e) {
       const { isOfflineError, enqueueCompose } = await import('../lib/offline');
       if (isOfflineError(e) && !at) {
         await enqueueCompose('send', body);
         savedVersion.current = edits;
         notifications.show({ message: 'Will send when online' });
-        onClose();
+        void leave('send');
         return;
       }
       notifications.show({ title: 'Not sent', message: (e as Error).message, autoClose: 10000 });
@@ -578,31 +622,98 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
             ? `Sent ${ok} personalized message${ok === 1 ? '' : 's'}`
             : `Sent ${ok}, failed ${failed}`,
       });
-      onClose();
+      void leave('send');
     } finally {
       setBatchSendActivity(null);
       setSending(false);
     }
   };
 
-  const suggestions = useMemo(() => contacts.map((c) => (c.name ? `${c.name} <${c.email}>` : c.email)), [contacts]);
-  const recipientProps = {
-    splitChars: [',', ';', ' '],
-    acceptValueOnBlur: true,
-    clearable: false,
-    variant: 'unstyled' as const,
-    data: suggestions,
-    limit: 6,
-    comboboxProps: { withinPortal: true, zIndex: 3000 },
-  };
+  const { data: me } = useMe();
+  const sender = accounts.find(a => a.id === identity?.account_id && a.auth_type === 'ews' && !a.shared && a.smtp_host);
+  const local = useLocalDirectory(me?.id, sender?.id);
+  const recipientProps = { contacts, directory: local.data?.entries ?? [] };
 
   const title = { new: 'New message', forward: 'Forward', draft: 'Draft', restore: 'New message', reply: 'Reply', replyAll: 'Reply all' }[opts.mode];
   const undo = prefs?.undo_seconds ?? 10;
 
+  const insertTemplate = (t: { subject?: string | null; body: string }) => {
+    if (t.subject && !subject.trim()) setSubject(t.subject);
+    editor?.chain().focus().insertContent(t.body).run();
+  };
+  const saveTemplate = async () => {
+    const html = editor?.getHTML() ?? '';
+    const name = subject.trim() || stripHtml(html).slice(0, 40) || 'Untitled';
+    try {
+      await api.post('/templates', { name, subject, body: html });
+      qc.invalidateQueries({ queryKey: ['templates'] });
+      notifications.show({ message: `Saved “${name}” as a template` });
+    } catch (e) {
+      notifications.show({ message: (e as Error).message });
+    }
+  };
+  const startMerge = () => {
+    setMergeIds([]);
+    setMergeFilter('');
+    setMergeOpen(true);
+  };
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+
+  /** Phone: one row above the keyboard, everything rare behind "…". */
+  const phoneBar = (
+    <div className="pm-compose-bar">
+      <FileButton onChange={(f) => f && addFiles(f)} multiple>
+        {(props) => (
+          <button type="button" className="pm-compose-icon" onClick={props.onClick} aria-label="Attach files">
+            <IconPaperclip size={21} stroke={1.75} />
+          </button>
+        )}
+      </FileButton>
+      <RichTextEditor.Bold />
+      <RichTextEditor.Italic />
+      <RichTextEditor.BulletList />
+      <RichTextEditor.Blockquote />
+      <RichTextEditor.Link />
+      <Menu position="top-end" width={250}>
+        <Menu.Target>
+          <button type="button" className="pm-compose-icon" aria-label="More options">
+            <IconDots size={22} stroke={1.9} />
+          </button>
+        </Menu.Target>
+        <Menu.Dropdown className="pm-reader-menu">
+          <Menu.Item leftSection={<IconClock size={18} />} onClick={() => setCustomOpen(true)}>
+            Send later…
+          </Menu.Item>
+          <Menu.Item leftSection={<IconTemplate size={18} />} onClick={() => setTemplatesOpen(true)}>
+            Templates…
+          </Menu.Item>
+          <Menu.Item leftSection={<IconUsers size={18} />} onClick={startMerge}>
+            Mail merge…
+          </Menu.Item>
+          {features?.pgp !== false && (
+            <>
+              <Menu.Divider />
+              <Menu.Item leftSection={<IconPencil size={18} />} rightSection={sign ? <IconCheck size={16} /> : undefined} onClick={() => setSign((v) => !v)}>
+                Sign (PGP)
+              </Menu.Item>
+              <Menu.Item leftSection={<IconLock size={18} />} rightSection={encrypt ? <IconCheck size={16} /> : undefined} onClick={() => setEncrypt((v) => !v)}>
+                Encrypt (PGP)
+              </Menu.Item>
+            </>
+          )}
+          <Menu.Divider />
+          <Menu.Item color="red" leftSection={<IconTrash size={18} />} onClick={discard}>
+            Discard draft
+          </Menu.Item>
+        </Menu.Dropdown>
+      </Menu>
+    </div>
+  );
+
   return (
-    <Sheet opened onClose={close} title={sent ? undefined : title} size="94%" width={680} closeOnClickOutside={false}>
+    <Sheet opened onClose={close} title={sent || mobile ? undefined : title} size="100%" width={680} closeOnClickOutside={false} withCloseButton={!mobile} className="pm-compose-sheet">
       {sent ? (
-        <Stack align="center" gap={16} py={48}>
+        <Stack align="center" gap={16} py={48} className="pm-rise">
           <SuccessCheck />
           <Text fw={700} fz={24} ta="center" style={{ letterSpacing: '-0.02em' }}>
             {sent.scheduled ? 'Scheduled' : 'Sent'}
@@ -612,7 +723,22 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
           </Text>
         </Stack>
       ) : (
-        <div className="pm-compose">
+        <div className="pm-compose" ref={entered} style={keyboard ? { paddingBottom: keyboard } : undefined}>
+          {mobile && (
+            <div className="pm-compose-top">
+              <button type="button" className="pm-compose-icon" onClick={() => void close()} aria-label="Close">
+                <IconX size={22} stroke={1.9} />
+              </button>
+              <div className="pm-compose-title">
+                {title}
+                {draftState !== 'idle' && <span>{draftState === 'saving' ? 'Saving…' : 'Draft saved'}</span>}
+              </div>
+              {(sign || encrypt) && <IconLock size={18} stroke={1.9} color="var(--pm-accent)" aria-label={encrypt ? 'Encrypted' : 'Signed'} />}
+              <Button size="sm" leftSection={<IconArrowUp size={16} stroke={2.2} />} loading={sending} onClick={() => send()}>
+                Send
+              </Button>
+            </div>
+          )}
           <div className="pm-compose-headers">
             <div className="pm-compose-field">
               <label>From</label>
@@ -646,7 +772,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
             )}
             <div className="pm-compose-field">
               <label>To</label>
-              <TagsInput value={to} onChange={(v) => setTo(cleanRecipients(v))} style={{ flex: 1 }} aria-label="To" {...recipientProps} />
+              <RecipientInput value={to} onChange={(v) => setTo(cleanRecipients(v))} label="To" {...recipientProps} />
               {!showCc && (
                 <UnstyledButton type="button" className="pm-compose-cc" onClick={() => setShowCc(true)}>
                   Cc/Bcc
@@ -657,11 +783,11 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
               <>
                 <div className="pm-compose-field">
                   <label>Cc</label>
-                  <TagsInput value={cc} onChange={(v) => setCc(cleanRecipients(v))} style={{ flex: 1 }} aria-label="Cc" {...recipientProps} />
+                  <RecipientInput value={cc} onChange={(v) => setCc(cleanRecipients(v))} label="Cc" {...recipientProps} />
                 </div>
                 <div className="pm-compose-field">
                   <label>Bcc</label>
-                  <TagsInput value={bcc} onChange={(v) => setBcc(cleanRecipients(v))} style={{ flex: 1 }} aria-label="Bcc" {...recipientProps} />
+                  <RecipientInput value={bcc} onChange={(v) => setBcc(cleanRecipients(v))} label="Bcc" {...recipientProps} />
                 </div>
               </>
             )}
@@ -678,15 +804,15 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
             </div>
           </div>
 
-          <RichTextEditor editor={editor} className="pm-editor pm-compose-editor">
+          <RichTextEditor
+            editor={editor}
+            className="pm-editor pm-compose-editor"
+            // the empty space below the text belongs to the text too
+            onClick={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}
+          >
             <RichTextEditor.Content />
 
-            {identity?.signature && (
-              <Text fz={13} c="dimmed" className="pm-compose-sig" style={{ whiteSpace: 'pre-wrap' }}>
-                --{'\n'}
-                {identity.signature}
-              </Text>
-            )}
+            {identity && <SignatureEditor key={identity.id} identity={identity} />}
 
             {files.length > 0 && (
               <div className="pm-compose-files">
@@ -708,6 +834,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
               </div>
             )}
 
+            {mobile ? phoneBar : (
             <div className="pm-compose-bar">
               <RichTextEditor.Toolbar sticky={false} className="pm-compose-format">
                 <RichTextEditor.ControlsGroup>
@@ -740,8 +867,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                       <Menu.Item
                         key={t.id}
                         onClick={() => {
-                          if (t.subject && !subject.trim()) setSubject(t.subject);
-                          editor?.chain().focus().insertContent(t.body).run();
+                          insertTemplate(t);
                         }}
                       >
                         {t.name}
@@ -749,28 +875,14 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                     ))}
                     <Menu.Divider />
                     <Menu.Item
-                      onClick={async () => {
-                        const html = editor?.getHTML() ?? '';
-                        const name = subject.trim() || stripHtml(html).slice(0, 40) || 'Untitled';
-                        try {
-                          await api.post('/templates', { name, subject, body: html });
-                          qc.invalidateQueries({ queryKey: ['templates'] });
-                          notifications.show({ message: `Saved “${name}” as a template` });
-                        } catch (e) {
-                          notifications.show({ message: (e as Error).message });
-                        }
-                      }}
+                      onClick={() => void saveTemplate()}
                     >
                       Save as template
                     </Menu.Item>
                     <Menu.Divider />
                     <Menu.Item
                       leftSection={<IconUsers size={16} />}
-                      onClick={() => {
-                        setMergeIds([]);
-                        setMergeFilter('');
-                        setMergeOpen(true);
-                      }}
+                      onClick={startMerge}
                     >
                       Mail merge…
                     </Menu.Item>
@@ -836,11 +948,28 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                 </Button>
               </div>
             </div>
+            )}
           </RichTextEditor>
         </div>
       )}
       <Sheet opened={customOpen} onClose={() => setCustomOpen(false)} title="Send later" size="auto" width={420}>
         <Stack>
+          {mobile && (
+            <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
+              {schedulePresets().map((p) => (
+                <ListRow
+                  key={p.label}
+                  title={p.label}
+                  chevron={false}
+                  subtitle={whenLabel(p.date)}
+                  onClick={() => {
+                    setCustomOpen(false);
+                    void send(p.date);
+                  }}
+                />
+              ))}
+            </div>
+          )}
           <TextInput type="datetime-local" label="Date and time" value={customAt} onChange={(e) => setCustomAt(e.currentTarget.value)} min={toLocalInput(new Date())} />
           <Button
             size="lg"
@@ -852,6 +981,38 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
             }}
           >
             Schedule
+          </Button>
+        </Stack>
+      </Sheet>
+      <Sheet opened={templatesOpen} onClose={() => setTemplatesOpen(false)} title="Templates" size="auto" width={420}>
+        <Stack>
+          {templates.length === 0 ? (
+            <Text fz={14} c="dimmed">
+              No templates yet. Save this message as one to use it again.
+            </Text>
+          ) : (
+            <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
+              {templates.map((t) => (
+                <ListRow
+                  key={t.id}
+                  title={t.name}
+                  chevron={false}
+                  onClick={() => {
+                    setTemplatesOpen(false);
+                    insertTemplate(t);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          <Button
+            variant="default"
+            onClick={() => {
+              setTemplatesOpen(false);
+              void saveTemplate();
+            }}
+          >
+            Save this message as a template
           </Button>
         </Stack>
       </Sheet>
@@ -950,5 +1111,76 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
         </Stack>
       </Sheet>
     </Sheet>
+  );
+}
+
+/** Height of the on-screen keyboard where it covers the page (iOS) instead of shrinking it. */
+function useKeyboardInset(enabled: boolean) {
+  const [inset, setInset] = useState(0);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!enabled || !vv) return;
+    const update = () => {
+      const covered = Math.round(window.innerHeight - vv.height - vv.offsetTop);
+      // pinch zoom and collapsing browser bars are not a keyboard
+      setInset(vv.scale === 1 && covered > 80 ? covered : 0);
+    };
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    return () => {
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+    };
+  }, [enabled]);
+  return inset;
+}
+
+/** The signature of the address you send from: shown under the message, editable in place. */
+function SignatureEditor({ identity }: { identity: Identity }) {
+  const qc = useQueryClient();
+  const [value, setValue] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const { account_id, name, email, reply_to, is_default, notify, can_send } = identity;
+      await api.put(`/identities/${identity.id}`, { account_id, name, email, reply_to, is_default, notify, can_send, signature: value });
+      await qc.invalidateQueries({ queryKey: keys.identities });
+      setValue(null);
+    } catch (e) {
+      notifications.show({ color: 'red', message: (e as Error).message });
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (value !== null) {
+    return (
+      <Stack gap={8} className="pm-compose-sig">
+        <Textarea
+          label={`Signature for ${identity.email}`}
+          description="Added to every message you send from this address"
+          autosize
+          autoFocus
+          minRows={2}
+          maxRows={8}
+          value={value}
+          onChange={(e) => setValue(e.currentTarget.value)}
+        />
+        <Group gap={8}>
+          <Button size="xs" loading={saving} onClick={() => void save()}>
+            Save signature
+          </Button>
+          <Button size="xs" variant="default" onClick={() => setValue(null)}>
+            Cancel
+          </Button>
+        </Group>
+      </Stack>
+    );
+  }
+  return (
+    <button type="button" className="pm-compose-sig pm-sig-edit" onClick={() => setValue(identity.signature ?? '')} title="Edit signature">
+      {identity.signature ? `--\n${identity.signature}` : '+ Add a signature for this address'}
+    </button>
   );
 }

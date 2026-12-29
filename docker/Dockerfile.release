@@ -1,5 +1,5 @@
 # Runtime image built by .github/workflows/release.yml from the prebuilt release
-# binaries (one per platform) — no Rust compile under QEMU.
+# binaries (one per platform), no Rust compile under QEMU.
 #
 # Build context layout (prepared by the workflow):
 #   linux/amd64/peltymail  linux/arm64/peltymail  linux/arm/v7/peltymail  linux/386/peltymail

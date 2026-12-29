@@ -84,7 +84,7 @@ export function IdentityForm({ identity, onDone }: { identity?: Identity; onDone
             <IconInfoCircle size={20} style={{ flexShrink: 0 }} color="var(--pm-text-2)" />
             <Text fz={13} c="dimmed">
               Catch-all: tags mail to <b>any</b> @{form.values.email.trim().slice(2) || 'domain'} address and lets you <b>reply</b> from that exact
-              address. New messages still use your main address — not random *@ ones. SMTP must allow sending as these addresses (e.g. Mailcow
+              address. New messages still use your main address, not random *@ ones. SMTP must allow sending as these addresses (e.g. Mailcow
               sender ACL).
             </Text>
           </Group>

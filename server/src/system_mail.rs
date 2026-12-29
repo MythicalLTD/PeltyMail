@@ -33,7 +33,7 @@ pub async fn resolve_system_account(
     let acc = Account::find_by_id(id)
         .one(&state.db)
         .await?
-        .ok_or_else(|| AppError::bad("System mail mailbox no longer exists — pick another in Access"))?;
+        .ok_or_else(|| AppError::bad("System mail mailbox no longer exists. Pick another in Access"))?;
     if acc.user_id != admin_user_id {
         // allow any admin's configured mailbox as long as it still exists and belongs to an admin
         let owner = crate::entities::User::find_by_id(acc.user_id)
@@ -101,7 +101,7 @@ pub async fn send_token_mail(
         (
             format!("You're invited to {}", brand.app_name),
             format!(
-                "You've been invited to {} — a self-hosted inbox. Open the link to create your login, then connect the email you want to read there.",
+                "You've been invited to {}, a self-hosted inbox. Open the link to create your login, then connect the email you want to read there.",
                 brand.app_name
             ),
             "Accept invite",

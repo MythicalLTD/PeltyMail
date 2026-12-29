@@ -31,7 +31,7 @@ if [[ ! -d "$TMP/data" ]]; then
   exit 1
 fi
 if [[ ! -f "$TMP/data/secret.key" ]]; then
-  echo "warning: restored tree has no secret.key — sealed secrets will not decrypt" >&2
+  echo "warning: restored tree has no secret.key: sealed secrets will not decrypt" >&2
 fi
 
 mkdir -p "$(dirname "$TARGET")"
@@ -54,7 +54,7 @@ if [[ "$URL" == postgres://* || "$URL" == postgresql://* ]]; then
       psql "$URL" -v ON_ERROR_STOP=1 -f "$SQL"
     fi
   else
-    echo "note: no sibling $SQL — only filesystem data was restored" >&2
+    echo "note: no sibling $SQL: only filesystem data was restored" >&2
   fi
 fi
 

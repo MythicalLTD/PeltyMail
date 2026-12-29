@@ -1,0 +1,14 @@
+# Everything needed to build the Linux desktop packages. Used by scripts/build-desktop-linux.sh.
+# Ubuntu 22.04 on purpose: packages built here also run on Debian 12 and anything newer.
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl file git libayatana-appindicator3-dev librsvg2-dev \
+      libssl-dev libwebkit2gtk-4.1-dev libxdo-dev patchelf pkg-config rpm wget xdg-utils \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+RUN npm install -g @tauri-apps/cli@2.13.1
+ENV PATH=/root/.cargo/bin:$PATH APPIMAGE_EXTRACT_AND_RUN=1 CARGO_TARGET_DIR=/target
+WORKDIR /src/desktop

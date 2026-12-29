@@ -1,4 +1,4 @@
-﻿# PeltyMail — Windows PowerShell twin of Makefile
+﻿# PeltyMail: Windows PowerShell twin of Makefile
 # Usage:  .\make.ps1 setup
 #         .\make.ps1 dev
 # Or:     .\make.cmd setup

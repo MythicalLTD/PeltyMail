@@ -153,6 +153,8 @@ pub mod account {
         pub name: String,
         pub email: String,
         pub color: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub webmail_url: Option<String>,
         pub imap_host: String,
         pub imap_port: i32,
         /// "tls" | "starttls" | "none"
@@ -300,6 +302,23 @@ pub mod outbox {
         pub subject: String,
         pub recipients: String,
         pub created_at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod ews_mail_id {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "ews_mail_ids")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub account_id: i32,
+        pub item_id: String,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

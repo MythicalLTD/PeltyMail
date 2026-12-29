@@ -37,7 +37,7 @@ fn image(bytes: Vec<u8>, mime: &'static str, max_age: u32) -> Response {
 }
 
 async fn file(path: &std::path::Path, mime: &'static str) -> AppResult<Response> {
-    match tokio::fs::read(path).await {
+    match media::read(path).await {
         Ok(b) => Ok(image(b, mime, 31_536_000)), // URLs carry ?v=<mtime>
         Err(_) => Err(AppError::NotFound),
     }
@@ -78,12 +78,12 @@ pub async fn avatar(
         .collect();
     mine.sort_by_key(|i| i.email.starts_with('*'));
     for i in mine {
-        if let Ok(b) = tokio::fs::read(media::identity_avatar(i.id)).await {
+        if let Ok(b) = media::read(&media::identity_avatar(i.id)).await {
             return Ok(image(b, "image/png", 3600));
         }
     }
     if email == user.email.to_lowercase() {
-        if let Ok(b) = tokio::fs::read(media::user_avatar(user.id)).await {
+        if let Ok(b) = media::read(&media::user_avatar(user.id)).await {
             return Ok(image(b, "image/png", 3600));
         }
     }

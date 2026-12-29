@@ -1,4 +1,5 @@
 import { api } from './api';
+import { getDesktop, isDesktopApp, saveDesktop } from './desktop';
 
 export type PushState =
   | 'unsupported' // browser has no Web Push
@@ -26,6 +27,7 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
 }
 
 export async function getPushState(): Promise<PushState> {
+  if (isDesktopApp) return (await getDesktop()).notifications ? 'on' : 'off';
   if (!window.isSecureContext) return 'insecure';
   const hasPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   if (!hasPush) return isIOS() && !isStandalone() ? 'ios-needs-install' : 'unsupported';
@@ -90,6 +92,10 @@ function subscribeWithTimeout(reg: ServiceWorkerRegistration, key: string): Prom
 
 /** Must be called from a user gesture (button click), especially on iOS. */
 export async function enablePush(): Promise<void> {
+  if (isDesktopApp) {
+    await saveDesktop({ notifications: true });
+    return;
+  }
   try {
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') throw new Error('Notifications were not allowed');
@@ -130,6 +136,10 @@ export async function enablePush(): Promise<void> {
 }
 
 export async function disablePush(): Promise<void> {
+  if (isDesktopApp) {
+    await saveDesktop({ notifications: false });
+    return;
+  }
   const reg = await navigator.serviceWorker.getRegistration();
   const sub = await reg?.pushManager.getSubscription();
   if (sub) {
@@ -139,12 +149,14 @@ export async function disablePush(): Promise<void> {
 }
 
 export async function currentEndpoint(): Promise<string | undefined> {
+  if (isDesktopApp) return undefined;
   const reg = await navigator.serviceWorker?.getRegistration();
   const sub = await reg?.pushManager.getSubscription();
   return sub?.endpoint;
 }
 
 export function clearBadge() {
+  if (isDesktopApp) return; // shows the unread count instead, see useDesktopBadge
   navigator.serviceWorker?.controller?.postMessage({ type: 'clear-badge' });
   (navigator as any).clearAppBadge?.().catch?.(() => {});
 }

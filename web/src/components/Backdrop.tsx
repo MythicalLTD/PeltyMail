@@ -58,7 +58,7 @@ export function applyLook(look: Partial<Look>) {
     /* private mode */
   }
   const root = document.documentElement;
-  // Floating is opaque cards — never liquid glass.
+  // Floating is opaque cards, never liquid glass.
   root.dataset.glass = next.style === 'glass' ? 'on' : 'off';
   root.dataset.style = next.style === 'float' ? 'float' : next.style === 'simple' ? 'simple' : next.style;
   root.dataset.bg = next.style === 'float' || next.style === 'simple' ? 'none' : next.background;

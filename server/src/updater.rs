@@ -377,6 +377,9 @@ fn package_upgrade_command() -> Option<String> {
 
 /// Why this installation cannot update itself, if it cannot.
 pub fn blocked_reason(cfg: &Config) -> Option<String> {
+    if cfg.desktop {
+        return Some("The desktop app is updated by installing a newer version.".into());
+    }
     if let Some(cmd) = package_upgrade_command() {
         return Some(format!(
             "Installed from a system package: update with `{cmd}`. \

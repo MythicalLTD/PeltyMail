@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Box, Button, Menu, Stack, Text, UnstyledButton, useMantineColorScheme, useComputedColorScheme } from '@mantine/core';
 import { useDebouncedCallback, useMediaQuery } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
@@ -11,10 +11,11 @@ import {
   IconAt,
   IconBell,
   IconCopy,
+  IconDots,
+  IconFolderPlus,
   IconLayoutList,
   IconMail,
   IconShare2,
-  IconStar,
   IconX,
   IconFile,
   IconFolder,
@@ -39,17 +40,22 @@ import {
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { api, type Account, type Folder } from '../lib/api';
 import { encodeFolder } from '../lib/format';
+import { folderTree } from '../lib/folderTree';
 import { SyncStatus } from './SyncStatus';
 import { DISMISS, LOCAL, prefsSynced, putPrefs, writeLocal } from '../lib/userPrefs';
 import { keys, useAccounts, useFolders, useIdentities, useMe, useOutbox, usePrefs, useSavePrefs, useSnoozed } from '../hooks/data';
 import { applyLook } from './Backdrop';
 import { useCompose } from './Compose';
 import { ContextMenu, useContextMenu } from './ContextMenu';
+import { FolderMenuItems, useFolderActions } from './FolderActions';
+import { canDrop, mailDrag } from '../lib/mailDrag';
+import { Count, ListMotion, calm, useGlidingHighlight } from './ListMotion';
 import { Logo } from './Logo';
 import { ListRow, Sheet, IdentityMark, SelfAvatar } from './ui';
 import { PushCard, usePushState } from './PushCard';
 import { getOfflineStatus, subscribeOfflineStatus, type OfflineStatus } from '../lib/offline';
 import { enablePush } from '../lib/push';
+import { isDesktopApp } from '../lib/desktop';
 
 const COLLAPSED_KEY = LOCAL.collapsed;
 
@@ -96,6 +102,18 @@ export const FOLDER_ICONS: Record<string, typeof IconInbox> = {
   junk: IconAlertOctagon,
   archive: IconArchive,
 };
+
+// Standard names for special folders, whatever language the server uses (like Apple Mail).
+const SPECIAL_LABELS: Record<string, string> = {
+  inbox: 'Inbox',
+  drafts: 'Drafts',
+  sent: 'Sent',
+  archive: 'Archive',
+  junk: 'Junk',
+  trash: 'Trash',
+};
+
+export const folderLabel = (f: Pick<Folder, 'special' | 'name'>) => (f.special && SPECIAL_LABELS[f.special]) || f.name;
 
 export const folderIcon = (f: Folder) => (f.special && FOLDER_ICONS[f.special]) || IconFolder;
 
@@ -212,6 +230,74 @@ function useSidebarWidth() {
   return { width, onResizePointerDown, onResizeDoubleClick };
 }
 
+/** Collapsed parent folders of one account, remembered on this device. */
+function useCollapsedFolders(accountId: number) {
+  const key = `pm-folders-collapsed:${accountId}`;
+  const [set, setSet] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(key) || '[]') as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (path: string) =>
+    setSet((cur) => {
+      const next = new Set(cur);
+      if (!next.delete(path)) next.add(path);
+      try {
+        localStorage.setItem(key, JSON.stringify([...next]));
+      } catch {
+        /* storage full or disabled: still works for this session */
+      }
+      return next;
+    });
+  return [set, toggle] as const;
+}
+
+/** Folder rows as drop targets for mail; staying over a closed row for a moment opens it. */
+function useMailDrop(accountId: number) {
+  const [over, setOver] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const leave = () => {
+    clearTimeout(timer.current);
+    setOver(null);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const hold = (open?: () => void) => {
+    clearTimeout(timer.current);
+    if (open && mailDrag()?.accountId === accountId) timer.current = setTimeout(open, 700);
+  };
+  const target = (f: Folder, open?: () => void) => ({
+    'data-drop': over === f.path || undefined,
+    onDragEnter: () => {
+      hold(open);
+      setOver(canDrop(accountId, f) ? f.path : null);
+    },
+    onDragOver: (e: DragEvent) => {
+      if (!canDrop(accountId, f)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    },
+    // moving onto the icon or the label inside the row is not leaving it
+    onDragLeave: (e: DragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        clearTimeout(timer.current);
+        setOver((cur) => (cur === f.path ? null : cur));
+      }
+    },
+    onDrop: (e: DragEvent) => {
+      const ok = canDrop(accountId, f);
+      leave();
+      if (!ok) return;
+      e.preventDefault();
+      // the folder "swallows" the mail
+      if (!calm()) e.currentTarget.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.04)' }, { transform: 'scale(1)' }], { duration: 260, easing: 'ease-out' });
+      mailDrag()!.drop(f);
+    },
+  });
+  return { target, hold, leave };
+}
+
 function AccountNav({ account, showName }: { account: Account; showName: boolean }) {
   const { data: folders = [], isLoading } = useFolders(account.id);
   const params = useParams();
@@ -223,10 +309,19 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
   const { collapsed, toggle } = useAccountCollapsed(account.id, active !== undefined);
   const visible = folders.filter((f) => f.selectable && f.path !== 'Snoozed');
   const unread = visible.reduce((n, f) => n + (f.unread || 0), 0);
+  const [collapsedFolders, toggleFolder] = useCollapsedFolders(account.id);
+  const rows = folderTree(visible, collapsedFolders, folderLabel, active);
+  // Under an account name, folders line up with the name so they read as belonging to it.
+  // Otherwise leave room for chevrons only when there are nested folders.
+  const baseIndent = showName ? 30 : rows.some((r) => r.hasChildren) ? 26 : 10;
 
   const accountMenu = useContextMenu();
   const folderMenu = useContextMenu();
   const [ctxFolder, setCtxFolder] = useState<Folder | null>(null);
+
+  const act = useFolderActions(account.id);
+  const canWrite = account.can_write !== false;
+  const drop = useMailDrop(account.id);
 
   const openFolder = (f: Folder) => navigate(`/mail/${account.id}/${encodeFolder(f.path)}`);
   const refreshFolders = () => {
@@ -245,7 +340,7 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
   return (
     <Stack gap={2}>
       {showName && (
-        <div className="pm-account-head" onContextMenu={accountMenu.open}>
+        <div className="pm-account-head" onContextMenu={accountMenu.open} onDragEnter={() => drop.hold(collapsed ? toggle : undefined)} onDragLeave={drop.leave}>
           <UnstyledButton className="pm-account-toggle" onClick={toggle} aria-expanded={!collapsed} aria-label={collapsed ? 'Expand mailbox' : 'Collapse mailbox'} title={collapsed ? 'Expand' : 'Collapse'}>
             <IconChevronDown size={14} stroke={2} style={{ transform: collapsed ? 'rotate(-90deg)' : undefined, transition: 'transform 150ms' }} />
           </UnstyledButton>
@@ -253,32 +348,68 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
             {account.name}
             {account.shared ? <span className="pm-account-shared">Shared</span> : null}
           </UnstyledButton>
-          {collapsed && unread > 0 ? <span className="pm-count">{unread}</span> : null}
+          {collapsed && unread > 0 ? <Count>{unread}</Count> : null}
+          {canWrite && !collapsed && (
+            <button type="button" className="pm-folder-more" onClick={() => act.create()} aria-label={`New folder in ${account.name}`} title="New folder">
+              <IconPlus size={14} stroke={2} />
+            </button>
+          )}
         </div>
       )}
       {!collapsed && isLoading && visible.length === 0 && <div className="pm-inline-loading">Loading folders</div>}
+      <ListMotion className="pm-folder-list" list="" ids={collapsed ? '' : rows.map((r) => r.folder.path).join('\n')} resize>
       {!collapsed &&
-        visible.map((f) => {
+        rows.map(({ folder: f, depth, hasChildren, expanded, hidden }) => {
           const Icon = folderIcon(f);
-          const depth = f.delimiter ? f.path.split(f.delimiter).length - 1 : 0;
+          // A collapsed parent shows its subfolders' unread mail too, so nothing goes unseen.
+          const count = (f.unread || 0) + hidden.reduce((n, h) => n + (h.unread || 0), 0);
+          const indent = baseIndent + depth * 16;
           return (
-            <button
-              key={f.path}
-              className="pm-navitem"
-              data-active={active === f.path && !search.get('to')}
-              style={{ paddingLeft: 10 + depth * 14 }}
-              onClick={() => openFolder(f)}
-              onContextMenu={(e) => {
-                setCtxFolder(f);
-                folderMenu.open(e);
-              }}
-            >
-              <Icon size={17} stroke={1.6} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.special === 'inbox' ? 'Inbox' : f.name}</span>
-              {f.unread ? <span className="pm-count">{f.unread}</span> : null}
-            </button>
+            <div key={f.path} data-row={f.path} className="pm-folder-row" {...drop.target(f, hasChildren && !expanded ? () => toggleFolder(f.path) : undefined)}>
+              <button
+                className="pm-navitem"
+                data-active={active === f.path && !search.get('to')}
+                style={{ paddingLeft: indent }}
+                onClick={() => openFolder(f)}
+                onContextMenu={(e) => {
+                  setCtxFolder(f);
+                  folderMenu.open(e);
+                }}
+                aria-level={depth + 1}
+              >
+                <Icon size={17} stroke={1.6} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{folderLabel(f)}</span>
+                {count ? <Count>{count}</Count> : null}
+              </button>
+              <button
+                type="button"
+                className="pm-folder-more"
+                onClick={(e) => {
+                  setCtxFolder(f);
+                  folderMenu.open(e);
+                }}
+                aria-label={`Options for ${folderLabel(f)}`}
+                title="Options"
+              >
+                <IconDots size={15} stroke={2} />
+              </button>
+              {hasChildren && (
+                <button
+                  type="button"
+                  className="pm-folder-toggle"
+                  style={{ left: indent - 19 }}
+                  onClick={() => toggleFolder(f.path)}
+                  aria-expanded={expanded}
+                  aria-label={`${expanded ? 'Collapse' : 'Expand'} ${folderLabel(f)}`}
+                  title={expanded ? 'Collapse' : 'Expand'}
+                >
+                  <IconChevronDown size={12} stroke={2.2} style={{ transform: expanded ? undefined : 'rotate(-90deg)', transition: 'transform 150ms' }} />
+                </button>
+              )}
+            </div>
           );
         })}
+      </ListMotion>
 
       <ContextMenu opened={accountMenu.opened} onChange={accountMenu.setOpened} pos={accountMenu.pos} width={220}>
         <Menu.Item
@@ -308,6 +439,17 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
         >
           Refresh folders
         </Menu.Item>
+        {canWrite && (
+          <Menu.Item
+            leftSection={<IconFolderPlus size={16} stroke={1.75} />}
+            onClick={() => {
+              accountMenu.close();
+              act.create();
+            }}
+          >
+            New folder…
+          </Menu.Item>
+        )}
         <Menu.Divider />
         <Menu.Item
           leftSection={<IconSettings size={16} stroke={1.75} />}
@@ -359,6 +501,19 @@ function AccountNav({ account, showName }: { account: Account; showName: boolean
         >
           Copy path
         </Menu.Item>
+        {canWrite && <Menu.Divider />}
+        {ctxFolder && <FolderMenuItems account={account} folder={visible.find((f) => f.path === ctxFolder.path) ?? ctxFolder} onPick={folderMenu.close} />}
+        {canWrite && (
+          <Menu.Item
+            leftSection={<IconPlus size={16} stroke={1.75} />}
+            onClick={() => {
+              folderMenu.close();
+              act.create();
+            }}
+          >
+            New folder…
+          </Menu.Item>
+        )}
         <Menu.Divider />
         <Menu.Item
           leftSection={<IconSettings size={16} stroke={1.75} />}
@@ -397,7 +552,7 @@ function UserMenu() {
               {me?.name}
             </Text>
             <Text fz={11} c="dimmed" truncate lh={1.2}>
-              {me?.email}
+              {isDesktopApp ? 'On this computer' : me?.email}
             </Text>
           </span>
         </UnstyledButton>
@@ -414,10 +569,14 @@ function UserMenu() {
         <Menu.Item leftSection={scheme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />} onClick={() => setColorScheme(scheme === 'dark' ? 'light' : 'dark')}>
           {scheme === 'dark' ? 'Light mode' : 'Dark mode'}
         </Menu.Item>
-        <Menu.Divider />
-        <Menu.Item leftSection={<IconLogout size={16} />} onClick={logout}>
-          Sign out
-        </Menu.Item>
+        {!isDesktopApp && (
+          <>
+            <Menu.Divider />
+            <Menu.Item leftSection={<IconLogout size={16} />} onClick={logout}>
+              Sign out
+            </Menu.Item>
+          </>
+        )}
       </Menu.Dropdown>
     </Menu>
   );
@@ -436,9 +595,12 @@ export function Sidebar() {
   const { data: snoozed = [] } = useSnoozed();
   const addresses = identities.filter((i) => i.wildcard || !accounts.some((a) => a.email === i.email));
   const { width, onResizePointerDown, onResizeDoubleClick } = useSidebarWidth();
+  const { accountId: inAccount, folder: inFolder } = useParams();
+  // opening a message changes the address, not the highlighted entry
+  const nav = useGlidingHighlight(inFolder ? `${inAccount}/${inFolder}/${currentTo ?? ''}` : location.pathname.split('/')[1]);
 
   return (
-    <nav className="pm-sidebar" aria-label="Main" style={{ width }}>
+    <nav ref={nav} className="pm-sidebar" aria-label="Main" style={{ width }}>
       <div
         className="pm-sidebar-resize"
         role="separator"
@@ -470,7 +632,7 @@ export function Sidebar() {
             <AccountNav key={a.id} account={a} showName={accounts.length > 1} />
           ))}
         </Stack>
-        <Stack gap={1} mt={10}>
+        <Stack gap={1} className="pm-sidebar-tools">
           <button className="pm-navitem" data-active={location.pathname === '/calendar'} onClick={() => navigate('/calendar')}>
             <IconCalendar size={17} stroke={1.6} />
             Calendar
@@ -490,12 +652,12 @@ export function Sidebar() {
           <button className="pm-navitem" data-active={location.pathname === '/outbox'} onClick={() => navigate('/outbox')}>
             <IconClock size={17} stroke={1.6} />
             Scheduled
-            {outbox.length ? <span className="pm-count">{outbox.length}</span> : null}
+            {outbox.length ? <Count>{outbox.length}</Count> : null}
           </button>
           <button className="pm-navitem" data-active={location.pathname === '/snoozed'} onClick={() => navigate('/snoozed')}>
             <IconAlarm size={17} stroke={1.6} />
             Snoozed
-            {snoozed.length ? <span className="pm-count">{snoozed.length}</span> : null}
+            {snoozed.length ? <Count>{snoozed.length}</Count> : null}
           </button>
         </Stack>
         {addresses.length > 0 && (
@@ -537,19 +699,20 @@ export function Sidebar() {
 export function TabBar() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [search] = useSearchParams();
   const accountId = useCurrentAccountId();
   const compose = useCompose();
   const path = location.pathname;
   const onMail = path.startsWith('/mail');
-  const unread = search.get('unread') === '1';
-  const starred = search.get('flagged') === '1';
-  const base = accountId ? `/mail/${accountId}/INBOX` : '/';
+  const params = useParams();
+  // stay in the mailbox you are looking at, including "All inboxes"
+  const box = onMail && params.accountId ? params.accountId : accountId;
+  const base = box ? `/mail/${box}/INBOX` : '/';
+  const inInbox = decodeURIComponent(params.folder || '').toUpperCase() === 'INBOX';
   const tabs = [
-    { key: 'inbox', label: 'Inbox', icon: IconInbox, active: onMail && !unread && !starred, go: () => navigate(base) },
-    { key: 'unread', label: 'Unread', icon: IconMail, active: onMail && unread, go: () => navigate(`${base}?unread=1`) },
-    { key: 'starred', label: 'Starred', icon: IconStar, active: onMail && starred, go: () => navigate(`${base}?flagged=1`) },
-    { key: 'addresses', label: 'Addresses', icon: IconAt, active: path.startsWith('/addresses'), go: () => navigate('/addresses') },
+    { key: 'mail', label: 'Mail', icon: IconMail, active: onMail, go: () => (onMail && inInbox && !location.search ? window.dispatchEvent(new Event('pm-scroll-top')) : navigate(base)) },
+    { key: 'calendar', label: 'Calendar', icon: IconCalendar, active: path.startsWith('/calendar'), go: () => navigate('/calendar') },
+    { key: 'contacts', label: 'Contacts', icon: IconAddressBook, active: path.startsWith('/contacts'), go: () => navigate('/contacts') },
+    { key: 'tasks', label: 'Tasks', icon: IconChecklist, active: path.startsWith('/tasks'), go: () => navigate('/tasks') },
   ];
   return (
     <nav className="pm-tabbar2" aria-label="Main" style={{ ['--pm-tab-i' as string]: Math.max(0, tabs.findIndex((t) => t.active)) }}>
@@ -774,6 +937,46 @@ export function AppFrame({ children }: { children: ReactNode }) {
   );
 }
 
+// ------------------------------------------------------ account switcher (phone)
+
+/** One tap between accounts, above the phone message list. */
+export function AccountSwitcher() {
+  const { data: accounts = [] } = useAccounts();
+  const params = useParams();
+  const ref = useRef<HTMLDivElement>(null);
+  const current = params.accountId;
+  useEffect(() => {
+    const on = ref.current?.querySelector<HTMLElement>('[aria-current]');
+    const row = ref.current;
+    if (!on || !row) return;
+    // only move when the active one is not fully visible
+    const [o, r] = [on.getBoundingClientRect(), row.getBoundingClientRect()];
+    if (o.right > r.right - 16) row.scrollLeft += o.right - r.right + 16;
+    else if (o.left < r.left + 16) row.scrollLeft += o.left - r.left - 16;
+  }, [current, accounts.length]);
+  if (accounts.length < 2) return null;
+  return (
+    <div ref={ref} className="pm-accounts pm-hscroll" role="navigation" aria-label="Accounts">
+      <AccountPill to="all" label="All inboxes" active={current === 'all'} />
+      {accounts.map((a) => (
+        <AccountPill key={a.id} to={String(a.id)} label={a.name} active={current === String(a.id)} accountId={a.id} />
+      ))}
+    </div>
+  );
+}
+
+function AccountPill({ to, label, active, accountId }: { to: string; label: string; active: boolean; accountId?: number }) {
+  const navigate = useNavigate();
+  const { data: folders = [] } = useFolders(accountId);
+  const unread = folders.find((f) => f.special === 'inbox' || f.path.toUpperCase() === 'INBOX')?.unread ?? 0;
+  return (
+    <button type="button" className="pm-account-pill" data-active={active || undefined} aria-current={active ? 'true' : undefined} onClick={() => navigate(`/mail/${to}/INBOX`)}>
+      <span>{label}</span>
+      {unread > 0 && <span className="pm-num">{unread > 999 ? '999+' : unread}</span>}
+    </button>
+  );
+}
+
 // --------------------------------------------------- folder picker sheet
 
 export function FolderSheet({ opened, onClose }: { opened: boolean; onClose: () => void }) {
@@ -790,12 +993,16 @@ export function FolderSheet({ opened, onClose }: { opened: boolean; onClose: () 
       <Stack gap={20}>
         <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
           {accounts.length > 1 && <ListRow icon={<IconInbox size={18} stroke={1.75} />} title="All inboxes" chevron={false} onClick={() => go('/mail/all/INBOX')} />}
-          <ListRow icon={<IconClock size={18} stroke={1.75} />} title="Scheduled" chevron={false} right={outbox.length ? <span className="pm-count">{outbox.length}</span> : undefined} onClick={() => go('/outbox')} />
-          <ListRow icon={<IconAlarm size={18} stroke={1.75} />} title="Snoozed" chevron={false} right={snoozed.length ? <span className="pm-count">{snoozed.length}</span> : undefined} onClick={() => go('/snoozed')} />
+          <ListRow icon={<IconClock size={18} stroke={1.75} />} title="Scheduled" chevron={false} right={outbox.length ? <Count>{outbox.length}</Count> : undefined} onClick={() => go('/outbox')} />
+          <ListRow icon={<IconAlarm size={18} stroke={1.75} />} title="Snoozed" chevron={false} right={snoozed.length ? <Count>{snoozed.length}</Count> : undefined} onClick={() => go('/snoozed')} />
         </div>
         {accounts.map((a) => (
           <FolderGroup key={a.id} account={a} showName={accounts.length > 1} onPick={onClose} />
         ))}
+        <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
+          <ListRow icon={<IconAt size={18} stroke={1.75} />} title="Addresses" chevron={false} onClick={() => go('/addresses')} />
+          <ListRow icon={<IconNotes size={18} stroke={1.75} />} title="Memos" chevron={false} onClick={() => go('/memos')} />
+        </div>
       </Stack>
     </Sheet>
   );
@@ -807,6 +1014,8 @@ function FolderGroup({ account, showName, onPick }: { account: Account; showName
   const params = useParams();
   const active = Number(params.accountId) === account.id ? decodeURIComponent(params.folder || '') : '';
   const { collapsed, toggle } = useAccountCollapsed(account.id, !!active);
+  const act = useFolderActions(account.id);
+  const canWrite = account.can_write !== false;
   const visible = folders.filter((f) => f.selectable && f.path !== 'Snoozed');
   const unread = visible.reduce((n, f) => n + (f.unread || 0), 0);
   return (
@@ -820,28 +1029,52 @@ function FolderGroup({ account, showName, onPick }: { account: Account; showName
             {account.name}
             {account.shared ? <span className="pm-account-shared">Shared</span> : null}
           </UnstyledButton>
-          {collapsed && unread > 0 ? <span className="pm-count">{unread}</span> : null}
+          {collapsed && unread > 0 ? <Count>{unread}</Count> : null}
         </div>
       )}
       {!collapsed && (
         <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
-          {visible.map((f) => {
+          {folderTree(visible, new Set(), folderLabel, active).map(({ folder: f, depth }) => {
             const Icon = folderIcon(f);
             return (
-              <ListRow
-                key={f.path}
-                icon={<Icon size={18} stroke={1.75} />}
-                title={f.special === 'inbox' ? 'Inbox' : f.name}
-                active={active === f.path}
-                chevron={false}
-                right={f.unread ? <span className="pm-count">{f.unread}</span> : undefined}
-                onClick={() => {
-                  navigate(`/mail/${account.id}/${encodeFolder(f.path)}`);
-                  onPick();
-                }}
-              />
+              <div key={f.path} className="pm-sheet-folder" style={depth ? { paddingLeft: depth * 18 } : undefined}>
+                <ListRow
+                  icon={<Icon size={18} stroke={1.75} />}
+                  title={folderLabel(f)}
+                  active={active === f.path}
+                  chevron={false}
+                  right={f.unread ? <Count>{f.unread}</Count> : undefined}
+                  onClick={() => {
+                    navigate(`/mail/${account.id}/${encodeFolder(f.path)}`);
+                    onPick();
+                  }}
+                />
+                {canWrite && (
+                  <Menu position="bottom-end" width={220} withinPortal>
+                    <Menu.Target>
+                      <button type="button" className="pm-sheet-more" aria-label={`Options for ${folderLabel(f)}`}>
+                        <IconDots size={18} stroke={2} />
+                      </button>
+                    </Menu.Target>
+                    <Menu.Dropdown>
+                      <FolderMenuItems account={account} folder={f} onPick={onPick} />
+                    </Menu.Dropdown>
+                  </Menu>
+                )}
+              </div>
             );
           })}
+          {canWrite && (
+            <ListRow
+              icon={<IconFolderPlus size={18} stroke={1.75} />}
+              title="New folder"
+              chevron={false}
+              onClick={() => {
+                onPick();
+                act.create();
+              }}
+            />
+          )}
         </div>
       )}
     </div>
@@ -894,7 +1127,7 @@ export function ThemeColorSync() {
     const color = scheme === 'dark' ? '#1c1c1e' : '#f2f2f7';
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
     document.documentElement.style.background = color;
-    // Accent hues differ for light/dark — re-apply from the cached look.
+    // Accent hues differ for light/dark: re-apply from the cached look.
     applyLook({});
   }, [scheme, wco]);
   return null;

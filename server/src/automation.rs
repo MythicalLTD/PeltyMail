@@ -351,6 +351,7 @@ pub enum Applier<'a> {
     /// an IMAP session with INBOX selected
     Imap(&'a mut ImapSession),
     Jmap,
+    Ews,
 }
 
 /// Everything that should happen for freshly arrived INBOX mail.
@@ -392,6 +393,7 @@ pub async fn process_new(
         let res = match applier {
             Applier::Imap(sess) => apply(sess, &decisions).await.map(|_| ()),
             Applier::Jmap => crate::jmap::apply(state, acc, &decisions).await,
+            Applier::Ews => crate::mail::ews_mail::apply(state, acc, &decisions).await,
         };
         if let Err(e) = res {
             tracing::warn!("account {}: applying rules failed: {e}", acc.id);

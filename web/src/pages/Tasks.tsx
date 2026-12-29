@@ -4,8 +4,9 @@ import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { IconNote, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react';
 import dayjs from 'dayjs';
+import { modals } from '@mantine/modals';
 import { api } from '../lib/api';
-import { useAccounts } from '../hooks/data';
+import { exchangeLogins, useAccounts } from '../hooks/data';
 import { AppFrame } from '../components/Shell';
 import { Circle, Group as RowGroup, ListRow, Sheet } from '../components/ui';
 
@@ -132,9 +133,26 @@ function useSync(kind: Kind, activeId: number | null) {
   });
 }
 
+const askConfirm = (title: string, text: string, label: string) =>
+  new Promise<boolean>((done) =>
+    modals.openConfirmModal({
+      title,
+      centered: true,
+      children: (
+        <Text fz={14} c="dimmed">
+          {text}
+        </Text>
+      ),
+      labels: { confirm: label, cancel: 'Cancel' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => done(true),
+      onCancel: () => done(false),
+    }),
+  );
+
 async function removeList(kind: Kind, list: TaskList, qc: ReturnType<typeof useQueryClient>, after: () => void) {
   const what = list.source === 'local' ? `and everything in it` : `from PeltyMail (nothing is deleted on ${SOURCE_LABEL[list.source] ?? list.source})`;
-  if (!window.confirm(`Remove “${list.name}” ${what}?`)) return;
+  if (!(await askConfirm(`Remove “${list.name}”?`, `This removes it ${what}.`, 'Remove'))) return;
   try {
     await api.del(`/task-lists/${list.id}`);
     qc.invalidateQueries({ queryKey: ['task-lists', kind] });
@@ -559,7 +577,7 @@ function AddListSheet({
 }) {
   const qc = useQueryClient();
   const { data: accounts = [] } = useAccounts();
-  const passwordAccounts = accounts.filter((a) => a.auth_type === 'password' && !a.shared);
+  const passwordAccounts = exchangeLogins(accounts);
   const blank = { name: '', source: 'local', external_url: '', external_id: '', auth_user: '', auth_pass: '', account_id: '' };
   const [form, setForm] = useState(blank);
   const [adding, setAdding] = useState(false);

@@ -54,8 +54,11 @@ import {
   type OfflineDownloadLimit,
 } from '../lib/offline';
 import { currentEndpoint, disablePush } from '../lib/push';
+import { isDesktopApp } from '../lib/desktop';
+import { DesktopSettings } from '../components/DesktopSettings';
 import { friendlyPasskeyError, passkeysSupported, registerPasskey } from '../lib/webauthn';
 import { keys, useAccounts, useIdentities, useMe, useOAuthProviders, usePrefs } from '../hooks/data';
+import { OabSync } from '../components/OabSync';
 import { AccountForm, CatchAllSwitch } from '../components/AccountForm';
 import { IdentityForm } from '../components/IdentityForm';
 import { PushCard, usePushState } from '../components/PushCard';
@@ -84,6 +87,7 @@ const NAV: NavItem[] = [
   { key: '', title: 'General', tint: '#8e8e93', icon: IconSettings, group: 'You', terms: 'undo send delete confirm profile avatar' },
   { key: 'appearance', title: 'Appearance', tint: '#bf5af2', icon: IconPalette, group: 'You', terms: 'theme dark light floating accent color style' },
   { key: 'notifications', title: 'Notifications', tint: '#ff9f0a', icon: IconBell, group: 'You', terms: 'push devices' },
+  { key: 'computer', title: 'This computer', tint: '#0a84ff', icon: IconDeviceDesktop, group: 'You', terms: 'pin lock startup login autostart background tray sound desktop' },
   { key: 'security', title: 'Security', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in 2fa totp passkey session device' },
   { key: 'encryption', title: 'Encryption', tint: '#64d2ff', icon: IconLock, group: 'You', terms: 'pgp openpgp encrypt key' },
   { key: 'ai', title: 'AI assist', tint: '#bf5af2', icon: IconRobot, group: 'You', terms: 'ai summarize reply' },
@@ -108,7 +112,7 @@ function SettingsNav() {
   const { data: me } = useMe();
   const [q, setQ] = useState('');
   const needle = q.trim().toLowerCase();
-  const items = NAV.filter((n) => (!n.admin || me?.is_admin) && (!needle || `${n.title} ${n.terms ?? ''}`.toLowerCase().includes(needle)));
+  const items = NAV.filter((n) => (!n.admin || me?.is_admin) && (n.key !== 'security' || !isDesktopApp) && (n.key !== 'computer' || isDesktopApp) && (!needle || `${n.title} ${n.terms ?? ''}`.toLowerCase().includes(needle)));
   const groups = [...new Set(items.map((n) => n.group))];
   const go = (key: string) => {
     if (key === 'admin') {
@@ -303,7 +307,7 @@ function Overview() {
           ) : null}
         </div>
         <Text className="pm-settings-profile-mail" truncate>
-          {me?.email}
+          {isDesktopApp ? 'On this computer' : me?.email}
           {me?.is_admin ? ' · Admin' : ''}
         </Text>
       </div>
@@ -381,7 +385,7 @@ function Overview() {
       </RowGroup>
 
       {!desktop && (<>
-      <RowGroup title="Security">
+      {!isDesktopApp && <RowGroup title="Security">
         <ListRow
           tint="#30d158"
           icon={<IconFingerprint size={17} stroke={1.75} color="#fff" />}
@@ -400,7 +404,7 @@ function Overview() {
         {me?.is_admin && (
           <ListRow tint="#8e8e93" icon={<IconServer size={17} stroke={1.75} color="#fff" />} title="Admin" subtitle="People and registration" onClick={() => navigate('/admin')} />
         )}
-      </RowGroup>
+      </RowGroup>}
 
       <RowGroup title="Appearance">
         <ListRow
@@ -413,9 +417,11 @@ function Overview() {
       </RowGroup>
       </>)}
 
-      <RowGroup>
-        <ListRow tint="#ff453a" icon={<IconLogout size={17} stroke={1.75} color="#fff" />} title="Sign out" danger chevron={false} onClick={logout} />
-      </RowGroup>
+      {!isDesktopApp && (
+        <RowGroup>
+          <ListRow tint="#ff453a" icon={<IconLogout size={17} stroke={1.75} color="#fff" />} title="Sign out" danger chevron={false} onClick={logout} />
+        </RowGroup>
+      )}
     </Page>
   );
 }
@@ -423,6 +429,7 @@ function Overview() {
 // ------------------------------------------------------------- accounts
 
 function AccountsPage() {
+  const { data: me } = useMe();
   const appName = useAppName();
   const { data: accounts = [] } = useAccounts();
   const qc = useQueryClient();
@@ -510,6 +517,9 @@ function AccountsPage() {
             ) : (
               <AccountForm account={editing === 'new' ? undefined : editing} onDone={closeEdit} returnTo="/settings/accounts" />
             )}
+            {me && editing !== 'new' && editing.auth_type === 'ews' && !editing.shared && editing.smtp_host && (
+              <OabSync key={`${me.id}:${editing.id}`} userId={me.id} accountId={editing.id} />
+            )}
             {editing !== 'new' && (
               <Button variant="default" leftSection={<IconTrash size={18} />} onClick={() => remove(editing)} fullWidth size="lg">
                 Remove account
@@ -555,9 +565,9 @@ function OAuthAccountForm({ account, onDone }: { account: Account; onDone: () =>
       <Button size="lg" fullWidth loading={saving} onClick={save}>
         Save
       </Button>
-      <Button variant="default" size="lg" fullWidth leftSection={<ProviderIcon id={account.auth_type} size={18} />} onClick={() => oauthStart(account.auth_type, 'link', '/settings/accounts')}>
+      {account.auth_type !== 'ews' && <Button variant="default" size="lg" fullWidth leftSection={<ProviderIcon id={account.auth_type} size={18} />} onClick={() => oauthStart(account.auth_type, 'link', '/settings/accounts')}>
         Reconnect {PROVIDER_NAMES[account.auth_type]}
-      </Button>
+      </Button>}
       {(account.auth_type === 'google' || account.auth_type === 'microsoft') && (
         <Text fz={12} c="dimmed">
           Reconnect after calendar/contacts upgrades so PeltyMail can push edits, not only pull.
@@ -613,7 +623,7 @@ function IdentitiesPage() {
                   <IdentityMark identity={i} address={i.email.replaceAll('*', 'x')} size={24} />
                 }
                 title={i.email}
-                subtitle={[i.name || 'No sender name', i.wildcard ? 'every address' : null, i.can_send === false ? 'receive only' : null, i.is_default ? 'default' : null].filter(Boolean).join(' · ')}
+                subtitle={[i.name || 'No sender name', i.wildcard ? 'every address' : null, i.can_send === false ? 'receive only' : null, i.is_default ? 'default' : null, i.can_send === false ? null : i.signature ? 'has signature' : 'no signature'].filter(Boolean).join(' · ')}
                 onClick={() => setEditing(i)}
               />
             ))}
@@ -623,7 +633,7 @@ function IdentitiesPage() {
       <Text fz={13} c="dimmed" px={4}>
         Use <b>*@yourdomain.com</b> for catch-all: tag every address and reply as that address. New mail still sends from your main address.
       </Text>
-      <Sheet opened={!!editing} onClose={close} title={editing === 'new' ? 'Add address' : 'Edit address'} size="94%">
+      <Sheet opened={!!editing} onClose={close} title={editing === 'new' ? 'Add address' : 'Edit address & signature'} size="94%">
         {editing && (
           <Stack>
             <IdentityForm identity={editing === 'new' ? undefined : editing} onDone={close} />
@@ -658,7 +668,7 @@ function NotificationsPage() {
     setTesting(true);
     try {
       const r = await api.post<{ delivered: number }>('/push/test');
-      notifications.show({ message: r.delivered ? `Sent to ${r.delivered} device${r.delivered === 1 ? '' : 's'}` : 'No devices registered yet' });
+      notifications.show({ message: isDesktopApp ? (r.delivered ? 'Sent. Nothing appeared? Allow PeltyMail in your system’s notification settings.' : 'Notifications are off') : r.delivered ? `Sent to ${r.delivered} device${r.delivered === 1 ? '' : 's'}` : 'No devices registered yet' });
     } finally {
       setTesting(false);
     }
@@ -668,7 +678,7 @@ function NotificationsPage() {
     <Page title="Notifications" back>
       {state === 'on' ? (
         <RowGroup title="This device">
-          <ListRow icon={<IconBell size={18} stroke={1.75} />} title="Push notifications" subtitle={`New mail, even when ${appName} is closed`} chevron={false}
+          <ListRow icon={<IconBell size={18} stroke={1.75} />} title="Push notifications" subtitle={isDesktopApp ? 'New mail, also while the window is closed' : `New mail, even when ${appName} is closed`} chevron={false}
             right={
               <Switch
                 checked
@@ -686,7 +696,7 @@ function NotificationsPage() {
       ) : (
         <PushCard onEnabled={() => { refresh(); refetch(); }} />
       )}
-      <RowGroup title="Devices" footer="Every phone, tablet and computer that gets notified.">
+      {!isDesktopApp && <RowGroup title="Devices" footer="Every phone, tablet and computer that gets notified.">
         {devices.map((d) => {
           const mobile = /iphone|ipad|android/i.test(d.device_name);
           return (
@@ -713,7 +723,7 @@ function NotificationsPage() {
           );
         })}
         {devices.length === 0 && <ListRow title="No devices yet" subtitle={`Open ${appName} on your phone and computer and turn notifications on.`} chevron={false} />}
-      </RowGroup>
+      </RowGroup>}
     </Page>
   );
 }
@@ -1297,6 +1307,14 @@ export function SettingsPage() {
       return <IdentitiesPage />;
     case 'notifications':
       return <NotificationsPage />;
+    case 'computer':
+      return isDesktopApp ? (
+        <Page title="This computer" back>
+          <DesktopSettings />
+        </Page>
+      ) : (
+        <Navigate to="/settings" replace />
+      );
     case 'security':
       return <SecurityPage />;
     case 'rules':

@@ -27,7 +27,7 @@ if [[ ! -d "$DATA_DIR" ]]; then
 fi
 
 if [[ ! -f "$DATA_DIR/secret.key" ]]; then
-  echo "warning: $DATA_DIR/secret.key missing — restore will not decrypt sealed secrets" >&2
+  echo "warning: $DATA_DIR/secret.key missing: restore will not decrypt sealed secrets" >&2
 fi
 
 TMP=$(mktemp -d)

@@ -810,10 +810,10 @@ function ServerDetail({ overview, sync }: { overview?: AdminOverview; sync: Admi
     <DetailShell title="Server" subtitle="Health, updates and mailbox sync.">
       <Stack gap={20} px={20} pb={32}>
         <div className="pm-admin-stats">
-          <Stat label="People" value={overview?.users ?? '—'} />
-          <Stat label="Mailboxes" value={overview?.accounts ?? '—'} />
-          <Stat label="IDLE live" value={overview?.idle_running ?? '—'} />
-          <Stat label="Pending invites" value={overview?.pending_invites ?? '—'} />
+          <Stat label="People" value={overview?.users ?? '…'} />
+          <Stat label="Mailboxes" value={overview?.accounts ?? '…'} />
+          <Stat label="IDLE live" value={overview?.idle_running ?? '…'} />
+          <Stat label="Pending invites" value={overview?.pending_invites ?? '…'} />
         </div>
         <UpdatesSection />
         <RowGroup title="Sync" footer="Index progress across every connected mailbox.">
@@ -826,7 +826,7 @@ function ServerDetail({ overview, sync }: { overview?: AdminOverview; sync: Admi
               chevron={false}
               right={
                 <Text fz={12} c="dimmed">
-                  {a.total ? `${a.done}/${a.total}` : '—'}
+                  {a.total ? `${a.done}/${a.total}` : '-'}
                 </Text>
               }
             />
@@ -1149,7 +1149,7 @@ function InviteSheet({ opened, onClose, onCreated }: { opened: boolean; onClose:
     >
       <Stack gap={14}>
         <Text fz={14} c="dimmed">
-          Create a link they can open. Email is optional — leave it blank for a shareable open invite.
+          Create a link they can open. Email is optional. Leave it blank for an invite anyone with the link can use.
         </Text>
         <TextInput label="Name" description="Optional" value={form.name} onChange={(e) => setForm({ ...form, name: e.currentTarget.value })} />
         <TextInput
@@ -1192,7 +1192,7 @@ function CreateUserSheet({ opened, onClose, onDone }: { opened: boolean; onClose
     <Sheet opened={opened} onClose={onClose} title="Create with password">
       <Stack gap={14}>
         <Text fz={14} c="dimmed">
-          For when you cannot send email. Share the login yourself — they still connect their mailbox on first sign-in.
+          For when you cannot send email. Share the login yourself. They connect their mailbox the first time they sign in.
         </Text>
         <TextInput label="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.currentTarget.value })} />
         <TextInput label="Login email" description={`How they sign into ${appName}`} value={form.email} onChange={(e) => setForm({ ...form, email: e.currentTarget.value })} inputMode="email" autoCapitalize="none" />

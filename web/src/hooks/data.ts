@@ -1,8 +1,9 @@
 import { useCallback, useEffect } from 'react';
 import { loadServerSync, onSyncEvent } from '../lib/syncProgress';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { useNavigate } from 'react-router';
+import { getDesktop, isDesktopApp } from '../lib/desktop';
 import {
   api,
   ApiError,
@@ -211,9 +212,13 @@ export const useFolders = (accountId: number | undefined) => {
     };
   }, [accountId, qc]);
 
-  return useQuery({
+  return useQuery(foldersQuery(qc, accountId));
+};
+
+const foldersQuery = (qc: QueryClient, accountId: number | undefined) =>
+  queryOptions({
     queryKey: keys.folders(accountId ?? 0),
-    queryFn: async () => {
+    queryFn: async (): Promise<Folder[]> => {
       try {
         const folders = (await api.get<{ folders: Folder[] }>(`/accounts/${accountId}/folders`)).folders;
         markServingCache(false);
@@ -230,7 +235,10 @@ export const useFolders = (accountId: number | undefined) => {
     enabled: !!accountId,
     staleTime: 30_000,
   });
-};
+
+/** Mailboxes whose login also opens Exchange calendars, contacts and tasks; real Exchange first. */
+export const exchangeLogins = (accounts: Account[]) =>
+  accounts.filter((a) => !a.shared && (a.auth_type === 'ews' || a.auth_type === 'password')).sort((a, b) => Number(b.auth_type === 'ews') - Number(a.auth_type === 'ews'));
 
 /** Pseudo account id for the unified inbox. */
 export const UNIFIED = -1;
@@ -547,6 +555,56 @@ export function useLiveEvents(enabled: boolean) {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [enabled, qc]);
+}
+
+/** Desktop app: pages opened from notifications, the tray and mailto: links, and the unread count on the icon. */
+export function useDesktopApp(enabled: boolean) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    const w = window as { __pmNavigate?: (path: string) => void; __pmDownloaded?: (name: string, ok: boolean) => void };
+    w.__pmNavigate = (path) => void navigate(path);
+    w.__pmDownloaded = (name, ok) => {
+      const id = `download-${Date.now()}`;
+      notifications.show({
+        id,
+        message: ok ? `${name} is in your Downloads folder. Click to show it.` : `${name || 'The file'} could not be downloaded`,
+        onClick: () => {
+          notifications.hide(id);
+          if (ok) void api.post('/desktop/reveal').catch(() => {});
+        },
+        style: ok ? { cursor: 'pointer' } : undefined,
+      });
+    };
+    return () => {
+      delete w.__pmNavigate;
+      delete w.__pmDownloaded;
+    };
+  }, [navigate]);
+  const { data: accounts = [] } = useAccounts();
+  const unread = useQueries({
+    queries: enabled && isDesktopApp ? accounts.map((a) => foldersQuery(qc, a.id)) : [],
+    combine: (all) =>
+      all.reduce((n, q) => n + (q.data?.find((f) => f.special === 'inbox' || f.path.toUpperCase() === 'INBOX')?.unread ?? 0), 0),
+  });
+  useEffect(() => {
+    if (enabled && isDesktopApp) void api.post('/desktop/badge', { count: unread }).catch(() => {});
+  }, [enabled, unread]);
+  const { data: desktop } = useQuery({ queryKey: ['desktop'], queryFn: getDesktop, enabled: enabled && isDesktopApp });
+  const locks = !!desktop?.pin && desktop.prefs.lock_after > 0;
+  useEffect(() => {
+    if (!locks) return;
+    let last = 0;
+    const used = () => {
+      if (Date.now() - last < 20_000) return;
+      last = Date.now();
+      void api.post('/desktop/active').catch(() => {});
+    };
+    const events = ['pointermove', 'pointerdown', 'keydown', 'wheel'] as const;
+    events.forEach((e) => window.addEventListener(e, used, { passive: true, capture: true }));
+    return () => events.forEach((e) => window.removeEventListener(e, used, { capture: true }));
+  }, [locks]);
 }
 
 /** Notification clicks are forwarded by the service worker; route inside the open app. */

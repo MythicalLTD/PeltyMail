@@ -4,7 +4,7 @@
   --pm-safe-bottom: env(safe-area-inset-bottom, 0px);
   --pm-safe-left: env(safe-area-inset-left, 0px);
   --pm-safe-right: env(safe-area-inset-right, 0px);
-  /* Window Controls Overlay title bar — 0 until html.pm-wco is set */
+  /* Window Controls Overlay title bar: 0 until html.pm-wco is set */
   --pm-titlebar-height: 0px;
 
   --pm-ease: cubic-bezier(0.2, 0, 0, 1);
@@ -276,8 +276,6 @@ body {
   gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
-  mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
 }
 
 .pm-hscroll::-webkit-scrollbar {
@@ -298,7 +296,7 @@ html.pm-wco {
   --pm-titlebar-height: env(titlebar-area-height, 36px);
 }
 
-/* Invisible drag strip — chrome paints underneath so it feels like one window. */
+/* Invisible drag strip: chrome paints underneath so it feels like one window. */
 .pm-titlebar {
   position: fixed;
   left: env(titlebar-area-x, 0);
@@ -1071,68 +1069,6 @@ html.pm-wco .pm-desktop-shell > .pm-mail-main {
   max-width: 100%;
 }
 
-.pm-cal-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 1px;
-  background: var(--pm-hair);
-  border: 1px solid var(--pm-hair);
-  border-radius: 12px;
-  overflow: hidden;
-  margin-bottom: 24px;
-}
-.pm-cal-dow {
-  padding: 8px 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--pm-text-3);
-  text-align: center;
-  background: var(--pm-raised);
-}
-.pm-cal-cell {
-  min-height: 88px;
-  padding: 6px;
-  border: 0;
-  background: var(--pm-bg);
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.pm-cal-cell[data-muted] {
-  opacity: 0.45;
-}
-.pm-cal-cell[data-today] .pm-cal-daynum {
-  background: var(--pm-accent, #0a84ff);
-  color: #fff;
-}
-.pm-cal-daynum {
-  width: 22px;
-  height: 22px;
-  border-radius: 99px;
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  font-weight: 600;
-}
-.pm-cal-events {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.pm-cal-pill {
-  font-size: 10px;
-  line-height: 1.2;
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--pm-accent, #0a84ff) 22%, transparent);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .pm-cmd-item {
   display: flex;
   justify-content: space-between;
@@ -1348,7 +1284,7 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   gap: 20px;
 }
 
-/* Quiet day captions — not sticky frosted bars */
+/* Quiet day captions, not sticky frosted bars */
 .pm-mail-groups-mobile .pm-day {
   position: static;
   z-index: auto;
@@ -1369,7 +1305,7 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   padding-top: 0;
 }
 
-/* Phone: one card per message — clearly tappable, not a packed day-block */
+/* Phone: one card per message, clearly tappable, not a packed day-block */
 .pm-mail-stack {
   display: flex;
   flex-direction: column;
@@ -1535,7 +1471,6 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   user-select: none;
   background: transparent;
   transition: background 120ms var(--pm-ease);
-  will-change: transform;
   touch-action: pan-y;
 }
 
@@ -2874,7 +2809,7 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   border-radius: 999px;
 }
 
-/* floating tab bar — sit on the home-indicator, don't float mid-screen */
+/* floating tab bar: sit on the home-indicator, don't float mid-screen */
 .pm-tabbar2 {
   position: fixed;
   left: 12px;
@@ -3148,7 +3083,7 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
 .pm-avatar[data-img='true'] > .pm-avatar-text {
   visibility: hidden;
 }
-/* selected replaces the photo with a checkmark — keep the glyph visible */
+/* selected replaces the photo with a checkmark: keep the glyph visible */
 .pm-avatar[data-selected='true'] > .pm-avatar-text {
   visibility: visible;
 }
@@ -3327,7 +3262,7 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   inset: 0;
   background: var(--pm-bd-scrim);
 }
-/* flat dim layer on top of the atmospheric scrim — strength from Appearance → Background dim */
+/* flat dim layer on top of the atmospheric scrim: strength from Appearance → Background dim */
 .pm-bd-scrim::after {
   content: '';
   position: absolute;
@@ -3496,7 +3431,7 @@ html[data-glass='on'][data-mantine-color-scheme='light'] .pm-avatar-badge {
 }
 
 /* =====================================================================
-   LIQUID GLASS — one material for every floating surface.
+   LIQUID GLASS: one material for every floating surface.
    Clear, layered glass: strong blur, a bright hairline edge on top,
    a soft specular sheen, no colour anywhere.
    ===================================================================== */
@@ -3526,7 +3461,7 @@ html[data-glass='on'][data-mantine-color-scheme='light'] .pm-avatar-badge {
   --lg-spring: cubic-bezier(0.32, 1.3, 0.5, 1);
 }
 
-/* Flat materials. Frost (data-glass=on) only soft-blurs floating bars — no liquid sheen. */
+/* Flat materials. Frost (data-glass=on) only soft-blurs floating bars, no liquid sheen. */
 html[data-glass='on'] .pm-section,
 html[data-glass='on'] .pm-promo,
 html[data-glass='on'] .pm-card,
@@ -3747,7 +3682,7 @@ html[data-glass='on'] .pm-topbar-glass,
   right: 14px !important;
   height: 58px !important;
   padding: 4px !important;
-  /* one inset only — do not stack float gap + full safe-area */
+  /* one inset only: do not stack float gap + full safe-area */
   bottom: max(8px, var(--pm-safe-bottom)) !important;
 }
 .pm-tabbar2 .pm-tab {
@@ -3894,7 +3829,7 @@ html[data-glass='on'] :is(.pm-glass-btn, .pm-searchpill, .pm-tabbar2, .pm-tab-le
 }
 
 /* =====================================================================
-   SIMPLE — no glass, no background scene, no shadows, no sheen.
+   SIMPLE, no glass, no background scene, no shadows, no sheen.
    Plain black (or white), flat surfaces, hairlines.
    ===================================================================== */
 html[data-style='simple'] body {
@@ -4139,7 +4074,7 @@ html[data-style='simple'] .pm-card-xl :is(.pm-card, .pm-group) {
   }
 }
 
-/* ---------- Floating layout (opaque inset cards — not glass) ---------- */
+/* ---------- Floating layout (opaque inset cards, not glass) ---------- */
 html[data-style='float'] {
   --pm-float-radius: 16px;
   --pm-float-gap: 10px;
@@ -4360,4 +4295,116 @@ html.pm-wco[data-style='float'] .pm-desktop-shell {
 .pm-md.pm-text-body {
   font-size: 16px;
   line-height: 1.6;
+}
+
+/* ---------- Welcome ---------- */
+.pm-welcome {
+  flex-direction: column;
+  gap: 32px;
+  overflow: hidden;
+  text-align: center;
+}
+
+.pm-welcome-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 320px;
+  height: 240px;
+}
+
+.pm-welcome-logo {
+  position: relative;
+  width: 116px;
+  height: auto;
+  /* the tail of the bubble is the point it swings on */
+  transform-origin: 8% 96%;
+  animation: pm-welcome-drop 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pm-welcome-part {
+  position: absolute;
+  animation: pm-welcome-out 720ms cubic-bezier(0.22, 1.2, 0.36, 1) calc(420ms + var(--i) * 80ms) both;
+}
+
+.pm-welcome-part > span {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--pm-border);
+  border-radius: 16px;
+  background: var(--pm-surface);
+  color: var(--pm-accent);
+  animation: pm-welcome-float 4.6s ease-in-out calc(1300ms + var(--i) * -900ms) infinite;
+}
+
+.pm-welcome-text {
+  max-width: 460px;
+  animation: pm-welcome-up 520ms var(--pm-ease-enter) 560ms both;
+}
+
+.pm-welcome-go {
+  width: min(100%, 320px);
+  animation: pm-welcome-up 520ms var(--pm-ease-enter) 680ms both;
+}
+
+.pm-welcome[data-leaving] > * {
+  opacity: 0;
+  transform: translateY(-16px);
+  animation: none;
+  transition:
+    opacity 220ms ease,
+    transform 260ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+@keyframes pm-welcome-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(-56px) rotate(-16deg) scale(0.8);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(0) rotate(5deg) scale(1.03);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes pm-welcome-out {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  to {
+    opacity: 1;
+    transform: translate(var(--x), var(--y)) rotate(var(--turn));
+  }
+}
+
+@keyframes pm-welcome-float {
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes pm-welcome-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-welcome-logo,
+  .pm-welcome-part,
+  .pm-welcome-part > span,
+  .pm-welcome-text,
+  .pm-welcome-go {
+    animation: none;
+  }
+  .pm-welcome-part {
+    transform: translate(var(--x), var(--y)) rotate(var(--turn));
+  }
 }

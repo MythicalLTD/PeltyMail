@@ -16,7 +16,7 @@ import {
 const DB_NAME = 'peltymail-offline';
 const DB_VERSION = 2;
 const PAGE_SIZE = 40;
-/** Cap when the user picks “All” — stop earlier via has_more. */
+/** Cap when the user picks “All”: stop earlier via has_more. */
 const ALL_PAGES_CAP = 50_000;
 const LIMIT_STORAGE_KEY = 'pm-offline-download-limit';
 const BOOTSTRAP_KEY = 'bootstrap';
@@ -165,7 +165,7 @@ export function isOfflineError(e: unknown): boolean {
   if (e instanceof TypeError) return true;
   if (e instanceof DOMException && (e.name === 'NetworkError' || e.name === 'AbortError')) return true;
   if (e instanceof ApiError) {
-    // 0 = network; 408/502/503/504 = gateway/upstream blips — keep serving sealed cache
+    // 0 = network; 408/502/503/504 = gateway/upstream blips: keep serving sealed cache
     if (e.status === 0 || e.status === 408 || e.status === 502 || e.status === 503 || e.status === 504) return true;
   }
   return false;
@@ -235,7 +235,7 @@ export async function ensureOfflineUser(userId: number): Promise<void> {
     boundUserId = userId;
     return;
   }
-  // different user or first run — wipe sealed mail for the previous key
+  // different user or first run: wipe sealed mail for the previous key
   if (row && row.userId !== userId) {
     await clearOfflineStores();
   }
@@ -277,6 +277,27 @@ async function openSealed<T>(blob: SealedBlob | undefined | null): Promise<T | n
   } catch {
     return null;
   }
+}
+
+export interface LocalDirectory {
+  user_id: number;
+  account_id: number;
+  entries: [string, string][];
+  at: number;
+}
+
+export async function putDirectory(userId: number, accountId: number, dir: LocalDirectory) {
+  await getKey();
+  if (boundUserId !== userId || dir.user_id !== userId || dir.account_id !== accountId) throw new Error('Mailbox or session changed; refresh again.');
+  const sealed = await seal(dir);
+  if (boundUserId !== userId) throw new Error('Session changed');
+  await withStore('meta', 'readwrite', s => s.put(sealed, `oab:${userId}:${accountId}`));
+}
+
+export async function getDirectory(userId: number, accountId: number) {
+  const blob = await withStore<SealedBlob | undefined>('meta', 'readonly', s => s.get(`oab:${userId}:${accountId}`));
+  const dir = await openSealed<LocalDirectory>(blob);
+  return boundUserId === userId && dir?.user_id === userId && dir.account_id === accountId ? dir : null;
 }
 
 function filterKey(filters: object | undefined): string {
@@ -364,7 +385,7 @@ export async function putListPage(
     const key = `${accountId}|${folder}|${filterKey(filters)}|${page.page}`;
     const sealed = await seal(page);
     await withStore('lists', 'readwrite', (s) => s.put(sealed, key));
-    // also index summaries into details store lightly? skip — details come from open/prefetch
+    // also index summaries into details store lightly? skip: details come from open/prefetch
     await bumpStats('lists');
   } catch {
     /* ignore */
@@ -758,7 +779,7 @@ export async function prefetchInbox(
       report({ phase: 'bodies', done: finished, total: uids.length });
     });
 
-    // only mark success when we finished online — an interrupted run should retry later
+    // only mark success when we finished online: an interrupted run should retry later
     if (!stopBodies && networkUp()) await rememberPrefetch(accountId);
 
     return { messages: uids.length, bodies };

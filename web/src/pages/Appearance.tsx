@@ -20,7 +20,7 @@ export function AppearancePage({ Page }: { Page: PageComp }) {
   const savePrefs = useSavePrefs();
   const qc = useQueryClient();
 
-  // Drop legacy Solid / Frost / scene backgrounds — keep Mail + Floating only.
+  // Drop legacy Solid / Frost / scene backgrounds: keep Mail + Floating only.
   useEffect(() => {
     if (!prefs) return;
     const legacy = prefs.style === 'glass' || prefs.style === 'solid' || prefs.background !== 'none';

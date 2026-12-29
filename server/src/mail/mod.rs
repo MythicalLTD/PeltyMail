@@ -1,4 +1,5 @@
 pub mod discover;
+pub mod ews_mail;
 pub mod fts;
 pub mod identity;
 pub mod idle;
@@ -19,6 +20,10 @@ pub fn is_jmap(a: &account::Model) -> bool {
     a.auth_type == "jmap"
 }
 
+pub fn is_ews(a: &account::Model) -> bool {
+    a.auth_type == "ews"
+}
+
 async fn token(state: &AppState, a: &account::Model) -> AppResult<Option<String>> {
     if is_oauth(a) {
         Ok(Some(crate::oauth::access_token(state, a).await?))
@@ -28,6 +33,9 @@ async fn token(state: &AppState, a: &account::Model) -> AppResult<Option<String>
 }
 
 pub async fn imap_settings(state: &AppState, a: &account::Model) -> AppResult<ServerSettings> {
+    if is_ews(a) {
+        return Err(crate::error::AppError::bad("this operation isn't supported for Exchange mail yet"));
+    }
     let oauth_token = token(state, a).await?;
     Ok(ServerSettings {
         host: a.imap_host.clone(),
@@ -45,6 +53,9 @@ pub async fn imap_settings(state: &AppState, a: &account::Model) -> AppResult<Se
 }
 
 pub async fn smtp_settings(state: &AppState, a: &account::Model) -> AppResult<ServerSettings> {
+    if is_ews(a) {
+        return Err(crate::error::AppError::bad("this operation isn't supported for Exchange mail yet"));
+    }
     let oauth_token = token(state, a).await?;
     Ok(ServerSettings {
         host: a.smtp_host.clone(),

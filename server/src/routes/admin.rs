@@ -585,7 +585,7 @@ pub async fn list_invites(
 
 #[derive(Deserialize)]
 pub struct NewInvite {
-    /// Optional — leave empty for a shareable open invite link.
+    /// Optional: leave empty for a shareable open invite link.
     #[serde(default)]
     email: String,
     #[serde(default)]

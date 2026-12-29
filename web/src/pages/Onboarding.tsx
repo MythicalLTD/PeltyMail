@@ -6,13 +6,16 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { AccountForm } from '../components/AccountForm';
 import { Logo } from '../components/Logo';
+import { PinForm } from '../components/DesktopSettings';
+import { Welcome } from '../components/Welcome';
 import { IosInstallSteps, usePushState } from '../components/PushCard';
 import { keys, useAccounts, useMe } from '../hooks/data';
 import { api } from '../lib/api';
 import { useAppName } from '../lib/brand';
+import { isDesktopApp } from '../lib/desktop';
 import { enablePush } from '../lib/push';
 
-type StepId = 'mailbox' | 'domain' | 'notify';
+type StepId = 'hello' | 'mailbox' | 'domain' | 'notify' | 'pin';
 
 // Mailboxes on these domains can't have a catch-all, so the domain step is skipped.
 const SHARED_DOMAINS = new Set([
@@ -53,7 +56,7 @@ export function Onboarding() {
   const { state: push } = usePushState();
 
   const [accountId, setAccountId] = useState<number | null>(params.get('account') ? Number(params.get('account')) : null);
-  const [step, setStep] = useState<StepId>(Number(params.get('step')) ? 'domain' : 'mailbox');
+  const [step, setStep] = useState<StepId>(Number(params.get('step')) ? 'domain' : params.get('account') || params.get('oauth_error') ? 'mailbox' : 'hello');
   const [enabling, setEnabling] = useState(false);
   const [savingCatchAll, setSavingCatchAll] = useState(false);
   const qc = useQueryClient();
@@ -69,7 +72,9 @@ export function Onboarding() {
   const wantsDomain = !domain || !SHARED_DOMAINS.has(domain);
   const wantsPush = push === null || push === 'off' || push === 'ios-needs-install';
 
-  const finish = () => navigate(accountId ? `/mail/${accountId}/INBOX` : '/', { replace: true });
+  const inbox = accountId ? `/mail/${accountId}/INBOX` : '/';
+  const open = () => navigate(inbox, { replace: true });
+  const finish = () => (isDesktopApp ? setStep('pin') : open());
 
   // Skip steps that don't apply once we know enough about the account and this device.
   useEffect(() => {
@@ -78,7 +83,7 @@ export function Onboarding() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, accounts, account, wantsDomain, push, wantsPush]);
 
-  const steps: StepId[] = ['mailbox', ...(wantsDomain ? (['domain'] as const) : []), ...(wantsPush ? (['notify'] as const) : [])];
+  const steps: StepId[] = ['mailbox', ...(wantsDomain ? (['domain'] as const) : []), ...(wantsPush ? (['notify'] as const) : []), ...(isDesktopApp ? (['pin'] as const) : [])];
   const index = Math.max(0, steps.indexOf(step));
 
   const setUpCatchAll = async (id: number) => {
@@ -116,20 +121,28 @@ export function Onboarding() {
     }
   };
 
-  const copy: Record<StepId, { title: string; text: string }> = {
+  const copy: Record<Exclude<StepId, 'hello'>, { title: string; text: string }> = {
     mailbox: {
       title: 'Bring your email here',
-      text: `Connect the address you want to read in ${appName}. Use Gmail, Outlook, or any IMAP mailbox — your login password from earlier is only for ${appName}.`,
+      text: `Connect the address you want to read in ${appName}. Gmail, Outlook, Exchange and any IMAP mailbox work.`,
     },
     domain: {
       title: `Is ${account?.email ?? 'this'} a catch-all mailbox?`,
-      text: `Catch-all means ${domain ?? 'your domain'} accepts every address — shop@, hello@, anything@${domain ?? 'your domain'}. ${appName} will tag which address got each mail and reply from that same address. New messages still send from ${account?.email ?? 'your main address'}, not from made-up ones.`,
+      text: `Catch-all means ${domain ?? 'your domain'} accepts mail to any address, like shop@ or hello@. ${appName} shows which address each mail was sent to and replies from it. New messages still send from ${account?.email ?? 'your main address'}, not from made-up ones.`,
     },
     notify: {
       title: 'Get notified about new mail',
       text: `This device will show an alert when new mail arrives, even when ${appName} is closed.`,
     },
+    pin: {
+      title: 'Protect your mail with a PIN?',
+      text: `Your mail is stored encrypted on this computer. With a PIN, ${appName} only opens after you type it.`,
+    },
   };
+
+  if (step === 'hello') {
+    return <Welcome name={me?.name?.split(' ')[0]} onStart={() => setStep('mailbox')} />;
+  }
 
   return (
     <div className="pm-auth" style={{ alignItems: 'flex-start' }}>
@@ -158,11 +171,6 @@ export function Onboarding() {
         </Group>
 
         <div key={step} className="pm-rise">
-          {step === 'mailbox' && (
-            <Text fz={15} c="dimmed" mb={4}>
-              Hi {me?.name?.split(' ')[0] || 'there'} — your login works. One more step.
-            </Text>
-          )}
           <Title order={1} fz={32} lh="38px" style={{ letterSpacing: '-0.03em', textWrap: 'balance' }}>
             {copy[step].title}
           </Title>
@@ -184,9 +192,7 @@ export function Onboarding() {
           {step === 'domain' && account && (
             <Stack>
               <Text fz={14} c="dimmed">
-                Yes = tag every @
-                {domain} inbox address and reply as that address. You won’t compose new mail as random@
-                {domain} — only from {account.email}.
+                With Yes, you reply from whichever @{domain} address a mail was sent to. New mail still comes from {account.email}.
               </Text>
               <Button size="lg" h={56} fullWidth loading={savingCatchAll} onClick={() => setUpCatchAll(account.id)}>
                 Yes, catch-all for @{domain}
@@ -218,6 +224,17 @@ export function Onboarding() {
               <Button variant="default" size="lg" h={56} fullWidth onClick={finish}>
                 {push === 'ios-needs-install' ? 'Open my inbox' : 'Maybe later'}
               </Button>
+            </Stack>
+          )}
+          {step === 'pin' && (
+            <Stack>
+              <PinForm mode="set" page={inbox} onDone={open} />
+              <Button variant="default" size="lg" h={56} fullWidth onClick={open}>
+                No PIN
+              </Button>
+              <Text fz={13} c="dimmed" ta="center">
+                You can set one later in Settings → This computer.
+              </Text>
             </Stack>
           )}
         </Box>

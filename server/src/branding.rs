@@ -115,7 +115,7 @@ pub async fn resolve(state: &AppState) -> Branding {
     }
 }
 
-/// App name only — for WebAuthn at startup (DB already migrated).
+/// App name only, for WebAuthn at startup (DB already migrated).
 pub async fn resolve_app_name(db: &sea_orm::DatabaseConnection, cfg: &crate::config::Config) -> String {
     use sea_orm::EntityTrait;
     use crate::entities::Setting;

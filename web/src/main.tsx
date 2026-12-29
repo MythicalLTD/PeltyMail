@@ -18,6 +18,7 @@ import { App } from './App';
 import { ThemeColorSync } from './components/Shell';
 import { ApiError } from './lib/api';
 import { registerServiceWorker } from './lib/push';
+import { isDesktopApp } from './lib/desktop';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -34,7 +35,9 @@ const queryClient = new QueryClient({
   },
 });
 
-if (import.meta.env.PROD) {
+if (isDesktopApp) {
+  // the server is on this computer: nothing to cache, and notifications are native
+} else if (import.meta.env.PROD) {
   registerServiceWorker();
 } else if ('serviceWorker' in navigator) {
   // Vite HMR + an active SW fight; drop any leftover workers from prod testing

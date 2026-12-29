@@ -64,6 +64,9 @@ impl IdleManager {
 
 async fn worker(state: AppState, account_id: i32) {
     if let Ok(Some(a)) = Account::find_by_id(account_id).one(&state.db).await {
+        if super::is_ews(&a) {
+            return super::ews_mail::watch(state, account_id).await;
+        }
         if super::is_jmap(&a) {
             return crate::jmap::watch(state, account_id).await;
         }
@@ -112,12 +115,17 @@ async fn run(state: &AppState, account_id: i32) -> AppResult<Stop> {
             let mut idle = sess.idle();
             idle.init().await?;
             let res = {
-                let (fut, stop) = idle.wait_with_timeout(Duration::from_secs(20 * 60));
+                // laptops change networks without telling us: look more often there
+                let minutes = if state.cfg.desktop { 4 } else { 20 };
+                let (fut, stop) = idle.wait_with_timeout(Duration::from_secs(minutes * 60));
                 let r = fut.await;
                 drop(stop);
                 r
             };
-            sess = idle.done().await?;
+            // on a connection that died (sleep, new network) this would hang until TCP gives up
+            sess = tokio::time::timeout(Duration::from_secs(30), idle.done())
+                .await
+                .map_err(|_| crate::error::AppError::upstream("the server stopped answering"))??;
             match res? {
                 IdleResponse::NewData(_) => {
                     state.idle.sync.trigger(acc.id, Some("INBOX"));

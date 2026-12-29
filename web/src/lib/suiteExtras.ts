@@ -33,7 +33,7 @@ export function extractListUnsubscribe(headersOrBody: string | undefined | null)
   return m?.[1] || m?.[0] || null;
 }
 
-/** Very small i18n stub — expand with real catalogs later. */
+/** Very small i18n stub, expand with real catalogs later. */
 const STRINGS: Record<string, Record<string, string>> = {
   en: {
     inbox: 'Inbox',

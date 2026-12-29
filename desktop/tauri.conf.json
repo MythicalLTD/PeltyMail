@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PeltyMail",
+  "mainBinaryName": "peltymail-desktop",
+  "identifier": "org.mythicalsystems.peltymail",
+  "build": { "frontendDist": "pages" },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost",
+      "capabilities": [{ "identifier": "lock", "windows": ["lock"], "permissions": ["allow-unlock", "allow-erase"] }]
+    }
+  },
+  "plugins": { "deep-link": { "desktop": { "schemes": ["mailto"] } } },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "MythicalSystems",
+    "homepage": "https://github.com/mythicalltd/peltymail",
+    "license": "AGPL-3.0-only",
+    "licenseFile": "../LICENSE",
+    "category": "Productivity",
+    "shortDescription": "Mail client for IMAP, Gmail, Outlook and Exchange",
+    "longDescription": "PeltyMail is a mail client for IMAP, Gmail, Outlook and Exchange with calendar, contacts and tasks. Everything stays on this computer: there is no PeltyMail server in between.",
+    "resources": { "../web/dist/": "web/" },
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": { "minimumSystemVersion": "11.0", "signingIdentity": "-" },
+    "linux": {
+      "deb": { "section": "mail", "depends": ["ca-certificates"], "recommends": ["libayatana-appindicator3-1", "gnome-keyring | kwalletmanager"] }
+    },
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

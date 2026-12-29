@@ -49,7 +49,7 @@ pub fn matches(pattern: &str, address: &str) -> bool {
 /// Picks the best identity for a message. `candidates` should be ordered by how
 /// reliable they are (To/Cc first, then envelope headers).
 ///
-/// For each candidate, exact identities win over wildcards — but a later
+/// For each candidate, exact identities win over wildcards, but a later
 /// envelope header (e.g. `Delivered-To: support@…` on a catch-all mailbox)
 /// must not steal an earlier To/Cc address that already matched a wildcard.
 pub fn find(identities: &[identity::Model], candidates: &[String]) -> Option<IdentityMatch> {

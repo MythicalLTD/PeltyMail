@@ -291,7 +291,10 @@ pub struct TokenResponse {
 async fn token_request(ep: &Endpoints, form: &[(&str, &str)]) -> AppResult<TokenResponse> {
     let mut body: Vec<(&str, &str)> = form.to_vec();
     body.push(("client_id", &ep.client.client_id));
-    body.push(("client_secret", &ep.client.client_secret));
+    // desktop apps are public clients: PKCE protects the code, Microsoft refuses a secret
+    if !ep.client.client_secret.is_empty() {
+        body.push(("client_secret", &ep.client.client_secret));
+    }
     let res = http()
         .post(&ep.token_url)
         .header("Accept", "application/json")

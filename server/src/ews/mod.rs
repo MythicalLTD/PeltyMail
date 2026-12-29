@@ -1,13 +1,16 @@
-//! Microsoft Exchange Web Services (EWS): calendars and contacts for Exchange Server
+//! Microsoft Exchange Web Services (EWS): mail, calendars and contacts for Exchange Server
 //! 2010 SP2 / 2013 / 2016 / 2019 and hosted Exchange.
 //!
-//! Mail for these accounts goes over the server's IMAP/SMTP like any other password mailbox;
-//! this module only handles the calendar and contacts folders. Authentication is Basic or
+//! Native SOAP mail operations live in `mail`. Authentication is Basic or
 //! NTLMv2 (picked from the server's `WWW-Authenticate` challenge). Microsoft 365 turned off
 //! Basic auth for EWS, so cloud mailboxes use the Microsoft sign-in (Graph) path instead.
 //!
 //! All times are exchanged in UTC (`TimeZoneContext` = UTC), so instants round-trip exactly.
 
+pub mod mail;
+pub mod oof;
+pub mod stream;
+pub mod oab;
 pub mod ntlm;
 
 use std::{
@@ -274,6 +277,30 @@ async fn post_xml(
     content_type: &str,
     body: &str,
 ) -> AppResult<(u16, String)> {
+    let res = post(client, url, login, password, content_type, body, &Extra::default()).await?;
+    let status = res.status().as_u16();
+    Ok((status, res.text().await.unwrap_or_default()))
+}
+
+/// What only the notification stream needs.
+#[derive(Default)]
+struct Extra {
+    /// Replaces the client's 60 s limit for the whole response.
+    timeout: Option<Duration>,
+    /// Backend affinity cookies; a subscription lives on one server of a cluster.
+    cookie: Option<String>,
+}
+
+/// Signs in and returns the response with its body unread.
+async fn post(
+    client: &reqwest::Client,
+    url: &str,
+    login: &str,
+    password: &str,
+    content_type: &str,
+    body: &str,
+    extra: &Extra,
+) -> AppResult<reqwest::Response> {
     let key = format!("{url}\u{0}{login}");
     let send = |auth: Option<String>| {
         let mut req = client
@@ -282,6 +309,12 @@ async fn post_xml(
             .body(body.to_string());
         if let Some(a) = auth {
             req = req.header(reqwest::header::AUTHORIZATION, a);
+        }
+        if let Some(t) = extra.timeout {
+            req = req.timeout(t);
+        }
+        if let Some(c) = &extra.cookie {
+            req = req.header(reqwest::header::COOKIE, c);
         }
         req.send()
     };
@@ -294,21 +327,21 @@ async fn post_xml(
     let ntlm_scheme = match mode {
         Some(AuthMode::Ntlm(neg)) => Some(neg),
         _ => {
-            let res = send(Some(basic())).await.map_err(|e| transport_err(url, e))?;
+            let res = send(Some(basic()))
+                .await
+                .map_err(|e| transport_err(url, e))?;
             let status = res.status().as_u16();
             if status != 401 {
-                let text = res.text().await.unwrap_or_default();
                 if mode.is_none() && status < 400 {
                     remember_mode(&key, AuthMode::Basic);
                 }
-                return Ok((status, text));
+                return Ok(res);
             }
-            let offer = ntlm_offer(&res);
+            let Some(neg) = ntlm_offer(&res) else {
+                return Ok(res);
+            };
             let _ = res.bytes().await; // drain so the connection is reused
-            match offer {
-                Some(neg) => Some(neg),
-                None => return Ok((401, String::new())),
-            }
+            Some(neg)
         }
     };
     let neg = ntlm_scheme.unwrap_or(false);
@@ -319,23 +352,20 @@ async fn post_xml(
     let status = res.status().as_u16();
     if status != 401 {
         // Already authenticated on this connection (or no auth needed).
-        return Ok((status, res.text().await.unwrap_or_default()));
+        return Ok(res);
     }
-    let challenge = ntlm_challenge(&res);
-    let _ = res.bytes().await;
-    let Some(challenge) = challenge else {
-        return Ok((401, String::new()));
+    let Some(challenge) = ntlm_challenge(&res) else {
+        return Ok(res);
     };
+    let _ = res.bytes().await;
     let token = ntlm::authenticate(&challenge, login, password);
     let res = send(Some(format!("{scheme} {token}")))
         .await
         .map_err(|e| transport_err(url, e))?;
-    let status = res.status().as_u16();
-    let text = res.text().await.unwrap_or_default();
-    if status < 400 {
+    if res.status().as_u16() < 400 {
         remember_mode(&key, AuthMode::Ntlm(neg));
     }
-    Ok((status, text))
+    Ok(res)
 }
 
 fn envelope(body: &str) -> String {
@@ -365,12 +395,35 @@ async fn call(c: &Creds, body: &str) -> AppResult<Node> {
         &envelope(body),
     )
     .await?;
+    read_reply(c, status, &text)
+}
+
+/// Like `call`, on a given client, also returning the server's cookies.
+async fn call_with(
+    c: &Creds,
+    client: &reqwest::Client,
+    body: &str,
+) -> AppResult<(Node, Option<String>)> {
+    let res = post(client, &c.url, &c.login, &c.password, "text/xml; charset=utf-8", &envelope(body), &Extra::default()).await?;
+    let cookies: Vec<&str> = res
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok()?.split(';').next())
+        .collect();
+    let cookie = (!cookies.is_empty()).then(|| cookies.join("; "));
+    let status = res.status().as_u16();
+    let text = res.text().await.unwrap_or_default();
+    Ok((read_reply(c, status, &text)?, cookie))
+}
+
+fn read_reply(c: &Creds, status: u16, text: &str) -> AppResult<Node> {
     if status == 401 || status == 403 {
         return Err(AppError::bad(
             "Exchange rejected the sign-in. Check the username (try DOMAIN\\user or your full email address) and password.",
         ));
     }
-    let doc = parse_xml(&text);
+    let doc = parse_xml(text);
     if let Some(fault) = doc.as_ref().and_then(|d| d.find("Fault")) {
         let msg = fault
             .find("faultstring")
@@ -383,12 +436,15 @@ async fn call(c: &Creds, body: &str) -> AppResult<Node> {
         return Err(AppError::upstream(format!(
             "Exchange HTTP {status} from {}{}",
             c.url,
-            if hint.trim().is_empty() { String::new() } else { format!(": {}", hint.trim()) }
+            if hint.trim().is_empty() {
+                String::new()
+            } else {
+                format!(": {}", hint.trim())
+            }
         )));
     }
-    let doc = doc.ok_or_else(|| {
-        AppError::upstream(format!("Exchange: {} did not return EWS XML", c.url))
-    })?;
+    let doc = doc
+        .ok_or_else(|| AppError::upstream(format!("Exchange: {} did not return EWS XML", c.url)))?;
     doc.find("Body")
         .cloned()
         .ok_or_else(|| AppError::upstream("Exchange: response has no SOAP body"))
@@ -445,7 +501,8 @@ const AUTODISCOVER_REQ: &str = concat!(
 );
 
 enum Pox {
-    Ews(Vec<String>),
+    /// EWS endpoints and OAB directories, in preference order.
+    Ews(Vec<String>, Vec<String>),
     RedirectAddr(String),
     RedirectUrl(String),
 }
@@ -459,20 +516,28 @@ fn parse_autodiscover(xml: &str) -> Option<Pox> {
         Some("redirectUrl") => return account.text_of("RedirectUrl").map(Pox::RedirectUrl),
         _ => {}
     }
-    let mut urls = vec![];
+    let (mut urls, mut oabs) = (vec![], vec![]);
     // External (EXPR) first: PeltyMail usually runs outside the Exchange LAN.
     for ty in ["EXPR", "EXCH", "WEB", ""] {
         for p in account.children_named("Protocol") {
-            if (ty.is_empty() || p.text_of("Type").as_deref() == Some(ty))
-                && let Some(u) = p.text_of("EwsUrl").or_else(|| p.text_of("ASUrl"))
+            if !(ty.is_empty() || p.text_of("Type").as_deref() == Some(ty)) {
+                continue;
+            }
+            if let Some(u) = p.text_of("EwsUrl").or_else(|| p.text_of("ASUrl"))
                 && u.to_ascii_lowercase().ends_with(".asmx")
                 && !urls.contains(&u)
             {
                 urls.push(u);
             }
+            if let Some(u) = p.text_of("OABUrl")
+                && u.to_ascii_lowercase().starts_with("https://")
+                && !oabs.contains(&u)
+            {
+                oabs.push(u);
+            }
         }
     }
-    Some(Pox::Ews(urls))
+    Some(Pox::Ews(urls, oabs))
 }
 
 async fn autodiscover_at(
@@ -483,9 +548,16 @@ async fn autodiscover_at(
     password: &str,
 ) -> Option<Pox> {
     let body = AUTODISCOVER_REQ.replace("{email}", &x(email));
-    let (status, text) = post_xml(client, url, login, password, "text/xml; charset=utf-8", &body)
-        .await
-        .ok()?;
+    let (status, text) = post_xml(
+        client,
+        url,
+        login,
+        password,
+        "text/xml; charset=utf-8",
+        &body,
+    )
+    .await
+    .ok()?;
     if !(200..300).contains(&status) {
         return None;
     }
@@ -523,7 +595,9 @@ async fn srv_autodiscover(domain: &str) -> Option<String> {
 async fn http_redirect_autodiscover(domain: &str) -> Option<String> {
     let client = http_client(false, false).ok()?;
     let res = client
-        .get(format!("http://autodiscover.{domain}/autodiscover/autodiscover.xml"))
+        .get(format!(
+            "http://autodiscover.{domain}/autodiscover/autodiscover.xml"
+        ))
         .timeout(Duration::from_secs(10))
         .send()
         .await
@@ -531,13 +605,24 @@ async fn http_redirect_autodiscover(domain: &str) -> Option<String> {
     if !res.status().is_redirection() {
         return None;
     }
-    let loc = res.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+    let loc = res
+        .headers()
+        .get(reqwest::header::LOCATION)?
+        .to_str()
+        .ok()?;
     loc.starts_with("https://").then(|| loc.to_string())
 }
 
 /// Finds the EWS URL for a mailbox: Outlook autodiscover (domain, autodiscover.<domain>,
 /// SRV record, HTTP redirect), then common `/EWS/Exchange.asmx` locations. Every
 /// candidate is verified with a real, authenticated EWS call before it is returned.
+/// What Autodiscover found for a mailbox. `oab` is only set when it shares the EWS origin,
+/// because the OAB download sends the same credentials.
+pub struct Discovered {
+    pub ews: String,
+    pub oab: Option<String>,
+}
+
 pub async fn autodiscover(
     email: &str,
     login: &str,
@@ -545,6 +630,18 @@ pub async fn autodiscover(
     accept_invalid_certs: bool,
     hint_hosts: &[String],
 ) -> AppResult<String> {
+    Ok(discover(email, login, password, accept_invalid_certs, hint_hosts).await?.ews)
+}
+
+/// Finds the EWS endpoint (and OAB directory) like Outlook does. `hint_hosts` are tried
+/// first, e.g. the host of the webmail page the user gave.
+pub async fn discover(
+    email: &str,
+    login: &str,
+    password: &str,
+    accept_invalid_certs: bool,
+    hint_hosts: &[String],
+) -> AppResult<Discovered> {
     let budget = Duration::from_secs(60);
     tokio::time::timeout(
         budget,
@@ -553,9 +650,113 @@ pub async fn autodiscover(
     .await
     .unwrap_or_else(|_| {
         Err(AppError::bad(
-            "Couldn't find the Exchange server in time. Enter its EWS URL (e.g. https://mail.example.com/EWS/Exchange.asmx).",
+            "Couldn't find the Exchange server in time. Enter its EWS URL under Advanced (e.g. https://mail.example.com/EWS/Exchange.asmx).",
         ))
     })
+}
+
+/// The mailbox address for a `DOMAIN\user` (or bare user) login, via ResolveNames.
+/// Only an unambiguous answer is accepted, so we never adopt a colleague's address.
+pub async fn own_address(c: &Creds, login: &str) -> AppResult<Option<String>> {
+    let account = login.rsplit('\\').next().unwrap_or(login).trim();
+    if account.is_empty() || account.contains('@') {
+        return Ok(None);
+    }
+    let body = call(
+        c,
+        &format!(
+            r#"<m:ResolveNames ReturnFullContactData="false" SearchScope="ActiveDirectory"><m:UnresolvedEntry>{}</m:UnresolvedEntry></m:ResolveNames>"#,
+            x(account)
+        ),
+    )
+    .await?;
+    Ok(match first_message(&body) {
+        Ok(m) => pick_own_address(m, account),
+        // ErrorNameResolutionNoResults and friends: let the user type it.
+        Err(_) => None,
+    })
+}
+
+fn pick_own_address(message: &Node, account: &str) -> Option<String> {
+    let mut found = vec![];
+    if let Some(set) = message.find("ResolutionSet") {
+        for r in set.children_named("Resolution") {
+            let Some(mb) = r.child("Mailbox") else { continue };
+            let routing = mb.text_of("RoutingType").unwrap_or_else(|| "SMTP".into());
+            let kind = mb.text_of("MailboxType").unwrap_or_else(|| "Mailbox".into());
+            if let Some(e) = mb.text_of("EmailAddress")
+                && routing.eq_ignore_ascii_case("SMTP")
+                && kind == "Mailbox"
+                && e.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.contains('.'))
+                && !found.contains(&e)
+            {
+                found.push(e);
+            }
+        }
+    }
+    if found.len() == 1 {
+        return found.pop();
+    }
+    let mut exact = found.into_iter().filter(|e| {
+        e.split('@').next().is_some_and(|l| l.eq_ignore_ascii_case(account))
+    });
+    match (exact.next(), exact.next()) {
+        (Some(e), None) => Some(e),
+        _ => None,
+    }
+}
+
+/// Asks Autodiscover only for the OAB directory, once EWS already works. Best effort.
+pub async fn find_oab(
+    email: &str,
+    login: &str,
+    password: &str,
+    hint_hosts: &[String],
+    ews_url: &str,
+) -> Option<String> {
+    let domain = email.split_once('@')?.1.to_lowercase();
+    let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
+    let work = async {
+        let client = http_client(false, true).ok()?;
+        let mut queue: Vec<String> = hint_hosts
+            .iter()
+            .map(|h| format!("https://{h}/autodiscover/autodiscover.xml"))
+            .collect();
+        queue.push(format!("https://autodiscover.{domain}/autodiscover/autodiscover.xml"));
+        queue.push(format!("https://{domain}/autodiscover/autodiscover.xml"));
+        for url in queue {
+            if let Some(Pox::Ews(_, oabs)) = autodiscover_at(&client, &url, email, login, password).await
+                && let Some(o) = oabs.into_iter().find(|o| origin(o).is_some() && origin(o) == origin(ews_url))
+            {
+                return Some(o);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(Duration::from_secs(25), work).await.ok().flatten()
+}
+
+/// EWS endpoints to verify, best first. Autodiscover often lists an internal URL first, so
+/// keep the usual guesses behind at most two of its answers: hint hosts (e.g. the webmail
+/// host), then the email domain's common names.
+fn ews_candidates(autodiscovered: &[String], hint_hosts: &[String], email: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = autodiscovered.iter().take(2).cloned().collect();
+    candidates.extend(hint_hosts.iter().map(|h| format!("https://{h}/EWS/Exchange.asmx")));
+    candidates.extend(autodiscovered.iter().skip(2).cloned());
+    let domain = email.split('@').nth(1).unwrap_or_default();
+    if !domain.is_empty() {
+        for h in [
+            format!("mail.{domain}"),
+            format!("exchange.{domain}"),
+            format!("owa.{domain}"),
+            domain.to_string(),
+        ] {
+            candidates.push(format!("https://{h}/EWS/Exchange.asmx"));
+        }
+    }
+    let mut seen = HashSet::new();
+    candidates.retain(|u| seen.insert(u.to_ascii_lowercase()));
+    candidates
 }
 
 async fn autodiscover_inner(
@@ -564,27 +765,32 @@ async fn autodiscover_inner(
     password: &str,
     accept_invalid_certs: bool,
     hint_hosts: &[String],
-) -> AppResult<String> {
+) -> AppResult<Discovered> {
     let mut email = email.trim().to_lowercase();
     let client = http_client(accept_invalid_certs, true)?;
     let mut tried: HashSet<String> = HashSet::new();
     let mut found: Vec<String> = vec![];
+    let mut oabs: Vec<String> = vec![];
     let mut auth_failed = false;
 
     for _hop in 0..3 {
-        let Some((_, domain)) = email.split_once('@').map(|(a, b)| (a.to_string(), b.to_string()))
+        let Some((_, domain)) = email
+            .split_once('@')
+            .map(|(a, b)| (a.to_string(), b.to_string()))
         else {
             break;
         };
-        let mut queue: Vec<String> = vec![
-            format!("https://{domain}/autodiscover/autodiscover.xml"),
-            format!("https://autodiscover.{domain}/autodiscover/autodiscover.xml"),
-        ];
-        for h in hint_hosts {
-            queue.push(format!("https://{h}/autodiscover/autodiscover.xml"));
-        }
-        let (srv, redirect) =
-            tokio::join!(srv_autodiscover(&domain), http_redirect_autodiscover(&domain));
+        // Known hosts first: unreachable guesses can each burn the connect timeout.
+        let mut queue: Vec<String> = hint_hosts
+            .iter()
+            .map(|h| format!("https://{h}/autodiscover/autodiscover.xml"))
+            .collect();
+        queue.push(format!("https://{domain}/autodiscover/autodiscover.xml"));
+        queue.push(format!("https://autodiscover.{domain}/autodiscover/autodiscover.xml"));
+        let (srv, redirect) = tokio::join!(
+            srv_autodiscover(&domain),
+            http_redirect_autodiscover(&domain)
+        );
         queue.extend(srv);
         queue.extend(redirect);
 
@@ -597,8 +803,9 @@ async fn autodiscover_inner(
                 continue;
             }
             match autodiscover_at(&client, &url, &email, login, password).await {
-                Some(Pox::Ews(urls)) if !urls.is_empty() => {
+                Some(Pox::Ews(urls, o)) if !urls.is_empty() => {
                     found = urls;
+                    oabs = o;
                     break;
                 }
                 Some(Pox::RedirectUrl(u)) if u.starts_with("https://") => queue.push(u),
@@ -618,17 +825,7 @@ async fn autodiscover_inner(
         }
     }
 
-    // Guessed locations when autodiscover isn't published.
-    if found.is_empty() {
-        let domain = email.split('@').nth(1).unwrap_or_default().to_string();
-        for h in hint_hosts {
-            found.push(format!("https://{h}/EWS/Exchange.asmx"));
-        }
-        for h in [format!("mail.{domain}"), format!("exchange.{domain}"), format!("owa.{domain}"), domain.clone()] {
-            found.push(format!("https://{h}/EWS/Exchange.asmx"));
-        }
-        found.dedup();
-    }
+    let found = ews_candidates(&found, hint_hosts, &email);
 
     let mut last_err = None;
     for url in found.into_iter().take(8) {
@@ -639,7 +836,11 @@ async fn autodiscover_inner(
             accept_invalid_certs,
         };
         match verify(&creds).await {
-            Ok(()) => return Ok(url),
+            Ok(()) => {
+                let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
+                let oab = oabs.into_iter().find(|o| origin(o).is_some() && origin(o) == origin(&url));
+                return Ok(Discovered { ews: url, oab });
+            }
             Err(e) => {
                 if matches!(e, AppError::BadRequest(_)) {
                     auth_failed = true;
@@ -652,21 +853,24 @@ async fn autodiscover_inner(
         return Err(last_err.unwrap_or_else(|| AppError::bad("Exchange rejected the sign-in")));
     }
     Err(AppError::bad(format!(
-        "Couldn't find the Exchange server automatically{}. Enter its EWS URL (e.g. https://mail.example.com/EWS/Exchange.asmx).",
+        "Couldn't find the Exchange server automatically{}. Enter its EWS URL under Advanced (e.g. https://mail.example.com/EWS/Exchange.asmx).",
         last_err.map(|e| format!(" ({e})")).unwrap_or_default()
     )))
 }
 
 /// Proves URL + credentials work by reading the calendar folder.
 pub async fn verify(c: &Creds) -> AppResult<()> {
-    let body = call(
-        c,
-        concat!(
-            r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape>"#,
-            r#"<m:FolderIds><t:DistinguishedFolderId Id="calendar"/></m:FolderIds></m:GetFolder>"#
-        ),
-    )
-    .await?;
+    verify_folder(c, "calendar").await
+}
+
+pub async fn verify_inbox(c: &Creds) -> AppResult<()> {
+    verify_folder(c, "inbox").await
+}
+
+async fn verify_folder(c: &Creds, folder: &str) -> AppResult<()> {
+    let body = call(c, &format!(
+        r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="{}"/></m:FolderIds></m:GetFolder>"#, x(folder)
+    )).await?;
     first_message(&body)?;
     Ok(())
 }
@@ -756,11 +960,14 @@ fn parse_calendar_item(item: &Node) -> Option<Event> {
         start_at = snap_to_day(start_at);
         end_at = snap_to_day(end_at).max(start_at + 86_400);
     }
-    let organizer = item.child("Organizer").and_then(mailbox).map(|(email, name)| Attendee {
-        email,
-        name,
-        status: "ACCEPTED".into(),
-    });
+    let organizer = item
+        .child("Organizer")
+        .and_then(mailbox)
+        .map(|(email, name)| Attendee {
+            email,
+            name,
+            status: "ACCEPTED".into(),
+        });
     let mut attendees = vec![];
     for list in ["RequiredAttendees", "OptionalAttendees"] {
         if let Some(l) = item.child(list) {
@@ -777,7 +984,9 @@ fn parse_calendar_item(item: &Node) -> Option<Event> {
     }
     Some(Event {
         id,
-        summary: item.text_of("Subject").unwrap_or_else(|| "(no title)".into()),
+        summary: item
+            .text_of("Subject")
+            .unwrap_or_else(|| "(no title)".into()),
         description: item.text_of("Body"),
         location: item.text_of("Location"),
         start_at,
@@ -860,7 +1069,11 @@ pub async fn fetch_events(c: &Creds) -> AppResult<(Vec<Event>, i64, i64)> {
             }
         }
     }
-    Ok((ids.into_iter().filter_map(|i| by_id.remove(&i)).collect(), from, to))
+    Ok((
+        ids.into_iter().filter_map(|i| by_id.remove(&i)).collect(),
+        from,
+        to,
+    ))
 }
 
 fn calendar_item_xml(e: &event::Model) -> String {
@@ -869,7 +1082,11 @@ fn calendar_item_xml(e: &event::Model) -> String {
         r#"<t:Body BodyType="Text">{}</t:Body>"#,
         x(e.description.as_deref().unwrap_or(""))
     ));
-    let end = if e.all_day { e.end_at.max(e.start_at + 86_400) } else { e.end_at };
+    let end = if e.all_day {
+        e.end_at.max(e.start_at + 86_400)
+    } else {
+        e.end_at
+    };
     s.push_str(&format!(
         "<t:Start>{}</t:Start><t:End>{}</t:End><t:IsAllDayEvent>{}</t:IsAllDayEvent>",
         fmt_utc(e.start_at),
@@ -888,9 +1105,16 @@ fn calendar_updates_xml(e: &event::Model) -> String {
             r#"<t:SetItemField><t:FieldURI FieldURI="{uri}"/><t:CalendarItem>{inner}</t:CalendarItem></t:SetItemField>"#
         )
     };
-    let end = if e.all_day { e.end_at.max(e.start_at + 86_400) } else { e.end_at };
+    let end = if e.all_day {
+        e.end_at.max(e.start_at + 86_400)
+    } else {
+        e.end_at
+    };
     let mut u = String::new();
-    u.push_str(&set("item:Subject", format!("<t:Subject>{}</t:Subject>", x(&e.summary))));
+    u.push_str(&set(
+        "item:Subject",
+        format!("<t:Subject>{}</t:Subject>", x(&e.summary)),
+    ));
     u.push_str(&set(
         "item:Body",
         format!(
@@ -898,12 +1122,26 @@ fn calendar_updates_xml(e: &event::Model) -> String {
             x(e.description.as_deref().unwrap_or(""))
         ),
     ));
-    u.push_str(&set("calendar:IsAllDayEvent", format!("<t:IsAllDayEvent>{}</t:IsAllDayEvent>", e.all_day)));
-    u.push_str(&set("calendar:Start", format!("<t:Start>{}</t:Start>", fmt_utc(e.start_at))));
-    u.push_str(&set("calendar:End", format!("<t:End>{}</t:End>", fmt_utc(end))));
+    u.push_str(&set(
+        "calendar:IsAllDayEvent",
+        format!("<t:IsAllDayEvent>{}</t:IsAllDayEvent>", e.all_day),
+    ));
+    u.push_str(&set(
+        "calendar:Start",
+        format!("<t:Start>{}</t:Start>", fmt_utc(e.start_at)),
+    ));
+    u.push_str(&set(
+        "calendar:End",
+        format!("<t:End>{}</t:End>", fmt_utc(end)),
+    ));
     match e.location.as_deref().filter(|l| !l.trim().is_empty()) {
-        Some(l) => u.push_str(&set("calendar:Location", format!("<t:Location>{}</t:Location>", x(l)))),
-        None => u.push_str(r#"<t:DeleteItemField><t:FieldURI FieldURI="calendar:Location"/></t:DeleteItemField>"#),
+        Some(l) => u.push_str(&set(
+            "calendar:Location",
+            format!("<t:Location>{}</t:Location>", x(l)),
+        )),
+        None => u.push_str(
+            r#"<t:DeleteItemField><t:FieldURI FieldURI="calendar:Location"/></t:DeleteItemField>"#,
+        ),
     }
     u
 }
@@ -1010,9 +1248,15 @@ fn parse_contact(item: &Node) -> Option<Contact> {
     let email = ["EmailAddress1", "EmailAddress2", "EmailAddress3"]
         .iter()
         .find_map(|k| entry(item, "EmailAddresses", k).and_then(smtp))?;
-    let phone = ["MobilePhone", "BusinessPhone", "HomePhone", "PrimaryPhone", "OtherTelephone"]
-        .iter()
-        .find_map(|k| entry(item, "PhoneNumbers", k));
+    let phone = [
+        "MobilePhone",
+        "BusinessPhone",
+        "HomePhone",
+        "PrimaryPhone",
+        "OtherTelephone",
+    ]
+    .iter()
+    .find_map(|k| entry(item, "PhoneNumbers", k));
     let name = item.text_of("DisplayName").or_else(|| {
         let full = [item.text_of("GivenName"), item.text_of("Surname")]
             .into_iter()
@@ -1143,14 +1387,18 @@ fn contact_item_xml(ct: &contact::Model) -> String {
 
 fn contact_updates_xml(ct: &contact::Model) -> String {
     let set = |uri: &str, inner: String| {
-        format!(r#"<t:SetItemField><t:FieldURI FieldURI="{uri}"/><t:Contact>{inner}</t:Contact></t:SetItemField>"#)
+        format!(
+            r#"<t:SetItemField><t:FieldURI FieldURI="{uri}"/><t:Contact>{inner}</t:Contact></t:SetItemField>"#
+        )
     };
     let set_indexed = |uri: &str, idx: &str, inner: String| {
         format!(
             r#"<t:SetItemField><t:IndexedFieldURI FieldURI="{uri}" FieldIndex="{idx}"/><t:Contact>{inner}</t:Contact></t:SetItemField>"#
         )
     };
-    let del = |uri: &str| format!(r#"<t:DeleteItemField><t:FieldURI FieldURI="{uri}"/></t:DeleteItemField>"#);
+    let del = |uri: &str| {
+        format!(r#"<t:DeleteItemField><t:FieldURI FieldURI="{uri}"/></t:DeleteItemField>"#)
+    };
     let name = ct.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let display = name.unwrap_or(&ct.email);
     let (given, surname) = name.map(split_name).unwrap_or_default();
@@ -1158,27 +1406,48 @@ fn contact_updates_xml(ct: &contact::Model) -> String {
     let mut u = String::new();
     u.push_str(&set(
         "item:Body",
-        format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, x(ct.notes.as_deref().unwrap_or(""))),
+        format!(
+            r#"<t:Body BodyType="Text">{}</t:Body>"#,
+            x(ct.notes.as_deref().unwrap_or(""))
+        ),
     ));
-    u.push_str(&set("contacts:FileAs", format!("<t:FileAs>{}</t:FileAs>", x(display))));
-    u.push_str(&set("contacts:DisplayName", format!("<t:DisplayName>{}</t:DisplayName>", x(display))));
+    u.push_str(&set(
+        "contacts:FileAs",
+        format!("<t:FileAs>{}</t:FileAs>", x(display)),
+    ));
+    u.push_str(&set(
+        "contacts:DisplayName",
+        format!("<t:DisplayName>{}</t:DisplayName>", x(display)),
+    ));
     if given.is_empty() {
         u.push_str(&del("contacts:GivenName"));
     } else {
-        u.push_str(&set("contacts:GivenName", format!("<t:GivenName>{}</t:GivenName>", x(&given))));
+        u.push_str(&set(
+            "contacts:GivenName",
+            format!("<t:GivenName>{}</t:GivenName>", x(&given)),
+        ));
     }
     match surname {
-        Some(s) => u.push_str(&set("contacts:Surname", format!("<t:Surname>{}</t:Surname>", x(&s)))),
+        Some(s) => u.push_str(&set(
+            "contacts:Surname",
+            format!("<t:Surname>{}</t:Surname>", x(&s)),
+        )),
         None => u.push_str(&del("contacts:Surname")),
     }
     match ct.org.as_deref().filter(|o| !o.trim().is_empty()) {
-        Some(o) => u.push_str(&set("contacts:CompanyName", format!("<t:CompanyName>{}</t:CompanyName>", x(o)))),
+        Some(o) => u.push_str(&set(
+            "contacts:CompanyName",
+            format!("<t:CompanyName>{}</t:CompanyName>", x(o)),
+        )),
         None => u.push_str(&del("contacts:CompanyName")),
     }
     u.push_str(&set_indexed(
         "contacts:EmailAddress",
         "EmailAddress1",
-        format!(r#"<t:EmailAddresses><t:Entry Key="EmailAddress1">{}</t:Entry></t:EmailAddresses>"#, x(&ct.email)),
+        format!(
+            r#"<t:EmailAddresses><t:Entry Key="EmailAddress1">{}</t:Entry></t:EmailAddresses>"#,
+            x(&ct.email)
+        ),
     ));
     match ct.phone.as_deref().filter(|p| !p.trim().is_empty()) {
         Some(p) => u.push_str(&set_indexed(
@@ -1263,10 +1532,15 @@ fn parse_task(item: &Node) -> Option<RemoteTask> {
         || item.text_of("IsComplete").as_deref() == Some("true");
     Some(RemoteTask {
         uid: id.clone(),
-        title: item.text_of("Subject").unwrap_or_else(|| "(untitled)".into()),
+        title: item
+            .text_of("Subject")
+            .unwrap_or_else(|| "(untitled)".into()),
         notes: item.text_of("Body"),
         // Due dates are whole days at local midnight.
-        due_at: item.text_of("DueDate").and_then(|d| parse_utc(&d)).map(snap_to_day),
+        due_at: item
+            .text_of("DueDate")
+            .and_then(|d| parse_utc(&d))
+            .map(snap_to_day),
         completed,
         completed_at: item.text_of("CompleteDate").and_then(|d| parse_utc(&d)),
         priority: importance_to_priority(item.text_of("Importance").as_deref()),
@@ -1364,32 +1638,59 @@ fn task_item_xml(t: &task::Model) -> String {
     }
     s.push_str(&format!(
         "<t:Status>{}</t:Status>",
-        if t.completed { "Completed" } else { "NotStarted" }
+        if t.completed {
+            "Completed"
+        } else {
+            "NotStarted"
+        }
     ));
     s
 }
 
 fn task_updates_xml(t: &task::Model) -> String {
     let set = |uri: &str, inner: String| {
-        format!(r#"<t:SetItemField><t:FieldURI FieldURI="{uri}"/><t:Task>{inner}</t:Task></t:SetItemField>"#)
+        format!(
+            r#"<t:SetItemField><t:FieldURI FieldURI="{uri}"/><t:Task>{inner}</t:Task></t:SetItemField>"#
+        )
     };
     let mut u = String::new();
-    u.push_str(&set("item:Subject", format!("<t:Subject>{}</t:Subject>", x(&t.title))));
+    u.push_str(&set(
+        "item:Subject",
+        format!("<t:Subject>{}</t:Subject>", x(&t.title)),
+    ));
     u.push_str(&set(
         "item:Body",
-        format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, x(t.notes.as_deref().unwrap_or(""))),
+        format!(
+            r#"<t:Body BodyType="Text">{}</t:Body>"#,
+            x(t.notes.as_deref().unwrap_or(""))
+        ),
     ));
     u.push_str(&set(
         "item:Importance",
-        format!("<t:Importance>{}</t:Importance>", priority_to_importance(t.priority)),
+        format!(
+            "<t:Importance>{}</t:Importance>",
+            priority_to_importance(t.priority)
+        ),
     ));
     match t.due_at {
-        Some(d) => u.push_str(&set("task:DueDate", format!("<t:DueDate>{}</t:DueDate>", fmt_utc(d)))),
-        None => u.push_str(r#"<t:DeleteItemField><t:FieldURI FieldURI="task:DueDate"/></t:DeleteItemField>"#),
+        Some(d) => u.push_str(&set(
+            "task:DueDate",
+            format!("<t:DueDate>{}</t:DueDate>", fmt_utc(d)),
+        )),
+        None => u.push_str(
+            r#"<t:DeleteItemField><t:FieldURI FieldURI="task:DueDate"/></t:DeleteItemField>"#,
+        ),
     }
     u.push_str(&set(
         "task:Status",
-        format!("<t:Status>{}</t:Status>", if t.completed { "Completed" } else { "NotStarted" }),
+        format!(
+            "<t:Status>{}</t:Status>",
+            if t.completed {
+                "Completed"
+            } else {
+                "NotStarted"
+            }
+        ),
     ));
     u
 }
@@ -1472,7 +1773,16 @@ async fn save_item(
 }
 
 pub async fn upsert_task(c: &Creds, t: &task::Model) -> AppResult<String> {
-    save_item(c, t.remote_href.as_deref(), "tasks", "Task", task_item_xml(t), task_updates_xml(t), "").await
+    save_item(
+        c,
+        t.remote_href.as_deref(),
+        "tasks",
+        "Task",
+        task_item_xml(t),
+        task_updates_xml(t),
+        "",
+    )
+    .await
 }
 
 pub async fn delete_task(c: &Creds, id: &str) -> AppResult<()> {
@@ -1514,7 +1824,10 @@ mod tests {
 guest / hunter2</t:Body></t:Message>
 </m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>"#;
         let doc = parse_xml(xml).unwrap();
-        let msgs: Vec<&Node> = messages(doc.find("Body").unwrap()).into_iter().flatten().collect();
+        let msgs: Vec<&Node> = messages(doc.find("Body").unwrap())
+            .into_iter()
+            .flatten()
+            .collect();
         let t = parse_task(msgs[0].find("Items").unwrap().children.first().unwrap()).unwrap();
         assert_eq!(t.title, "File taxes");
         assert!(t.completed);
@@ -1526,14 +1839,31 @@ guest / hunter2</t:Body></t:Message>
         assert_eq!(n.body.as_deref(), Some("guest / hunter2"));
 
         let m = memo::Model {
-            id: 1, list_id: 1, uid: "u".into(), title: "Wifi".into(), body: Some("guest".into()),
-            raw_ics: None, remote_href: None, created_at: 0, updated_at: 0,
+            id: 1,
+            list_id: 1,
+            uid: "u".into(),
+            title: "Wifi".into(),
+            body: Some("guest".into()),
+            raw_ics: None,
+            remote_href: None,
+            created_at: 0,
+            updated_at: 0,
         };
         assert!(note_item_xml(&m).contains("<t:Body BodyType=\"Text\">Wifi\n\nguest</t:Body>"));
         let tm = task::Model {
-            id: 1, list_id: 1, uid: "u".into(), title: "A & B".into(), notes: None, due_at: None,
-            completed: false, completed_at: None, priority: 0, raw_ics: None, remote_href: None,
-            created_at: 0, updated_at: 0,
+            id: 1,
+            list_id: 1,
+            uid: "u".into(),
+            title: "A & B".into(),
+            notes: None,
+            due_at: None,
+            completed: false,
+            completed_at: None,
+            priority: 0,
+            raw_ics: None,
+            remote_href: None,
+            created_at: 0,
+            updated_at: 0,
         };
         assert!(parse_xml(&format!("<r>{}</r>", task_item_xml(&tm))).is_some());
         assert!(task_updates_xml(&tm).contains("DeleteItemField"));
@@ -1623,32 +1953,81 @@ guest / hunter2</t:Body></t:Message>
     }
 
     #[test]
+    fn own_address_needs_an_unambiguous_mailbox() {
+        let set = |items: &[(&str, &str)]| {
+            let rs: String = items
+                .iter()
+                .map(|(e, kind)| format!("<t:Resolution><t:Mailbox><t:Name>x</t:Name><t:EmailAddress>{e}</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType><t:MailboxType>{kind}</t:MailboxType></t:Mailbox></t:Resolution>"))
+                .collect();
+            let xml = format!(r#"<s:Envelope><s:Body><m:ResolveNamesResponse><m:ResponseMessages><m:ResolveNamesResponseMessage ResponseClass="Warning"><m:ResponseCode>ErrorNameResolutionMultipleResults</m:ResponseCode><m:ResolutionSet>{rs}</m:ResolutionSet></m:ResolveNamesResponseMessage></m:ResponseMessages></m:ResolveNamesResponse></s:Body></s:Envelope>"#);
+            let doc = parse_xml(&xml).unwrap();
+            let body = doc.find("Body").unwrap().clone();
+            let m = first_message(&body).unwrap();
+            pick_own_address(m, "cassian.gherman")
+        };
+        assert_eq!(set(&[("C.Gherman@example.at", "Mailbox")]).as_deref(), Some("C.Gherman@example.at"));
+        assert_eq!(
+            set(&[("cassian.gherman.ext@example.at", "Mailbox"), ("Cassian.Gherman@example.at", "Mailbox")]).as_deref(),
+            Some("Cassian.Gherman@example.at")
+        );
+        assert_eq!(set(&[("a@example.at", "Mailbox"), ("b@example.at", "Mailbox")]), None);
+        assert_eq!(set(&[("team@example.at", "PublicDL")]), None);
+        assert_eq!(set(&[]), None);
+    }
+
+    #[test]
+    fn webmail_host_is_tried_before_domain_guesses() {
+        let hints = vec!["webmail.example.at".to_string()];
+        let none = ews_candidates(&[], &hints, "ana@example.at");
+        assert_eq!(none[0], "https://webmail.example.at/EWS/Exchange.asmx");
+        assert_eq!(none[1], "https://mail.example.at/EWS/Exchange.asmx");
+        let auto = vec![
+            "https://WEBMAIL.example.at/EWS/Exchange.asmx".to_string(),
+            "https://ex01.local/EWS/Exchange.asmx".to_string(),
+            "https://ex02.local/EWS/Exchange.asmx".to_string(),
+        ];
+        let c = ews_candidates(&auto, &hints, "ana@example.at");
+        assert_eq!(&c[..3], &[auto[0].clone(), auto[1].clone(), auto[2].clone()]);
+        assert_eq!(c.iter().filter(|u| u.to_ascii_lowercase().contains("webmail")).count(), 1);
+        assert!(ews_candidates(&[], &[], "DOMAIN\\user").is_empty());
+    }
+
+    #[test]
     fn parses_autodiscover() {
         let xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006">
 <Response xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a">
 <Account><AccountType>email</AccountType><Action>settings</Action>
 <Protocol><Type>EXCH</Type><EwsUrl>https://ex01.corp.local/EWS/Exchange.asmx</EwsUrl></Protocol>
-<Protocol><Type>EXPR</Type><EwsUrl>https://mail.contoso.com/EWS/Exchange.asmx</EwsUrl></Protocol>
+<Protocol><Type>EXPR</Type><EwsUrl>https://mail.contoso.com/EWS/Exchange.asmx</EwsUrl><OABUrl>https://mail.contoso.com/OAB/3f2a/</OABUrl></Protocol>
+<Protocol><Type>WEB</Type><OABUrl>http://insecure.contoso.com/OAB/</OABUrl></Protocol>
 </Account></Response></Autodiscover>"#;
         match parse_autodiscover(xml) {
-            Some(Pox::Ews(urls)) => assert_eq!(
-                urls,
-                vec![
-                    "https://mail.contoso.com/EWS/Exchange.asmx".to_string(),
-                    "https://ex01.corp.local/EWS/Exchange.asmx".to_string()
-                ]
-            ),
+            Some(Pox::Ews(urls, oabs)) => {
+                assert_eq!(
+                    urls,
+                    vec![
+                        "https://mail.contoso.com/EWS/Exchange.asmx".to_string(),
+                        "https://ex01.corp.local/EWS/Exchange.asmx".to_string()
+                    ]
+                );
+                assert_eq!(oabs, vec!["https://mail.contoso.com/OAB/3f2a/".to_string()]);
+            }
             _ => panic!("expected EWS urls"),
         }
         let redirect = r#"<Autodiscover><Response><Account><Action>redirectAddr</Action><RedirectAddr>ana@contoso.mail.onmicrosoft.com</RedirectAddr></Account></Response></Autodiscover>"#;
-        assert!(matches!(parse_autodiscover(redirect), Some(Pox::RedirectAddr(a)) if a.starts_with("ana@")));
+        assert!(
+            matches!(parse_autodiscover(redirect), Some(Pox::RedirectAddr(a)) if a.starts_with("ana@"))
+        );
     }
 
     /// Minimal HTTP/1.1 server that only accepts NTLM, and only when the challenge and the
     /// authenticate legs share one TCP connection (like IIS).
     async fn mock_exchange() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1656,7 +2035,9 @@ guest / hunter2</t:Body></t:Message>
         let counter = authed_calls.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
                 let counter = counter.clone();
                 tokio::spawn(async move {
                     let mut challenged = false;
@@ -1676,7 +2057,11 @@ guest / hunter2</t:Body></t:Message>
                         let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
                         let len = head
                             .lines()
-                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
                             .unwrap_or(0);
                         while buf.len() < head_end + len {
                             let mut chunk = [0u8; 4096];
@@ -1685,14 +2070,19 @@ guest / hunter2</t:Body></t:Message>
                                 Ok(n) => buf.extend_from_slice(&chunk[..n]),
                             }
                         }
-                        let body = String::from_utf8_lossy(&buf[head_end..head_end + len]).to_string();
+                        let body =
+                            String::from_utf8_lossy(&buf[head_end..head_end + len]).to_string();
                         buf.drain(..head_end + len);
                         let auth = head
                             .lines()
-                            .find_map(|l| l.strip_prefix("authorization: ").or_else(|| l.strip_prefix("Authorization: ")))
+                            .find_map(|l| {
+                                l.strip_prefix("authorization: ")
+                                    .or_else(|| l.strip_prefix("Authorization: "))
+                            })
                             .unwrap_or("")
                             .to_string();
-                        let (status, extra, payload) = if let Some(tok) = auth.strip_prefix("NTLM ") {
+                        let (status, extra, payload) = if let Some(tok) = auth.strip_prefix("NTLM ")
+                        {
                             use base64::{Engine, engine::general_purpose::STANDARD};
                             let raw = STANDARD.decode(tok).unwrap();
                             match raw[8] {
@@ -1706,7 +2096,14 @@ guest / hunter2</t:Body></t:Message>
                                     m.extend([0u8; 8]);
                                     m.extend([4, 0, 4, 0, 48, 0, 0, 0]);
                                     m.extend([0, 0, 0, 0]);
-                                    (401, format!("WWW-Authenticate: NTLM {}\r\n", STANDARD.encode(m)), String::new())
+                                    (
+                                        401,
+                                        format!(
+                                            "WWW-Authenticate: NTLM {}\r\n",
+                                            STANDARD.encode(m)
+                                        ),
+                                        String::new(),
+                                    )
                                 }
                                 3 if challenged => {
                                     counter.fetch_add(1, Ordering::SeqCst);
@@ -1725,7 +2122,12 @@ guest / hunter2</t:Body></t:Message>
                                 _ => (401, String::new(), String::new()),
                             }
                         } else {
-                            (401, "WWW-Authenticate: Negotiate\r\nWWW-Authenticate: NTLM\r\n".to_string(), String::new())
+                            (
+                                401,
+                                "WWW-Authenticate: Negotiate\r\nWWW-Authenticate: NTLM\r\n"
+                                    .to_string(),
+                                String::new(),
+                            )
                         };
                         let res = format!(
                             "HTTP/1.1 {status} X\r\n{extra}Content-Length: {}\r\nConnection: keep-alive\r\n\r\n{payload}",
@@ -1757,7 +2159,9 @@ guest / hunter2</t:Body></t:Message>
         // the same two items appear in every monthly window; they are de-duplicated
         assert_eq!(events.len(), 2);
         assert!(from < to);
-        let id = upsert_event(&c, &ev("5f0c3c1e-8c1a-4a57-9a4e-0d8f3a9a1f00", false)).await.unwrap();
+        let id = upsert_event(&c, &ev("5f0c3c1e-8c1a-4a57-9a4e-0d8f3a9a1f00", false))
+            .await
+            .unwrap();
         assert!(id.starts_with("AAMkNEWITEM"));
         assert!(authed.load(std::sync::atomic::Ordering::SeqCst) >= 4);
     }
@@ -1785,9 +2189,16 @@ guest / hunter2</t:Body></t:Message>
     fn builds_items() {
         let xml = calendar_item_xml(&ev("x", true));
         assert!(xml.contains("<t:Subject>Lunch &amp; learn &lt;Q4&gt;</t:Subject>"));
-        assert!(xml.contains("<t:Start>2026-01-01T00:00:00Z</t:Start><t:End>2026-01-02T00:00:00Z</t:End>"));
+        assert!(xml.contains(
+            "<t:Start>2026-01-01T00:00:00Z</t:Start><t:End>2026-01-02T00:00:00Z</t:End>"
+        ));
         // The request must be well-formed XML.
-        assert!(parse_xml(&envelope(&format!("<t:CalendarItem>{xml}</t:CalendarItem>"))).is_some());
+        assert!(
+            parse_xml(&envelope(&format!(
+                "<t:CalendarItem>{xml}</t:CalendarItem>"
+            )))
+            .is_some()
+        );
         assert!(parse_xml(&calendar_updates_xml(&ev("x", false))).is_some());
         assert!(!is_item_id("5f0c3c1e-8c1a-4a57-9a4e-0d8f3a9a1f00"));
         assert!(!is_item_id("040000008200E00074C5B7101A82E008@example.com"));

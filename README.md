@@ -12,7 +12,7 @@ Prebuilt builds for every platform are published on [Releases](https://github.co
 | macOS | Intel | – | Apple Silicon |
 | Windows | x64 | x86 | ARM64 |
 
-**Debian / Ubuntu / Raspberry Pi OS (apt)** — `peltymail` (stable) or `peltymail-dev` (nightly)
+**Debian / Ubuntu / Raspberry Pi OS (apt)**: `peltymail` (stable) or `peltymail-dev` (nightly)
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
@@ -22,7 +22,7 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/mythica
 sudo apt update && sudo apt install peltymail        # or peltymail-dev
 ```
 
-**Fedora / RHEL / Rocky / Alma / openSUSE** — `.rpm` from the release page, or:
+**Fedora / RHEL / Rocky / Alma / openSUSE**: `.rpm` from the release page, or:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mythicalltd/peltymail/main/scripts/install.sh | sudo sh -s -- --package
@@ -51,6 +51,23 @@ docker run -d -p 8080:8080 -v ./data:/data --env-file .env ghcr.io/mythicalltd/p
 ```
 
 For production / enterprise-style deploys (HTTPS, Postgres, backup, SSO, readiness), see **[docs/enterprise.md](docs/enterprise.md)**.
+
+## Desktop app (no server)
+
+PeltyMail also comes as an app for macOS, Windows and Linux. It talks to your mail providers directly: no server, no PeltyMail account, everything stays on that computer. New mail shows up as a normal system notification, also while the window is closed.
+
+| OS | Files on [Releases](https://github.com/mythicalltd/peltymail/releases) |
+|---|---|
+| Debian 12+, Ubuntu 22.04+ | `.deb` (`sudo apt install ./PeltyMail_*.deb`) |
+| Fedora, openSUSE | `.rpm` |
+| Any other Linux | `.AppImage` (`chmod +x` and open it) |
+| macOS 11+ | `.dmg` |
+| Windows 10/11 | `-setup.exe` or `.msi` |
+
+- **Gmail and Outlook buttons** need app ids. Create a *Desktop app* client at Google and a *Mobile and desktop* client at Microsoft (redirect URI `http://localhost/api/oauth/microsoft/callback`), then set the secrets `DESKTOP_GOOGLE_CLIENT_ID`, `DESKTOP_GOOGLE_CLIENT_SECRET` and `DESKTOP_MICROSOFT_CLIENT_ID` for the build. To try it locally, start the app with `PELTYMAIL_GOOGLE_CLIENT_ID` etc. set. Without them you can still use Gmail with an app password.
+- **Build it yourself:** `cd web && pnpm install && pnpm build`, then `cd ../desktop && npx @tauri-apps/cli@2 build`. For the Linux packages from any computer: `./scripts/build-desktop-linux.sh` (needs Docker).
+- **Encryption:** the local database is encrypted. Without a PIN its key lies next to it (in the system's password store on Windows and Linux). Set a PIN in **Settings → This computer** and the key only comes out with it. A forgotten PIN cannot be recovered.
+- **Data** is in `~/Library/Application Support/org.mythicalsystems.peltymail` (macOS), `%APPDATA%\org.mythicalsystems.peltymail` (Windows) or `~/.local/share/org.mythicalsystems.peltymail` (Linux).
 
 ## Updates
 
@@ -81,7 +98,9 @@ Proton requires an eligible paid plan and a running [Proton Mail Bridge](https:/
 
 ### Microsoft Exchange
 
-Pick **Exchange** in the mailbox picker for Exchange Server 2010 SP2 / 2013 / 2016 / 2019 and hosted Exchange. Mail uses the server's IMAP and SMTP, which an Exchange admin must enable (`Set-ImapSettings`, client SMTP submission on 587). Calendar, contacts, tasks and notes sync both ways through **Exchange Web Services (EWS)**: events from 30 days back to 180 days ahead (recurring series expanded), with attendees, plus the mailbox's Contacts, Tasks and Notes folders. Events deleted in Outlook are removed on the next sync. Edits made in PeltyMail never send meeting invitations or cancellations from Exchange.
+Pick **Exchange** in the mailbox picker to connect mail directly over EWS, without IMAP or SMTP. Enter what you sign in to webmail with, either your email address or `DOMAIN\user`, plus your password and the webmail address you use in a browser (e.g. `webmail.example.org`; optional for email logins). For a `DOMAIN\user` login, PeltyMail finds EWS on the webmail host, then asks Exchange for your address (ResolveNames) and accepts it only if the answer is unambiguous. PeltyMail finds the EWS and OAB URLs with Outlook Autodiscover, trying the webmail host first, then `/EWS/Exchange.asmx` on that host and on common names for your domain. If that fails, open **Advanced** to enter your mailbox address, the EWS URL (Evolution's **Host URL**) and OAB URL yourself. The optional **Webmail URL** is only a shortcut for opening the browser sign-in page; PeltyMail never sends credentials to it. The optional HTTPS **OAB URL** (same host as EWS, e.g. `https://mail.example.com/OAB/<guid>/`) enables **Settings → Accounts → Refresh offline address book**, which downloads the organisation's v4 Full address list and stores it encrypted on that device for To/Cc suggestions, also offline. Differential OAB updates are not used; each refresh downloads the full list. Native EWS mail supports folders, reading, attachments, sending and basic message actions; filtered search, conversation expansion, server drafts and snooze are not yet supported.
+
+Alternatively, select **Use IMAP/SMTP for mail instead** for the existing hybrid setup. This requires IMAP and SMTP to be enabled on Exchange. Calendar, contacts, tasks and notes sync both ways through **Exchange Web Services (EWS)**: events from 30 days back to 180 days ahead (recurring series expanded), with attendees, plus the mailbox's Contacts, Tasks and Notes folders. Events deleted in Outlook are removed on the next sync. Edits made in PeltyMail never send meeting invitations or cancellations from Exchange.
 
 The EWS endpoint is found with Outlook Autodiscover (`<domain>`, `autodiscover.<domain>`, the `_autodiscover._tcp` SRV record and the HTTP redirect), then common `/EWS/Exchange.asmx` locations. If none of them work, enter the URL, e.g. `https://mail.example.com/EWS/Exchange.asmx`. Sign-in uses Basic or NTLMv2, whichever the server offers. Enter the username as `you@example.com` or `DOMAIN\user`. Self-signed certificates are accepted only when the mailbox's "Accept self-signed / invalid certificates" option is on.
 

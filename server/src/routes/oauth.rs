@@ -2,7 +2,7 @@ use axum::{
     Json,
     extract::{Path, Query, State},
     http::{HeaderMap, header::USER_AGENT},
-    response::Redirect,
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::CookieJar;
 use chrono::Utc;
@@ -44,6 +44,9 @@ pub async fn providers(State(state): State<AppState>) -> AppResult<Json<Value>> 
         link.push("microsoft");
     }
     let mut login = vec![];
+    if c.desktop {
+        return Ok(Json(json!({ "link": link, "login": [] })));
+    }
     if c.google.is_some() {
         login.push(LoginProvider {
             id: "google",
@@ -99,11 +102,14 @@ pub async fn start(
     Path(provider): Path<String>,
     Query(q): Query<StartQuery>,
     user: Option<AuthUser>,
-) -> AppResult<Redirect> {
+) -> AppResult<Response> {
     if state.rate_limited("oauth-start", 60, Duration::from_secs(60)) {
         return Err(AppError::TooManyRequests);
     }
     let provider = ProviderId::parse(&provider)?;
+    if state.cfg.desktop && q.purpose != Purpose::Link {
+        return Err(AppError::bad("the desktop app has no sign-in"));
+    }
     super::enterprise::check_provider(&state, provider, &q.purpose).await?;
     let user_id = match q.purpose {
         Purpose::Login => None,
@@ -126,9 +132,13 @@ pub async fn start(
         return_to: safe_return(q.return_to, default_return),
     };
     let token = state.put_ceremony(Ceremony::OAuth(pending.clone()));
-    Ok(Redirect::to(
-        &oauth::authorize_url(&state, &pending, &token).await?,
-    ))
+    let url = oauth::authorize_url(&state, &pending, &token).await?;
+    if let Some(native) = &state.desktop {
+        // providers refuse to sign in inside an app window: use the real browser
+        native.open_url(&url);
+        return Ok(axum::http::StatusCode::NO_CONTENT.into_response());
+    }
+    Ok(Redirect::to(&url).into_response())
 }
 
 // ---------------------------------------------------------------- callback
@@ -151,6 +161,37 @@ fn with_param(path: &str, key: &str, value: &str) -> String {
 
 pub async fn callback(
     State(state): State<AppState>,
+    provider: Path<String>,
+    q: Query<CallbackQuery>,
+    headers: HeaderMap,
+    jar: CookieJar,
+) -> Response {
+    let ours = q
+        .state
+        .as_deref()
+        .is_some_and(|s| state.ceremonies.lock().unwrap().contains_key(s));
+    let done = finish(state.clone(), provider, q, headers, jar).await.into_response();
+    let Some(native) = &state.desktop else {
+        return done;
+    };
+    // This page is open in the normal browser, which is not signed in here: the app takes over.
+    let to = done
+        .headers()
+        .get(axum::http::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("/");
+    // only for a sign-in the app started, so that no website can bring the window to the front
+    let text = if ours {
+        native.show(Some(to));
+        "You can close this tab and go back to PeltyMail."
+    } else {
+        "This sign-in link expired. Please try again from PeltyMail."
+    };
+    Html(crate::desktop::page(text)).into_response()
+}
+
+async fn finish(
+    state: AppState,
     Path(provider): Path<String>,
     Query(q): Query<CallbackQuery>,
     headers: HeaderMap,

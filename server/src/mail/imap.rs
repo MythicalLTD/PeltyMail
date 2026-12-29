@@ -216,6 +216,10 @@ pub struct Folder {
     pub selectable: bool,
     pub unread: Option<u32>,
     pub total: Option<u32>,
+    /// Parent folder `path`, for servers without path delimiters (EWS). IMAP and JMAP
+    /// nest by `delimiter` instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 pub async fn list_folders(sess: &mut ImapSession) -> AppResult<Vec<Folder>> {
@@ -243,6 +247,7 @@ pub async fn list_folders(sess: &mut ImapSession) -> AppResult<Vec<Folder>> {
                 selectable,
                 unread: None,
                 total: None,
+                parent: None,
             }
         })
         .collect();
@@ -259,7 +264,7 @@ pub async fn list_folders(sess: &mut ImapSession) -> AppResult<Vec<Folder>> {
     Ok(folders)
 }
 
-fn rank(special: Option<&str>) -> u8 {
+pub(crate) fn rank(special: Option<&str>) -> u8 {
     match special {
         Some("inbox") => 0,
         Some("drafts") => 1,
@@ -320,6 +325,34 @@ pub async fn find_special(sess: &mut ImapSession, special: &str) -> AppResult<Op
         .into_iter()
         .find(|f| f.special == Some(special) && f.selectable)
         .map(|f| f.path))
+}
+
+/// Encodes a folder name for the wire, e.g. `Entwürfe` -> `Entw&APw-rfe`.
+pub fn encode_mutf7(s: &str) -> String {
+    let mut out = String::new();
+    let mut wide: Vec<u8> = vec![];
+    let flush = |wide: &mut Vec<u8>, out: &mut String| {
+        if !wide.is_empty() {
+            out.push('&');
+            out.push_str(&STANDARD_NO_PAD.encode(&wide).replace('/', ","));
+            out.push('-');
+            wide.clear();
+        }
+    };
+    for c in s.chars() {
+        if matches!(c, ' '..='~') {
+            flush(&mut wide, &mut out);
+            out.push(c);
+            if c == '&' {
+                out.push('-');
+            }
+        } else {
+            let mut units = [0u16; 2];
+            wide.extend(c.encode_utf16(&mut units).iter().flat_map(|u| u.to_be_bytes()));
+        }
+    }
+    flush(&mut wide, &mut out);
+    out
 }
 
 /// Decodes IMAP modified UTF-7 (RFC 3501 §5.1.3), e.g. `Entw&APw-rfe` -> `Entwürfe`.
@@ -435,6 +468,10 @@ mod tests {
         assert_eq!(decode_mutf7("Gel&APY-scht"), "Gelöscht");
         assert_eq!(decode_mutf7("A&-B"), "A&B");
         assert_eq!(decode_mutf7("INBOX"), "INBOX");
+        assert_eq!(encode_mutf7("Entwürfe"), "Entw&APw-rfe");
+        for s in ["A&B", "Coș de gunoi", "日本 📬 mail", "x"] {
+            assert_eq!(decode_mutf7(&encode_mutf7(s)), s);
+        }
     }
 
     #[test]

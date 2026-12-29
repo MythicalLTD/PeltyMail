@@ -1,0 +1,46 @@
+[package]
+name = "peltymail-desktop"
+version = "0.2.0"
+license = "AGPL-3.0-only"
+description = "PeltyMail for macOS, Windows and Linux: a mail client that needs no server"
+edition = "2024"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+peltymail = { path = "../server", features = ["cipher"] }
+anyhow = "1"
+base64 = "0.23"
+rand = "0.10"
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-window-state = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+whoami = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+keyring = { version = "3", features = ["apple-native"] }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-user-notifications = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust"] }
+notify-rust = "4"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+tauri-winrt-notification = "0.7"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Group, Loader, Menu, Skeleton, Stack, Text, TextInput, Kbd } from '@mantine/core';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { Box, Group, Loader, Menu, Portal, Skeleton, Stack, Text, TextInput, Kbd } from '@mantine/core';
 import { useDebouncedCallback, useHotkeys } from '@mantine/hooks';
 import {
   IconArchive,
+  IconCheck,
   IconInbox,
   IconMail,
   IconMailOpened,
@@ -21,7 +22,12 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { api, type Folder, type Identity, type MailAction, type Summary } from '../lib/api';
 import { addrLabel, encodeFolder, listDate } from '../lib/format';
 import { useConfirmDelete } from '../lib/confirmDelete';
-import { UNIFIED, keys, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
+import { canEmpty, useFolderActions, useMarkInboxesRead } from '../components/FolderActions';
+import { ListMotion } from '../components/ListMotion';
+import { folderLabel } from '../components/Shell';
+import { endMailDrag, startMailDrag } from '../lib/mailDrag';
+import { searchAllMail } from '../components/CommandPalette';
+import { UNIFIED, keys, useAccounts, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { ContextMenu, useContextMenu } from '../components/ContextMenu';
@@ -31,6 +37,9 @@ import { Avatar, Chip, Circle, EmptyState, monogram } from '../components/ui';
 import { useAppName } from '../lib/brand';
 
 const SWIPE_ACTION = 88;
+/** Fired by the Inbox tab when the inbox is already open. */
+export const SCROLL_TOP_EVENT = 'pm-scroll-top';
+const savedScroll = new Map<string, number>();
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl';
 
 export function useFilters(): MessageFilters {
@@ -107,6 +116,8 @@ export function MessageList({
     selecting: boolean;
     refresh: () => void;
     refreshing: boolean;
+    /** Missing when there is nothing unread, or the list shows only part of the folder. */
+    markAllRead?: () => void;
   }) => React.ReactNode;
   /** Phone layout: messages grouped by day in large cards, filters live in the tab bar. */
   sections?: boolean;
@@ -120,13 +131,15 @@ export function MessageList({
   const action = useMailAction(accountId, folder);
   const qc = useQueryClient();
   const confirmDelete = useConfirmDelete();
-  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const folderActions = useFolderActions(accountId);
+  const markInboxesRead = useMarkInboxesRead();
+  const { data: accounts = [] } = useAccounts();
+  const canWrite = accounts.find((a) => a.id === accountId)?.can_write !== false;
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const ctx = useContextMenu();
   const [ctxMsg, setCtxMsg] = useState<Summary | null>(null);
-  const anchor = useRef<number | null>(null);
+  const anchor = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pull = useRef<{ y: number; pulling: boolean } | null>(null);
-  const [pullDy, setPullDy] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   // Hide broken sync stubs (Unknown / no subject / date=0 → "January 1970").
   const messages: Summary[] = useMemo(
@@ -137,6 +150,10 @@ export function MessageList({
     [data],
   );
   const total = data?.pages[0]?.total ?? 0;
+  const unified = accountId === UNIFIED;
+  // UIDs repeat between accounts, so the unified inbox needs the account in the key.
+  const keyOf = (m: Summary) => (unified ? `${m.account_id}-${m.uid}` : String(m.uid));
+  const picked = () => messages.filter((m) => selected.has(keyOf(m)));
   const isTrash = folderInfo?.special === 'trash';
   const { data: labels = [] } = useQuery({
     queryKey: ['labels'],
@@ -157,15 +174,31 @@ export function MessageList({
     return () => io.disconnect();
   }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
 
-  const toggle = (uid: number) =>
+  // Opening a message on a phone unmounts the list: come back to where you were.
+  const listKey = `${accountId}|${folder}|${params}`;
+  const shownKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || messages.length === 0 || shownKey.current === listKey) return;
+    el.scrollTop = (shownKey.current === null && savedScroll.get(listKey)) || 0;
+    savedScroll.delete(listKey);
+    shownKey.current = listKey;
+  }, [listKey, messages.length]);
+  useEffect(() => {
+    const toTop = () => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    window.addEventListener(SCROLL_TOP_EVENT, toTop);
+    return () => window.removeEventListener(SCROLL_TOP_EVENT, toTop);
+  }, []);
+
+  const toggle = (uid: string) =>
     setSelected((s) => {
       const n = new Set(s);
       n.has(uid) ? n.delete(uid) : n.add(uid);
       return n;
     });
 
-  const selectRange = (uid: number) => {
-    const ids = messages.map((m) => m.uid);
+  const selectRange = (uid: string) => {
+    const ids = messages.map(keyOf);
     const end = ids.indexOf(uid);
     const start = anchor.current != null ? ids.indexOf(anchor.current) : end;
     if (start < 0 || end < 0) {
@@ -185,62 +218,82 @@ export function MessageList({
     setParams(p, { replace: true });
   };
 
-  const unified = accountId === UNIFIED;
-  const open = (m: Summary) =>
+  const open = (m: Summary) => {
+    if (sections && scrollRef.current) savedScroll.set(listKey, scrollRef.current.scrollTop);
     navigate(
       unified
         ? `/mail/all/INBOX/${m.account_id}-${m.uid}${params.toString() ? `?${params}` : ''}`
         : `/mail/${accountId}/${encodeFolder(folder)}/${m.uid}${params.toString() ? `?${params}` : ''}`,
     );
+  };
   const [snoozeOpen, setSnoozeOpen] = useState(false);
 
   /** Runs an action, splitting by account in the unified inbox. */
-  const runOn = async (uids: number[], a: MailAction) => {
-    if (!unified) return action.mutate({ uids, action: a });
-    const byAcc = new Map<number, number[]>();
-    for (const m of messages.filter((x) => uids.includes(x.uid))) {
-      byAcc.set(m.account_id!, [...(byAcc.get(m.account_id!) ?? []), m.uid]);
+  const byAccount = (list: Summary[]) => {
+    const out = new Map<number, number[]>();
+    for (const m of list) {
+      const acc = unified ? m.account_id! : accountId;
+      out.set(acc, [...(out.get(acc) ?? []), m.uid]);
     }
-    await Promise.all([...byAcc].map(([acc, list]) => api.post(`/accounts/${acc}/actions`, { folder: 'INBOX', uids: list, action: a })));
+    return [...out];
+  };
+  const runOn = async (list: Summary[], a: MailAction, to?: string) => {
+    if (!unified)
+      return action.mutateAsync({ uids: list.map((m) => m.uid), action: a, to }).then(
+        () => true,
+        () => false, // the mutation already told the user
+      );
+    let ok = true;
+    try {
+      await Promise.all(byAccount(list).map(([acc, uids]) => api.post(`/accounts/${acc}/actions`, { folder: 'INBOX', uids, action: a, to })));
+    } catch (e) {
+      ok = false;
+      notifications.show({ color: 'red', title: 'Action failed', message: (e as Error).message });
+    }
     qc.invalidateQueries({ queryKey: ['messages'] });
+    qc.invalidateQueries({ queryKey: ['folders'] });
+    return ok;
+  };
+
+  const pick = (m: Summary) => {
+    toggle(keyOf(m));
+    anchor.current = keyOf(m);
   };
 
   const onRowClick = (m: Summary, e: React.MouseEvent) => {
     if (e.shiftKey) {
       e.preventDefault();
-      selectRange(m.uid);
+      selectRange(keyOf(m));
       return;
     }
     if (e.metaKey || e.ctrlKey) {
       e.preventDefault();
-      toggle(m.uid);
-      anchor.current = m.uid;
+      pick(m);
       return;
     }
     if (selected.size > 0) {
-      toggle(m.uid);
-      anchor.current = m.uid;
+      pick(m);
       return;
     }
-    anchor.current = m.uid;
+    anchor.current = keyOf(m);
     open(m);
   };
 
-  const doAction = (uids: number[], a: MailAction) => {
-    if (!uids.length) return;
-    const go = () => runOn(uids, a);
-    if (a === 'delete') confirmDelete({ count: uids.length, forever: isTrash, onConfirm: go });
+  const doAction = (list: Summary[], a: MailAction) => {
+    if (!list.length) return;
+    const go = () => runOn(list, a);
+    if (a === 'delete') confirmDelete({ count: list.length, forever: isTrash, onConfirm: go });
     else go();
   };
 
   const bulk = (a: MailAction) => {
-    const uids = [...selected];
-    if (!uids.length) return;
+    const list = picked();
+    if (!list.length) return;
     const go = () => {
-      runOn(uids, a);
+      runOn(list, a);
       setSelected(new Set());
     };
-    if (a === 'delete') confirmDelete({ count: uids.length, forever: isTrash, onConfirm: go });
+    if (a === 'delete') confirmDelete({ count: list.length, forever: isTrash, onConfirm: go });
     else go();
   };
 
@@ -252,10 +305,10 @@ export function MessageList({
   const ctxAction = (a: MailAction) => {
     if (!ctxMsg) return;
     ctx.close();
-    doAction([ctxMsg.uid], a);
+    doAction([ctxMsg], a);
   };
 
-  const selectAll = () => setSelected(new Set(messages.map((m) => m.uid)));
+  const selectAll = () => setSelected(new Set(messages.map(keyOf)));
 
   useHotkeys([
     [
@@ -282,20 +335,30 @@ export function MessageList({
 
   const snoozeSelected = async (until: Date) => {
     setSnoozeOpen(false);
-    const uids = [...selected];
-    const byAcc = new Map<number, number[]>();
-    for (const m of messages.filter((x) => uids.includes(x.uid))) {
-      const acc = unified ? m.account_id! : accountId;
-      byAcc.set(acc, [...(byAcc.get(acc) ?? []), m.uid]);
-    }
     try {
-      await Promise.all([...byAcc].map(([acc, list]) => api.post(`/accounts/${acc}/snooze`, { folder: unified ? 'INBOX' : folder, uids: list, until: Math.floor(until.getTime() / 1000) })));
+      await Promise.all(byAccount(picked()).map(([acc, uids]) => api.post(`/accounts/${acc}/snooze`, { folder: unified ? 'INBOX' : folder, uids, until: Math.floor(until.getTime() / 1000) })));
       notifications.show({ icon: <IconClock size={16} />, message: `Snoozed until ${whenLabel(until)}` });
     } catch (e) {
       notifications.show({ message: (e as Error).message });
     }
     setSelected(new Set());
     qc.invalidateQueries({ queryKey: ['messages'] });
+  };
+  /** Drags the selection, or just this row when it isn't selected. */
+  const onRowDrag = (m: Summary, e: React.DragEvent) => {
+    const list = selected.has(keyOf(m)) ? picked() : [m];
+    const owners = new Set(list.map((x) => (unified ? x.account_id! : accountId)));
+    startMailDrag(e, list.length, {
+      // several accounts at once have no common folder to go to
+      accountId: owners.size === 1 ? [...owners][0] : -1,
+      folder: unified ? 'INBOX' : folder,
+      drop: (target) => {
+        const moved = target.special === 'trash' ? runOn(list, 'delete') : target.special === 'junk' ? runOn(list, 'spam') : runOn(list, 'move', target.path);
+        void moved.then((ok) => ok && notifications.show({ message: `Moved ${list.length === 1 ? '1 message' : `${list.length} messages`} to ${folderLabel(target)}`, autoClose: 2000 }));
+        setSelected(new Set());
+        if (selectedUid && list.some((x) => x.uid === selectedUid)) navigate(`/mail/${accountId}/${encodeFolder(folder)}${params.toString() ? `?${params}` : ''}`);
+      },
+    });
   };
   const anyFilter = !!(filters.q || filters.to || filters.unread || filters.flagged);
 
@@ -315,41 +378,105 @@ export function MessageList({
       notifications.show({ message: (e as Error).message || 'Could not refresh' });
     } finally {
       setRefreshing(false);
-      setPullDy(0);
     }
   };
 
-  const onPullStart = (e: React.PointerEvent) => {
-    if (e.pointerType === 'mouse') return;
-    const el = scrollRef.current;
-    if (!el || el.scrollTop > 0 || refreshing) return;
-    pull.current = { y: e.clientY, pulling: false };
-  };
-  const onPullMove = (e: React.PointerEvent) => {
-    const p = pull.current;
-    const el = scrollRef.current;
-    if (!p || !el) return;
-    const dy = e.clientY - p.y;
-    if (!p.pulling) {
-      if (dy < 10 || el.scrollTop > 0) {
-        pull.current = null;
-        return;
-      }
-      p.pulling = true;
-      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-    }
-    e.preventDefault();
-    setPullDy(Math.min(96, Math.max(0, dy * 0.45)));
-  };
-  const onPullEnd = () => {
-    const p = pull.current;
-    pull.current = null;
-    if (p?.pulling && pullDy > 56) void refreshMail();
-    else setPullDy(0);
-  };
+  const hasUnread = unified ? messages.some((m) => !m.seen) : !!folderInfo?.unread;
+  const markAllRead =
+    !hasUnread || !canWrite || filters.q || filters.to || filters.flagged
+      ? undefined
+      : () => (unified ? markInboxesRead(accounts) : folderActions.markRead(folderInfo!));
+
+  const listHeader = header({
+    total,
+    loading: isLoading,
+    selecting: false,
+    refresh: () => void refreshMail(),
+    refreshing: refreshing || (isFetching && !isFetchingNextPage),
+    markAllRead,
+  });
+
+  const filterBar = (
+        <div className="pm-hscroll" style={{ marginTop: 8 }}>
+          <Chip active={!filters.unread && !filters.flagged} onClick={() => setFilter(null)}>
+            All
+          </Chip>
+          <Chip active={!!filters.unread} onClick={() => setFilter('unread')}>
+            Unread{folderInfo?.unread ? <span className="pm-num">{folderInfo.unread}</span> : null}
+          </Chip>
+          <Chip active={!!filters.flagged} onClick={() => setFilter('flagged')}>
+            Starred
+          </Chip>
+          {canEmpty(folderInfo) && canWrite && !anyFilter && messages.length > 0 && (
+            <Chip active={false} onClick={() => folderActions.empty(folderInfo!)}>
+              <IconTrash size={14} stroke={1.75} /> Empty {folderLabel(folderInfo!)}
+            </Chip>
+          )}
+          {filters.q && (
+            <Chip active={false} onClick={() => searchAllMail(filters.q!)}>
+              Search all folders
+            </Chip>
+          )}
+          {filters.to && (
+            <Chip
+              active
+              onClick={() => {
+                const p = new URLSearchParams(params);
+                p.delete('to');
+                setParams(p);
+              }}
+            >
+              {filters.to} <IconX size={14} />
+            </Chip>
+          )}
+        </div>
+  );
+
+  // Rows are memoized, so they get one stable object that always calls the latest handlers.
+  const latest = useRef<RowHandlers>(null!);
+  latest.current = { click: onRowClick, toggle: pick, action: (m, a) => doAction([m], a), context: openCtx, drag: onRowDrag };
+  const [rowHandlers] = useState<RowHandlers>(() => ({
+    click: (m, e) => latest.current.click(m, e),
+    toggle: (m) => latest.current.toggle(m),
+    action: (m, a) => latest.current.action(m, a),
+    context: (m, e) => latest.current.context(m, e),
+    drag: (m, e) => latest.current.drag(m, e),
+  }));
 
   return (
     <Stack gap={0} h="100%" style={{ minHeight: 0 }}>
+      {sections && selected.size > 0 && (
+        <Portal>
+          <div className="pm-select-top" role="toolbar" aria-label="Selection">
+            <button type="button" className="pm-glass-btn" onClick={() => setSelected(new Set())} aria-label="Clear selection">
+              <IconX size={20} />
+            </button>
+            <Text fw={600} className="pm-num" style={{ flex: 1 }}>
+              {selected.size} selected
+            </Text>
+            <button type="button" className="pm-glass-btn pm-select-all" onClick={selectAll}>
+              Select all
+            </button>
+          </div>
+          <div className="pm-tabbar2 pm-select-dock" role="toolbar" aria-label="Actions">
+            {(
+              [
+                ['Read', IconMailOpened, () => bulk('read')],
+                ['Star', IconStar, () => bulk('flag')],
+                ['Archive', IconArchive, () => bulk('archive')],
+                ['Snooze', IconClock, () => setSnoozeOpen(true)],
+                ['Delete', IconTrash, () => bulk('delete')],
+              ] as const
+            ).map(([label, Icon, go]) => (
+              <button key={label} type="button" className="pm-tab" onClick={go}>
+                <Icon size={22} stroke={1.6} />
+                {label}
+              </button>
+            ))}
+          </div>
+        </Portal>
+      )}
+      {!sections && (
       <Box px={{ base: 16, md: 12 }} pt={{ base: 4, md: 12 }} pb={8}>
         {selected.size > 0 ? (
           <Group justify="space-between" wrap="nowrap" h={48} className="pm-rise">
@@ -389,12 +516,9 @@ export function MessageList({
                       key={l.id}
                       onClick={async () => {
                         try {
-                          await api.post(`/accounts/${accountId}/labels/apply`, {
-                            folder,
-                            uids: [...selected],
-                            label_id: l.id,
-                            op: 'add',
-                          });
+                          await Promise.all(
+                            byAccount(picked()).map(([acc, uids]) => api.post(`/accounts/${acc}/labels/apply`, { folder, uids, label_id: l.id, op: 'add' })),
+                          );
                           notifications.show({ message: `Labeled ${selected.size} as ${l.name}` });
                         } catch (e) {
                           notifications.show({ message: (e as Error).message });
@@ -413,66 +537,25 @@ export function MessageList({
             </Group>
           </Group>
         ) : (
-          header({
-            total,
-            loading: isLoading,
-            selecting: false,
-            refresh: () => void refreshMail(),
-            refreshing: refreshing || (isFetching && !isFetchingNextPage),
-          })
+          listHeader
         )}
-        {(!sections || filters.to) && (
-        <div className="pm-hscroll" style={{ marginTop: 8 }}>
-          {!sections && (<>
-          <Chip active={!filters.unread && !filters.flagged} onClick={() => setFilter(null)}>
-            All
-          </Chip>
-          <Chip active={!!filters.unread} onClick={() => setFilter('unread')}>
-            Unread{folderInfo?.unread ? <span className="pm-num">{folderInfo.unread}</span> : null}
-          </Chip>
-          <Chip active={!!filters.flagged} onClick={() => setFilter('flagged')}>
-            Starred
-          </Chip>
-          </>)}
-          {filters.to && (
-            <Chip
-              active
-              onClick={() => {
-                const p = new URLSearchParams(params);
-                p.delete('to');
-                setParams(p);
-              }}
-            >
-              {filters.to} <IconX size={14} />
-            </Chip>
-          )}
-        </div>
-        )}
+        {filterBar}
       </Box>
+      )}
 
       <Box
         ref={scrollRef}
-        className="pm-scroll"
+        className="pm-scroll pm-list-scroll"
         px={{ base: 4, md: 0 }}
-        style={{ flex: 1, minHeight: 0, touchAction: 'pan-y' }}
-        onPointerDown={onPullStart}
-        onPointerMove={onPullMove}
-        onPointerUp={onPullEnd}
-        onPointerCancel={onPullEnd}
+        style={{ flex: 1, minHeight: 0 }}
       >
-        <div
-          className="pm-pull"
-          data-active={pullDy > 8 || refreshing || undefined}
-          style={{ height: refreshing ? 44 : pullDy }}
-          aria-hidden
-        >
-          {(pullDy > 8 || refreshing) && (
-            <span className="pm-pull-inner" data-ready={pullDy > 56 || refreshing || undefined}>
-              {refreshing || isFetching ? <Loader size={16} color="gray" /> : <IconRefresh size={18} stroke={1.75} />}
-              <span>{refreshing ? 'Checking mail…' : pullDy > 56 ? 'Release to refresh' : 'Pull to refresh'}</span>
-            </span>
-          )}
-        </div>
+        <PullToRefresh scroller={scrollRef} refreshing={refreshing} onRefresh={refreshMail} />
+        {sections && (
+          <Box px={12} pb={14}>
+            {listHeader}
+            {filterBar}
+          </Box>
+        )}
         {isLoading &&
           messages.length === 0 &&
           Array.from({ length: 8 }).map((_, i) => (
@@ -524,33 +607,28 @@ export function MessageList({
         )}
 
         {messages.length > 0 && (
-          <div className={sections ? 'pm-mail-groups pm-mail-groups-mobile' : 'pm-mail-groups'}>
+          <ListMotion className={sections ? 'pm-mail-groups pm-mail-groups-mobile' : 'pm-mail-groups'} list={listKey} ids={messages.map(keyOf).join()}>
             {groupByDay(messages).map(([label, list]) => (
               <div key={label} className="pm-mail-group">
-                <div className="pm-day">{label}</div>
+                <div className="pm-day" data-row={`day ${label}`}>{label}</div>
                 <div className={sections ? 'pm-mail-stack' : 'pm-mail-rows'}>
                   {list.map((m) => (
                     <Row
-                      key={m.uid}
+                      key={keyOf(m)}
+                      id={keyOf(m)}
                       big={sections}
                       m={m}
                       active={m.uid === selectedUid}
-                      selected={selected.has(m.uid)}
+                      selected={selected.has(keyOf(m))}
                       identities={identities}
                       isTrash={isTrash}
-                      onClick={(e) => onRowClick(m, e)}
-                      onToggle={() => {
-                        toggle(m.uid);
-                        anchor.current = m.uid;
-                      }}
-                      onAction={(a) => doAction([m.uid], a)}
-                      onContext={(e) => openCtx(m, e)}
+                      on={rowHandlers}
                     />
                   ))}
                 </div>
               </div>
             ))}
-          </div>
+          </ListMotion>
         )}
         <div ref={sentinel} />
         {isFetchingNextPage && (
@@ -562,6 +640,17 @@ export function MessageList({
       </Box>
       <SnoozeSheet opened={snoozeOpen} onClose={() => setSnoozeOpen(false)} onPick={snoozeSelected} />
       <ContextMenu opened={ctx.opened} onChange={ctx.setOpened} pos={ctx.pos} width={220}>
+        {sections && (
+          <Menu.Item
+            leftSection={<IconCheck size={16} stroke={1.75} />}
+            onClick={() => {
+              ctx.close();
+              if (ctxMsg) pick(ctxMsg);
+            }}
+          >
+            Select
+          </Menu.Item>
+        )}
         <Menu.Item
           leftSection={ctxMsg?.seen ? <IconMail size={16} stroke={1.75} /> : <IconMailOpened size={16} stroke={1.75} />}
           rightSection={<Kbd size="xs">U</Kbd>}
@@ -583,8 +672,8 @@ export function MessageList({
           leftSection={<IconClock size={16} stroke={1.75} />}
           onClick={() => {
             if (!ctxMsg) return;
-            setSelected(new Set([ctxMsg.uid]));
-            anchor.current = ctxMsg.uid;
+            setSelected(new Set([keyOf(ctxMsg)]));
+            anchor.current = keyOf(ctxMsg);
             ctx.close();
             setSnoozeOpen(true);
           }}
@@ -649,17 +738,95 @@ function groupByDay(list: Summary[]): [string, Summary[]][] {
   return [...out.entries()];
 }
 
-function Row({
+interface RowHandlers {
+  click: (m: Summary, e: React.MouseEvent) => void;
+  toggle: (m: Summary) => void;
+  action: (m: Summary, a: MailAction) => void;
+  context: (m: Summary, e: React.MouseEvent) => void;
+  drag: (m: Summary, e: React.DragEvent) => void;
+}
+
+const PULL_READY = 64;
+
+/**
+ * Pull down at the very top to refresh. Keeps its own state so a pull never re-renders the
+ * list, and only claims the gesture when it starts at the top and moves down: everything
+ * else stays a native scroll.
+ */
+function PullToRefresh({ scroller, refreshing, onRefresh }: { scroller: RefObject<HTMLDivElement | null>; refreshing: boolean; onRefresh: () => void }) {
+  const [dy, setDy] = useState(0);
+  const latest = useRef({ refreshing, onRefresh });
+  latest.current = { refreshing, onRefresh };
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    let start: { x: number; y: number } | null = null;
+    let pulling = false;
+    let dist = 0;
+    const reset = () => {
+      start = null;
+      pulling = false;
+      dist = 0;
+      setDy(0);
+    };
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return reset();
+      if (el.scrollTop > 0 || latest.current.refreshing) return;
+      start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!start) return;
+      const x = e.touches[0].clientX - start.x;
+      const y = e.touches[0].clientY - start.y;
+      if (!pulling) {
+        if (x === 0 && y === 0) return;
+        if (y <= 0 || Math.abs(x) > y || el.scrollTop > 0 || !e.cancelable) {
+          start = null;
+          return;
+        }
+        pulling = true;
+      }
+      if (e.cancelable) e.preventDefault();
+      dist = Math.min(96, Math.max(0, (y - 12) * 0.45));
+      setDy(dist);
+    };
+    const onEnd = () => {
+      if (pulling && dist >= PULL_READY) latest.current.onRefresh();
+      if (start) reset();
+    };
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('touchmove', onMove, { passive: false });
+    el.addEventListener('touchend', onEnd);
+    el.addEventListener('touchcancel', reset);
+    return () => {
+      el.removeEventListener('touchstart', onStart);
+      el.removeEventListener('touchmove', onMove);
+      el.removeEventListener('touchend', onEnd);
+      el.removeEventListener('touchcancel', reset);
+    };
+  }, [scroller]);
+  const ready = dy >= PULL_READY;
+  return (
+    <div className="pm-pull" style={{ height: refreshing ? 44 : dy }} aria-hidden>
+      {(dy > 8 || refreshing) && (
+        <span className="pm-pull-inner" data-ready={ready || refreshing || undefined}>
+          {refreshing ? <Loader size={16} color="gray" /> : <IconRefresh size={18} stroke={1.75} />}
+          <span>{refreshing ? 'Checking mail…' : ready ? 'Release to refresh' : 'Pull to refresh'}</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+const Row = memo(function Row({
+  id,
   big,
   m,
   active,
   selected,
   identities,
   isTrash,
-  onClick,
-  onToggle,
-  onAction,
-  onContext,
+  on,
 }: {
   big?: boolean;
   m: Summary;
@@ -667,11 +834,11 @@ function Row({
   selected: boolean;
   identities: Identity[] | undefined;
   isTrash: boolean;
-  onClick: (e: React.MouseEvent) => void;
-  onToggle: () => void;
-  onAction: (a: MailAction) => void;
-  onContext: (e: React.MouseEvent) => void;
+  on: RowHandlers;
+  /** Lets ListMotion follow the row. */
+  id: string;
 }) {
+  const onToggle = () => on.toggle(m);
   const front = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; dx: number; axis: 'x' | 'y' | null } | null>(null);
   const skipClick = useRef(false);
@@ -683,7 +850,7 @@ function Row({
     if (el) el.style.transition = 'transform 220ms var(--pm-ease)';
     setDx(to);
     window.setTimeout(() => {
-      if (action) onAction(action);
+      if (action) on.action(m, action);
       if (el) el.style.transition = '';
       setDx(0);
       setDragging(false);
@@ -694,6 +861,7 @@ function Row({
     if (e.button !== 0) return;
     // Swipe actions are for touch; mouse drag steals clicks on desktop.
     if (e.pointerType === 'mouse') return;
+    skipClick.current = false; // a swipe that ended without a click must not eat this tap
     drag.current = { x: e.clientX, y: e.clientY, dx: 0, axis: null };
   };
 
@@ -703,8 +871,9 @@ function Row({
     const rawX = e.clientX - d.x;
     const rawY = e.clientY - d.y;
     if (!d.axis) {
-      if (Math.abs(rawX) < 8 && Math.abs(rawY) < 8) return;
-      d.axis = Math.abs(rawX) > Math.abs(rawY) ? 'x' : 'y';
+      if (Math.abs(rawX) < 12 && Math.abs(rawY) < 12) return;
+      // clearly sideways only: a slanted scroll must not archive or delete
+      d.axis = Math.abs(rawX) > Math.abs(rawY) * 1.5 ? 'x' : 'y';
       if (d.axis === 'x') {
         skipClick.current = true;
         setDragging(true);
@@ -716,6 +885,13 @@ function Row({
     const next = Math.max(-SWIPE_ACTION * 1.35, Math.min(SWIPE_ACTION * 1.35, rawX));
     d.dx = next;
     setDx(next);
+  };
+
+  // the browser took the gesture over (a scroll): never archive or delete on that
+  const onPointerCancel = () => {
+    const swiping = drag.current?.axis === 'x';
+    drag.current = null;
+    if (swiping) snap(0);
   };
 
   const onPointerUp = () => {
@@ -740,12 +916,13 @@ function Row({
   return (
     <div
       className="pm-swipe"
+      data-row={id}
       data-side={side ?? undefined}
       data-dragging={dragging || undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerCancel={onPointerCancel}
     >
       <div className="pm-swipe-bg pm-swipe-archive" aria-hidden>
         <IconArchive size={20} stroke={1.75} />
@@ -757,6 +934,9 @@ function Row({
       </div>
       <div
         ref={front}
+        draggable={!big}
+        onDragStart={(e) => on.drag(m, e)}
+        onDragEnd={endMailDrag}
         className="pm-row"
         data-active={active}
         data-selected={selected}
@@ -768,11 +948,11 @@ function Row({
             e.stopPropagation();
             return;
           }
-          onClick(e);
+          on.click(m, e);
         }}
-        onContextMenu={onContext}
+        onContextMenu={(e) => on.context(m, e)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') onClick(e as unknown as React.MouseEvent);
+          if (e.key === 'Enter') on.click(m, e as unknown as React.MouseEvent);
         }}
         role="button"
         tabIndex={0}
@@ -805,7 +985,7 @@ function Row({
             </div>
           </>
         ) : (
-          // Desktop: three-line row — sender/date, subject, two-line preview.
+          // Desktop: three-line row: sender/date, subject, two-line preview.
           <>
           <span onClick={stop(onToggle)} role="checkbox" aria-checked={selected} aria-label="Select" className="pm-avatar-wrap pm-crow-avatar">
             <Avatar addr={m.from} selected={selected} size={38} />
@@ -833,7 +1013,7 @@ function Row({
       </div>
     </div>
   );
-}
+});
 
 /** Only worth a label when mail arrived via an alias or catch-all, not the mailbox's own address. */
 function isAlias(identity: Identity | undefined, address: string): boolean {

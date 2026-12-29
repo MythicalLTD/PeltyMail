@@ -14,9 +14,18 @@ use std::{
 use image::{DynamicImage, ImageFormat, imageops::FilterType};
 use sha2::{Digest, Sha256};
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    crypto::Cipher,
+    error::{AppError, AppResult},
+};
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Desktop app only: files here are encrypted, and their names don't tell whose picture it is.
+static SEAL: OnceLock<(Cipher, String)> = OnceLock::new();
+
+pub fn seal_files(cipher: Cipher, name_key: String) {
+    let _ = SEAL.set((cipher, name_key));
+}
 
 pub fn init(data_dir: &Path) {
     let d = data_dir.join("media");
@@ -162,9 +171,21 @@ pub fn background_jpeg(bytes: &[u8]) -> AppResult<Vec<u8>> {
     Ok(out)
 }
 
+pub async fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    let bytes = tokio::fs::read(path).await?;
+    match SEAL.get() {
+        Some((cipher, _)) => cipher.decrypt_bytes(&bytes).map_err(std::io::Error::other),
+        None => Ok(bytes),
+    }
+}
+
 pub async fn save(path: &Path, bytes: &[u8]) -> AppResult<()> {
     let tmp = path.with_extension("tmp");
-    tokio::fs::write(&tmp, bytes)
+    let sealed = match SEAL.get() {
+        Some((cipher, _)) => Some(cipher.encrypt_bytes(bytes)?),
+        None => None,
+    };
+    tokio::fs::write(&tmp, sealed.as_deref().unwrap_or(bytes))
         .await
         .map_err(|e| AppError::Internal(e.into()))?;
     tokio::fs::rename(&tmp, path)
@@ -247,6 +268,8 @@ pub fn sender_key(email: &str) -> String {
 fn cache_paths(key: &str) -> (PathBuf, PathBuf) {
     // v2: ICO support + more icon sources; a new folder retries everything v1 missed
     let base = dir().join("senders-v2");
+    let hidden = SEAL.get().map(|(_, name_key)| sender_key(&format!("{name_key}{key}")));
+    let key = hidden.as_deref().unwrap_or(key);
     (
         base.join(format!("{key}.png")),
         base.join(format!("{key}.miss")),
@@ -315,7 +338,7 @@ pub async fn sender_avatar(email: &str) -> Option<Vec<u8>> {
     let key = sender_key(&email);
     let (hit, miss) = cache_paths(&key);
     if fresh(&hit, Duration::from_secs(14 * 86400)) {
-        return tokio::fs::read(&hit).await.ok();
+        return read(&hit).await.ok();
     }
     if fresh(&miss, Duration::from_secs(3 * 86400)) {
         return None;

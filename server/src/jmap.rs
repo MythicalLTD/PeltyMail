@@ -9,7 +9,7 @@
 //! "basic" | "bearer".
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -315,6 +315,7 @@ pub async fn folders(state: &AppState, acc: &account::Model) -> AppResult<Vec<Fo
             selectable: true,
             unread: Some(m.unread),
             total: Some(m.total),
+            parent: None,
         })
         .collect())
 }
@@ -339,6 +340,123 @@ async fn mailbox_id(c: &Client, path: &str, create: bool) -> AppResult<String> {
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| upstream(format!("couldn't create {path}")))
+}
+
+// ------------------------------------------------------------------ folder changes
+
+async fn mailbox_set(c: &Client, args: Value) -> AppResult<Value> {
+    let mut all = json!({"accountId": c.account_id});
+    all.as_object_mut().unwrap().extend(args.as_object().cloned().unwrap_or_default());
+    let r = c.call(vec![("Mailbox/set", all)]).await?;
+    for k in ["notCreated", "notUpdated", "notDestroyed"] {
+        if let Some(e) = r[0][k].as_object().and_then(|m| m.values().next()) {
+            let text = e["description"].as_str().or(e["type"].as_str()).unwrap_or("the server refused");
+            return Err(AppError::bad(format!("couldn't change the folder: {text}")));
+        }
+    }
+    Ok(r[0].clone())
+}
+
+async fn path_by_id(c: &Client, id: &str) -> AppResult<String> {
+    let boxes = mailboxes(c).await?;
+    boxes.into_iter().find(|b| b.id == id).map(|b| b.path).ok_or(AppError::NotFound)
+}
+
+async fn parent_id(c: &Client, parent: Option<&str>) -> AppResult<Value> {
+    Ok(match parent {
+        Some(p) => json!(mailbox_id(c, p, false).await?),
+        None => Value::Null,
+    })
+}
+
+pub async fn create_folder(state: &AppState, acc: &account::Model, name: &str, parent: Option<&str>) -> AppResult<String> {
+    let c = client(state, acc).await?;
+    let parent = parent_id(&c, parent).await?;
+    let r = mailbox_set(&c, json!({"create": {"n": {"name": name, "parentId": parent}}})).await?;
+    let id = r["created"]["n"]["id"].as_str().ok_or_else(|| upstream("the folder wasn't created"))?;
+    path_by_id(&c, id).await
+}
+
+pub async fn update_folder(state: &AppState, acc: &account::Model, path: &str, name: &str, parent: Option<&str>) -> AppResult<String> {
+    let c = client(state, acc).await?;
+    let id = mailbox_id(&c, path, false).await?;
+    let parent = parent_id(&c, parent).await?;
+    mailbox_set(&c, json!({"update": {&id: {"name": name, "parentId": parent}}})).await?;
+    path_by_id(&c, &id).await
+}
+
+/// Up to 200 messages of a mailbox, with the mailboxes each one is in.
+async fn some_in(c: &Client, filter: Value) -> AppResult<Vec<Value>> {
+    let r = c
+        .call(vec![
+            ("Email/query", json!({"accountId": c.account_id, "filter": filter, "limit": 200})),
+            ("Email/get", json!({"accountId": c.account_id, "#ids": {"resultOf": "c0", "name": "Email/query", "path": "/ids"}, "properties": ["id", "mailboxIds"]})),
+        ])
+        .await?;
+    Ok(r[1]["list"].as_array().cloned().unwrap_or_default())
+}
+
+/// Takes every message out of a mailbox. Mail that is nowhere else goes to `trash`, or is
+/// deleted for good without one.
+async fn clear(c: &Client, id: &str, trash: Option<&str>) -> AppResult<()> {
+    let mut before = HashSet::new();
+    loop {
+        let list = some_in(c, json!({"inMailbox": id})).await?;
+        if list.is_empty() {
+            return Ok(());
+        }
+        let (mut update, mut destroy) = (serde_json::Map::new(), vec![]);
+        for e in &list {
+            let mid = e["id"].as_str().unwrap_or_default().to_string();
+            if !before.insert(mid.clone()) {
+                return Err(upstream("some messages could not be removed from the folder"));
+            }
+            let elsewhere = e["mailboxIds"].as_object().is_some_and(|m| m.keys().any(|k| k != id));
+            match trash {
+                _ if elsewhere => {
+                    update.insert(mid, json!({format!("mailboxIds/{id}"): null}));
+                }
+                Some(t) => {
+                    update.insert(mid, json!({"mailboxIds": {t: true}}));
+                }
+                None => destroy.push(mid),
+            }
+        }
+        set(c, update, destroy).await?;
+    }
+}
+
+pub async fn delete_folder(state: &AppState, acc: &account::Model, path: &str, trash: Option<&str>) -> AppResult<()> {
+    let c = client(state, acc).await?;
+    let id = mailbox_id(&c, path, false).await?;
+    let bin = match trash {
+        Some(t) => Some(mailbox_id(&c, t, false).await?),
+        None => None,
+    };
+    clear(&c, &id, bin.as_deref()).await?;
+    // without onDestroyRemoveEmails the server refuses if mail arrived meanwhile
+    mailbox_set(&c, json!({"destroy": [id]})).await?;
+    Ok(())
+}
+
+pub async fn empty_folder(state: &AppState, acc: &account::Model, path: &str) -> AppResult<()> {
+    let c = client(state, acc).await?;
+    let id = mailbox_id(&c, path, false).await?;
+    clear(&c, &id, None).await
+}
+
+pub async fn mark_all_read(state: &AppState, acc: &account::Model, path: &str) -> AppResult<()> {
+    let c = client(state, acc).await?;
+    let id = mailbox_id(&c, path, false).await?;
+    let mut done = HashSet::new();
+    loop {
+        let list = some_in(&c, json!({"inMailbox": id, "notKeyword": "$seen"})).await?;
+        let ids: Vec<String> = list.iter().filter_map(|e| e["id"].as_str().map(str::to_string)).filter(|i| done.insert(i.clone())).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        set(&c, patch_all(&ids, json!({"keywords/$seen": true})), vec![]).await?;
+    }
 }
 
 async fn role_id(c: &Client, role: &str) -> AppResult<Option<String>> {

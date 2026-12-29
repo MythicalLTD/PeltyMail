@@ -21,7 +21,80 @@ impl MigratorTrait for Migrator {
             Box::new(M0013Suite),
             Box::new(M0014FtsDav),
             Box::new(M0015TasksMemos),
+            Box::new(M0016EwsMailIds),
+            Box::new(M0017WebmailUrl),
         ]
+    }
+}
+
+struct M0017WebmailUrl;
+
+impl MigrationName for M0017WebmailUrl {
+    fn name(&self) -> &str {
+        "m0017_webmail_url"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0017WebmailUrl {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("accounts"))
+                .add_column(c("webmail_url").text().null())
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("accounts"))
+                .drop_column(Alias::new("webmail_url"))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+struct M0016EwsMailIds;
+
+impl MigrationName for M0016EwsMailIds {
+    fn name(&self) -> &str {
+        "m0016_ews_mail_ids"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0016EwsMailIds {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table(Alias::new("ews_mail_ids"))
+                .col(&mut id_col())
+                .col(c("account_id").integer().not_null())
+                .col(c("item_id").text().not_null())
+                .index(
+                    Index::create()
+                        .col(Alias::new("account_id"))
+                        .col(Alias::new("item_id"))
+                        .unique(),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("ews_mail_ids"), Alias::new("account_id"))
+                        .to(Alias::new("accounts"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("ews_mail_ids")).to_owned())
+            .await
     }
 }
 
@@ -64,7 +137,11 @@ impl MigrationTrait for M0015TasksMemos {
                     c("title").string().not_null().to_owned(),
                     c("notes").text().null().to_owned(),
                     c("due_at").big_integer().null().to_owned(),
-                    c("completed").boolean().not_null().default(false).to_owned(),
+                    c("completed")
+                        .boolean()
+                        .not_null()
+                        .default(false)
+                        .to_owned(),
                     c("completed_at").big_integer().null().to_owned(),
                     c("priority").integer().not_null().default(0).to_owned(),
                 ],
@@ -135,7 +212,11 @@ impl MigrationTrait for M0014FtsDav {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         for mut col in [
             c("msg_date").big_integer().null().to_owned(),
-            c("has_attachment").boolean().not_null().default(false).to_owned(),
+            c("has_attachment")
+                .boolean()
+                .not_null()
+                .default(false)
+                .to_owned(),
             c("from_addr").string().null().to_owned(),
             c("to_addrs").text().null().to_owned(),
         ] {
@@ -615,55 +696,101 @@ impl MigrationTrait for M0013Suite {
 struct M0010AuditLogs;
 struct M0012CustomRoles;
 impl MigrationName for M0012CustomRoles {
-    fn name(&self) -> &str { "m0012_custom_roles" }
+    fn name(&self) -> &str {
+        "m0012_custom_roles"
+    }
 }
 #[async_trait]
 impl MigrationTrait for M0012CustomRoles {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
-        m.create_table(Table::create().table(Alias::new("custom_roles"))
-            .col(&mut c("id").string().not_null().primary_key().to_owned())
-            .col(&mut c("name").string().not_null().unique_key().to_owned())
-            .col(&mut c("description").string().not_null().to_owned())
-            .col(&mut c("permissions").text().not_null().to_owned()).to_owned()).await
+        m.create_table(
+            Table::create()
+                .table(Alias::new("custom_roles"))
+                .col(&mut c("id").string().not_null().primary_key().to_owned())
+                .col(&mut c("name").string().not_null().unique_key().to_owned())
+                .col(&mut c("description").string().not_null().to_owned())
+                .col(&mut c("permissions").text().not_null().to_owned())
+                .to_owned(),
+        )
+        .await
     }
     async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
-        m.drop_table(Table::drop().table(Alias::new("custom_roles")).to_owned()).await
+        m.drop_table(Table::drop().table(Alias::new("custom_roles")).to_owned())
+            .await
     }
 }
 struct M0011Roles;
 impl MigrationName for M0011Roles {
-    fn name(&self) -> &str { "m0011_roles" }
+    fn name(&self) -> &str {
+        "m0011_roles"
+    }
 }
 #[async_trait]
 impl MigrationTrait for M0011Roles {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
-        m.alter_table(Table::alter().table(Alias::new("users"))
-            .add_column(&mut c("admin_role").string().not_null().default("member").to_owned()).to_owned()).await
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("users"))
+                .add_column(
+                    &mut c("admin_role")
+                        .string()
+                        .not_null()
+                        .default("member")
+                        .to_owned(),
+                )
+                .to_owned(),
+        )
+        .await
     }
     async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
-        m.alter_table(Table::alter().table(Alias::new("users")).drop_column(Alias::new("admin_role")).to_owned()).await
+        m.alter_table(
+            Table::alter()
+                .table(Alias::new("users"))
+                .drop_column(Alias::new("admin_role"))
+                .to_owned(),
+        )
+        .await
     }
 }
 impl MigrationName for M0010AuditLogs {
-    fn name(&self) -> &str { "m0010_audit_logs" }
+    fn name(&self) -> &str {
+        "m0010_audit_logs"
+    }
 }
 #[async_trait]
 impl MigrationTrait for M0010AuditLogs {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
-        m.create_table(Table::create().table(Alias::new("audit_logs"))
-            .col(&mut id_col())
-            .col(&mut c("actor_id").integer().not_null().to_owned())
-            .col(&mut c("actor_email").string().not_null().to_owned())
-            .col(&mut c("method").string().not_null().to_owned())
-            .col(&mut c("path").string().not_null().to_owned())
-            .col(&mut c("status").integer().null().to_owned())
-            .col(&mut c("created_at").timestamp_with_time_zone().not_null().to_owned())
-            .to_owned()).await?;
-        m.create_index(Index::create().name("idx_audit_created").table(Alias::new("audit_logs"))
-            .col(Alias::new("created_at")).col(Alias::new("id")).to_owned()).await
+        m.create_table(
+            Table::create()
+                .table(Alias::new("audit_logs"))
+                .col(&mut id_col())
+                .col(&mut c("actor_id").integer().not_null().to_owned())
+                .col(&mut c("actor_email").string().not_null().to_owned())
+                .col(&mut c("method").string().not_null().to_owned())
+                .col(&mut c("path").string().not_null().to_owned())
+                .col(&mut c("status").integer().null().to_owned())
+                .col(
+                    &mut c("created_at")
+                        .timestamp_with_time_zone()
+                        .not_null()
+                        .to_owned(),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("idx_audit_created")
+                .table(Alias::new("audit_logs"))
+                .col(Alias::new("created_at"))
+                .col(Alias::new("id"))
+                .to_owned(),
+        )
+        .await
     }
     async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
-        m.drop_table(Table::drop().table(Alias::new("audit_logs")).to_owned()).await
+        m.drop_table(Table::drop().table(Alias::new("audit_logs")).to_owned())
+            .await
     }
 }
 
@@ -1496,9 +1623,21 @@ impl MigrationTrait for M0006MessageIndex {
                 .col(&mut id_col())
                 .col(&mut c("account_id").integer().not_null().to_owned())
                 .col(&mut c("folder").string_len(512).not_null().to_owned())
-                .col(&mut c("uid_validity").big_integer().not_null().default(0).to_owned())
+                .col(
+                    &mut c("uid_validity")
+                        .big_integer()
+                        .not_null()
+                        .default(0)
+                        .to_owned(),
+                )
                 .col(&mut c("ready").boolean().not_null().default(false).to_owned())
-                .col(&mut c("synced_at").big_integer().not_null().default(0).to_owned())
+                .col(
+                    &mut c("synced_at")
+                        .big_integer()
+                        .not_null()
+                        .default(0)
+                        .to_owned(),
+                )
                 .foreign_key(
                     ForeignKey::create()
                         .from(Alias::new("folder_sync"), Alias::new("account_id"))
@@ -1522,8 +1661,10 @@ impl MigrationTrait for M0006MessageIndex {
     }
 
     async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
-        m.drop_table(Table::drop().table(Alias::new("folder_sync")).to_owned()).await?;
-        m.drop_table(Table::drop().table(Alias::new("message_index")).to_owned()).await
+        m.drop_table(Table::drop().table(Alias::new("folder_sync")).to_owned())
+            .await?;
+        m.drop_table(Table::drop().table(Alias::new("message_index")).to_owned())
+            .await
     }
 }
 
@@ -1571,7 +1712,10 @@ impl MigrationTrait for M0008Security {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         // SQLite: one column per ALTER TABLE
         for mut col in [
-            c("last_seen_at").timestamp_with_time_zone().null().to_owned(),
+            c("last_seen_at")
+                .timestamp_with_time_zone()
+                .null()
+                .to_owned(),
             c("ip").string().null().to_owned(),
         ] {
             m.alter_table(
@@ -1584,7 +1728,11 @@ impl MigrationTrait for M0008Security {
         }
         for mut col in [
             c("totp_secret").text().null().to_owned(),
-            c("totp_enabled").boolean().not_null().default(false).to_owned(),
+            c("totp_enabled")
+                .boolean()
+                .not_null()
+                .default(false)
+                .to_owned(),
             c("totp_backup_hashes").text().null().to_owned(),
         ] {
             m.alter_table(
@@ -1662,9 +1810,24 @@ impl MigrationTrait for M0009AdminOps {
             .col(&mut c("kind").string().not_null().default("invite").to_owned())
             .col(&mut c("is_admin").boolean().not_null().default(false).to_owned())
             .col(&mut c("created_by").integer().null().to_owned())
-            .col(&mut c("expires_at").timestamp_with_time_zone().not_null().to_owned())
-            .col(&mut c("accepted_at").timestamp_with_time_zone().null().to_owned())
-            .col(&mut c("last_sent_at").timestamp_with_time_zone().null().to_owned())
+            .col(
+                &mut c("expires_at")
+                    .timestamp_with_time_zone()
+                    .not_null()
+                    .to_owned(),
+            )
+            .col(
+                &mut c("accepted_at")
+                    .timestamp_with_time_zone()
+                    .null()
+                    .to_owned(),
+            )
+            .col(
+                &mut c("last_sent_at")
+                    .timestamp_with_time_zone()
+                    .null()
+                    .to_owned(),
+            )
             .col(
                 &mut c("created_at")
                     .timestamp_with_time_zone()

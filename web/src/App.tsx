@@ -2,6 +2,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router';
 import {
   useAccounts,
   useAutoOfflinePrefetch,
+  useDesktopApp,
   useLiveEvents,
   useMe,
   useSeedFromCache,
@@ -27,6 +28,9 @@ import { Backdrop } from './components/Backdrop';
 import { TitleBar } from './components/Shell';
 import { PrefsSync } from './components/PrefsSync';
 import { useBrand } from './lib/brand';
+import { isDesktopApp } from './lib/desktop';
+import { EmptyState } from './components/ui';
+import { IconMail } from '@tabler/icons-react';
 
 function Home() {
   const { data: accounts, isLoading } = useAccounts();
@@ -36,6 +40,7 @@ function Home() {
   const params = new URLSearchParams(window.location.search);
   const qs = new URLSearchParams();
   if (params.get('compose')) qs.set('compose', '1');
+  if (params.get('mailto')) qs.set('mailto', params.get('mailto')!);
   if (params.get('share')) qs.set('share', '1');
   const q = qs.toString();
   return <Navigate to={`/mail/${accounts[0].id}/INBOX${q ? `?${q}` : ''}`} replace />;
@@ -47,6 +52,7 @@ function Authed() {
   useLiveEvents(mailOk);
   useAutoOfflinePrefetch(mailOk);
   useServiceWorkerNavigation();
+  useDesktopApp(mailOk);
   return (
     <VerifyGate>
       <TwoFaRequiredGate>
@@ -99,6 +105,9 @@ function Screens() {
   if ((status.isLoading && !status.data) || (me.isLoading && me.data === undefined)) return <FullLoader />;
   if (status.data?.needs_setup) return <SetupPage />;
   // invite / verify links work signed-out
+  if (!me.data && isDesktopApp)
+    // only possible when the window outlived its session
+    return <EmptyState icon={<IconMail size={26} stroke={1.5} />} title="Please restart PeltyMail" text="Quit the app and open it again." />;
   if (!me.data) {
     if (pathname.startsWith('/invite/') || pathname.startsWith('/verify/')) return <PublicAuthRoutes />;
     return <LoginPage />;

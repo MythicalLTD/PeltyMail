@@ -1099,7 +1099,7 @@ html[data-style='float'] .pm-navitem[data-active='true'] {
   gap: 6px;
   padding: 8px 10px max(8px, var(--pm-safe-bottom));
   background: var(--pm-surface);
-  border-top: 1px solid var(--pm-border);
+  border-top: 1px solid var(--pm-hair);
 }
 .pm-reader-dock button { min-height: 44px; padding-inline: 12px; }
 .pm-reader-menu { max-height: min(60dvh, 30rem); overflow-y: auto; }
@@ -1107,10 +1107,750 @@ html[data-style='float'] .pm-navitem[data-active='true'] {
 .pm-tabbar2 .pm-write-tab { color: var(--pm-accent); }
 
 @media (max-width: 48em) {
-  .pm-compose-tools { flex-wrap: wrap; margin-left: 0; }
   .pm-compose-icon,
   .pm-compose-editor .mantine-RichTextEditor-control,
   .pm-sheet .mantine-Drawer-close { min-width: 44px; min-height: 44px; }
-  .pm-compose-send { width: 100%; justify-content: flex-end; }
-  .pm-compose-send .mantine-Button-root { flex: 1; min-height: 44px; }
+}
+
+/* Calendar, contacts etc. belong to no single account: set them apart from the last one. */
+.pm-sidebar-tools {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pm-hair);
+}
+
+/* Folder tree: the disclosure chevron sits in the indent, left of the icon, so names stay
+   aligned whether or not a folder has children. */
+.pm-folder-row {
+  position: relative;
+}
+.pm-folder-toggle {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 22px;
+  margin-top: -11px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pm-text-3);
+  cursor: pointer;
+}
+.pm-folder-toggle:hover {
+  color: var(--pm-text);
+  background: var(--pm-nav-active);
+}
+.pm-folder-toggle:focus-visible {
+  outline: 2px solid var(--pm-nav-icon);
+  outline-offset: 0;
+}
+
+/* Phone mail: the page itself is pinned, so every swipe scrolls the messages. With a
+   scrollable page behind it, iOS can hand the gesture to the page and the list feels stuck. */
+.pm-phone-mail {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pm-phone-mail > .mantine-Stack-root {
+  flex: 1;
+  min-height: 0;
+}
+html:has(.pm-phone-mail),
+body:has(.pm-phone-mail) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.pm-list-scroll {
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+}
+.pm-phone-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pm-text);
+  font: inherit;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 34px;
+  letter-spacing: -0.03em;
+  text-align: left;
+}
+.pm-phone-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-phone-title > svg {
+  flex: none;
+  color: var(--pm-text-3);
+}
+.pm-account-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 70vw;
+  min-height: 44px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--pm-raised);
+  color: var(--pm-text-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+.pm-account-pill > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-account-pill > .pm-num {
+  font-size: 12px;
+  opacity: 0.75;
+}
+.pm-account-pill[data-active] {
+  background: var(--pm-accent);
+  color: var(--pm-on-accent);
+}
+/* phone chip rows run edge to edge, so nothing is cut inside the page margin */
+.pm-phone-mail .pm-hscroll {
+  margin-inline: -16px;
+  padding-inline: 16px;
+  scroll-padding-inline: 16px;
+}
+.pm-select-top {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 210;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(8px + var(--pm-safe-top)) 14px 8px;
+  background: var(--pm-canvas);
+  color: var(--pm-text);
+}
+.pm-select-all {
+  padding: 0 14px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.pm-select-dock {
+  z-index: 210;
+}
+
+.pm-sig-edit {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: var(--pm-text-3);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: pre-wrap;
+  cursor: pointer;
+}
+.pm-sig-edit:hover {
+  color: var(--pm-text);
+}
+
+/* ---------- calendar ---------- */
+.pm-cal {
+  box-sizing: border-box;
+  width: min(1280px, 100%);
+  margin: 0 auto;
+  padding: 24px 28px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pm-cal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pm-cal-head h1 {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+.pm-cal-head h1 span {
+  color: var(--pm-text-3);
+  font-weight: 500;
+}
+.pm-cal-nav,
+.pm-cal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pm-cal-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pm-cal-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--pm-surface);
+  color: var(--pm-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.pm-cal-toggle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-cal-toggle i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--cal);
+}
+.pm-cal-toggle[aria-pressed='false'] {
+  color: var(--pm-text-3);
+}
+.pm-cal-toggle[aria-pressed='false'] i {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--cal);
+}
+.pm-cal-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 24px;
+  align-items: start;
+}
+.pm-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.pm-cal-dow {
+  padding: 0 8px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pm-text-3);
+}
+.pm-cal-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: clamp(84px, 13dvh, 128px);
+  padding: 6px;
+  border: 0;
+  border-top: 1px solid var(--pm-hair);
+  background: none;
+  color: var(--pm-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pm-cal-cell:hover {
+  background: var(--pm-nav-active);
+}
+.pm-cal-cell[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--pm-accent) 14%, transparent);
+}
+.pm-cal-cell[data-muted] .pm-cal-daynum {
+  color: var(--pm-text-3);
+  font-weight: 400;
+}
+.pm-cal-cell[data-muted] .pm-cal-events {
+  opacity: 0.5;
+}
+.pm-cal-daynum {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 600;
+}
+.pm-cal-cell[data-today] .pm-cal-daynum {
+  background: var(--pm-accent);
+  color: var(--pm-on-accent);
+}
+.pm-cal-events {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pm-cal-pill {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--cal) 24%, transparent);
+  font-size: 11.5px;
+  line-height: 17px;
+}
+.pm-cal-pill b {
+  flex: none;
+  font-weight: 500;
+  color: var(--pm-text-2);
+}
+.pm-cal-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-cal-more {
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--pm-text-3);
+}
+.pm-cal-agenda {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pm-cal-agenda h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.pm-cal-agenda h2 span {
+  margin-left: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--pm-text-3);
+}
+.pm-cal-agenda p {
+  margin: 4px 0;
+  font-size: 14px;
+  color: var(--pm-text-3);
+}
+.pm-cal-event {
+  display: flex;
+  gap: 12px;
+  min-height: 52px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--cal) 18%, var(--pm-surface));
+  color: var(--pm-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pm-cal-when,
+.pm-cal-what {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--pm-text-2);
+}
+.pm-cal-when {
+  flex: none;
+  width: 48px;
+}
+.pm-cal-what {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pm-cal-when b {
+  font-weight: 600;
+  color: var(--pm-text);
+}
+.pm-cal-what b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--pm-text);
+}
+.pm-cal-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pm-nav-icon);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pm-cal :is(button):focus-visible {
+  outline: 2px solid var(--pm-accent);
+  outline-offset: -2px;
+}
+@media (max-width: 74em) {
+  .pm-cal-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* phone: a compact month with dots; the day's events are listed below it */
+@media (max-width: 61.99em) {
+  .pm-cal {
+    padding: 12px 16px 24px;
+    gap: 14px;
+  }
+  .pm-cal-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .pm-cal-head h1 {
+    flex: 1 0 60%;
+  }
+  .pm-cal-nav {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .pm-cal-toggle {
+    min-height: 40px;
+  }
+  .pm-cal-dow {
+    padding: 0 0 4px;
+    text-align: center;
+  }
+  .pm-cal-cell {
+    align-items: center;
+    min-height: 52px;
+    padding: 4px 0;
+    border-top: 0;
+    border-radius: 12px;
+  }
+  .pm-cal-daynum {
+    width: 30px;
+    height: 30px;
+    font-size: 16px;
+  }
+  .pm-cal-events {
+    flex-direction: row;
+    gap: 3px;
+  }
+  .pm-cal-pill {
+    width: 6px;
+    height: 6px;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--cal);
+  }
+  .pm-cal-pill > *,
+  .pm-cal-more {
+    display: none;
+  }
+}
+@media (max-width: 61.99em) {
+  .pm-phone-mail .pm-chip {
+    min-height: 38px;
+    padding-inline: 14px;
+  }
+}
+
+/* ---------- folder options and mail dropped on folders ---------- */
+.pm-folder-more {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pm-text-3);
+  cursor: pointer;
+  opacity: 0;
+}
+.pm-folder-row > .pm-folder-more {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  margin-top: -11px;
+}
+.pm-folder-row:hover > .pm-folder-more,
+.pm-account-head:hover > .pm-folder-more,
+.pm-folder-more:focus-visible {
+  opacity: 1;
+}
+/* the options button takes the place of the unread count */
+.pm-folder-row:hover .pm-count,
+.pm-folder-row:has(> .pm-folder-more:focus-visible) .pm-count {
+  visibility: hidden;
+}
+.pm-folder-more:hover {
+  color: var(--pm-text);
+  background: var(--pm-nav-active);
+}
+.pm-folder-row[data-drop] > .pm-navitem {
+  background: var(--pm-nav-active);
+  outline: 2px solid var(--pm-nav-icon);
+  outline-offset: -2px;
+}
+.pm-drag-pill {
+  position: fixed;
+  top: -100px;
+  left: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #1d1d1f;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pm-sheet-folder {
+  display: flex;
+  align-items: center;
+}
+.pm-sheet-folder > .pm-listrow {
+  flex: 1;
+  min-width: 0;
+}
+.pm-sheet-more {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pm-text-3);
+}
+
+/* ---------- more motion (all of it stops with "reduce motion") ---------- */
+.pm-folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+@keyframes pm-slide-in {
+  from { opacity: 0; transform: translateX(36px); }
+}
+@keyframes pm-drop-in {
+  from { opacity: 0; transform: translateY(-100%); }
+}
+@keyframes pm-star {
+  0% { transform: scale(0.3) rotate(-40deg); }
+  60% { transform: scale(1.3) rotate(8deg); }
+}
+@keyframes pm-dot {
+  from { transform: scale(0); }
+}
+/* phone: rows arrive one after the other, an opened message slides in from the right */
+.pm-mail-stack .pm-swipe {
+  animation: pm-row-in 300ms var(--pm-ease-enter) backwards;
+}
+.pm-mail-stack .pm-swipe:nth-child(2) { animation-delay: 25ms; }
+.pm-mail-stack .pm-swipe:nth-child(3) { animation-delay: 50ms; }
+.pm-mail-stack .pm-swipe:nth-child(4) { animation-delay: 75ms; }
+.pm-mail-stack .pm-swipe:nth-child(n + 5) { animation-delay: 100ms; }
+/* no transform is left behind afterwards: it would capture fixed elements inside */
+.pm-reader-phone > .pm-reader-body {
+  animation: pm-slide-in 280ms var(--pm-ease-enter) backwards;
+}
+.pm-select-top {
+  animation: pm-drop-in 220ms var(--pm-ease-enter) backwards;
+}
+.pm-select-dock .pm-tab {
+  animation: pm-rise 220ms var(--pm-ease-enter) backwards;
+}
+.pm-select-dock .pm-tab:nth-child(2) { animation-delay: 25ms; }
+.pm-select-dock .pm-tab:nth-child(3) { animation-delay: 50ms; }
+.pm-select-dock .pm-tab:nth-child(4) { animation-delay: 75ms; }
+.pm-select-dock .pm-tab:nth-child(5) { animation-delay: 100ms; }
+/* pages fade in when you switch between mail, calendar, contacts… */
+.pm-settings-pane,
+.pm-has-tabbar2 {
+  animation: pm-fade-in 220ms var(--pm-ease-enter) backwards;
+}
+.pm-mob-meta .tabler-icon-star-filled,
+.pm-crow-flag,
+.pm-reader-toolbar .tabler-icon-star-filled {
+  animation: pm-star 340ms var(--pm-ease) backwards;
+}
+.pm-unread-dot {
+  animation: pm-dot 220ms var(--pm-ease) backwards;
+}
+.pm-empty-icon {
+  animation: pm-pop 320ms var(--pm-ease-enter) backwards;
+}
+.pm-navitem > .tabler-icon:first-child {
+  transition: transform 180ms var(--pm-ease);
+}
+.pm-navitem:hover > .tabler-icon:first-child {
+  transform: scale(1.1);
+}
+.pm-navitem:active,
+.pm-chip:active {
+  transform: scale(0.97);
+}
+
+/* destructive menu entries: the theme's "red" is the ink colour, which vanishes on dark menus */
+.mantine-Menu-item[style*='--menu-item-color'] {
+  color: #ff453a;
+}
+.mantine-Menu-item[style*='--menu-item-color'] .tabler-icon {
+  color: inherit;
+}
+
+/* ---------- compose and navigation motion ---------- */
+:root {
+  --pm-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* the window grows out of the button (composeMotion.ts); its parts settle in after it */
+.pm-compose-headers > .pm-compose-field,
+.pm-compose-editor {
+  animation: pm-settle 420ms 90ms var(--pm-smooth) backwards;
+}
+.pm-compose-headers > .pm-compose-field:nth-child(2) { animation-delay: 125ms; }
+.pm-compose-headers > .pm-compose-field:nth-child(3) { animation-delay: 160ms; }
+.pm-compose-headers > .pm-compose-field:nth-child(n + 4) { animation-delay: 195ms; }
+.pm-compose-editor { animation-delay: 230ms; }
+@keyframes pm-settle {
+  from { opacity: 0; transform: translateY(14px); }
+}
+.pm-compose-file {
+  animation: pm-pop 260ms var(--pm-smooth) backwards;
+}
+.pm-sidebar-compose-icon .tabler-icon,
+.pm-write-tab .tabler-icon {
+  transition: transform 320ms var(--pm-smooth);
+}
+.pm-sidebar-compose-icon:hover .tabler-icon { transform: rotate(-10deg) scale(1.14); }
+.pm-sidebar-compose-icon:active .tabler-icon { transform: scale(0.85); }
+.pm-write-tab:active .tabler-icon { transform: rotate(90deg) scale(1.1); }
+
+.pm-sidebar { isolation: isolate; }
+.pm-nav-glide {
+  position: absolute;
+  z-index: -1;
+  border-radius: 8px;
+  background: var(--pm-nav-active);
+  pointer-events: none;
+}
+.pm-navitem[data-gliding] {
+  background: transparent !important;
+  transition: none !important;
+}
+.pm-tab[data-active='true'] .tabler-icon {
+  animation: pm-tab-pop 380ms var(--pm-smooth) backwards;
+}
+@keyframes pm-tab-pop {
+  from { transform: translateY(3px) scale(0.78); }
+}
+.pm-reader-phone > .pm-reader-body { animation-duration: 420ms; animation-timing-function: var(--pm-smooth); }
+.pm-reader-body, .pm-prefs-page { animation-duration: 460ms; animation-timing-function: var(--pm-smooth); }
+.pm-mail-rows .pm-swipe, .pm-mail-stack .pm-swipe { animation-duration: 420ms; animation-timing-function: var(--pm-smooth); }
+.pm-mail-pane-list, .pm-mail-pane-reader { transition-timing-function: var(--pm-smooth); }
+
+/* ---------- compose on phones: Send on top, the message fills the screen, one toolbar ---------- */
+.pm-compose-sheet .mantine-Drawer-content {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--pm-safe-top) - 10px) !important;
+  max-height: none !important;
+  overflow: hidden;
+}
+.pm-compose-sheet .mantine-Drawer-header { display: none; }
+.pm-compose-sheet .mantine-Drawer-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+}
+@media (max-width: 48em) {
+  .pm-compose {
+    box-sizing: border-box;
+    height: 100%;
+    min-height: 0;
+    margin: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scroll-padding: 80px 0 72px;
+  }
+  .pm-compose-top {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px 8px 6px;
+    background: var(--pm-surface);
+  }
+  .pm-compose-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 17px;
+    font-weight: 650;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+    color: var(--pm-text);
+  }
+  .pm-compose-title span {
+    display: block;
+    font-size: 12px;
+    font-weight: 400;
+    letter-spacing: 0;
+    color: var(--pm-text-3);
+  }
+  .pm-compose-headers { padding: 0 16px; }
+  .pm-compose-field { padding: 0; gap: 8px; }
+  .pm-compose-field > label { width: 58px; font-size: 14.5px; font-weight: 400; color: var(--pm-text-3); }
+  /* 16px: anything smaller makes iOS zoom in on focus */
+  .pm-compose-field input,
+  .pm-compose-editor .ProseMirror { font-size: 16px !important; }
+  .pm-compose-editor {
+    flex: 1 0 auto;
+    cursor: text;
+  }
+  .pm-compose-editor .mantine-RichTextEditor-content { flex: none; }
+  .pm-compose-editor .mantine-RichTextEditor-content .ProseMirror {
+    min-height: 120px;
+    padding: 14px 16px 8px !important;
+  }
+  .pm-compose-editor > .pm-compose-sig,
+  .pm-compose-files { padding-inline: 16px; }
+  .pm-compose-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 0;
+    padding: 4px 8px max(4px, var(--pm-safe-bottom));
+    background: var(--pm-surface);
+    border-top: 0.5px solid var(--pm-border);
+    cursor: default;
+  }
+  .pm-compose-bar > * { flex: 0 1 44px; min-width: 0 !important; border: 0; }
+  .pm-compose-bar .mantine-RichTextEditor-control svg { width: 21px; height: 21px; }
 }

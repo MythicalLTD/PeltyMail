@@ -31,6 +31,8 @@ pub struct Inner {
     pub ceremonies: Mutex<HashMap<String, (Instant, Ceremony)>>,
     pub limiter: Mutex<HashMap<String, (Instant, u32)>>,
     pub updater: crate::updater::Updater,
+    /// The desktop app around us, if there is one.
+    pub desktop: Option<crate::desktop::Native>,
 }
 
 pub enum Ceremony {
@@ -40,6 +42,10 @@ pub enum Ceremony {
     },
     Login(DiscoverableAuthentication),
     OAuth(crate::oauth::Pending),
+    /// One-time key the desktop app opens its own window with.
+    DesktopEnter { user_id: i32, to: String },
+    /// A page waiting to be printed by the desktop app.
+    DesktopPrint { user_id: i32, html: String },
     /// Pending authenticator enrollment (secret not yet confirmed).
     TotpSetup {
         user_id: i32,
@@ -76,7 +82,7 @@ impl AppState {
     }
 
     /// Simple fixed-window limiter: max `limit` hits per `window` for a key.
-    /// In-memory and per-process only — not shared across replicas (single-tenant deploy).
+    /// In-memory and per-process only, not shared across replicas (single-tenant deploy).
     pub fn rate_limited(&self, key: &str, limit: u32, window: Duration) -> bool {
         let mut map = self.limiter.lock().unwrap();
         if map.len() > 10_000 {

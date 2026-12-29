@@ -46,7 +46,7 @@ export function ContextMenu({
       width={width}
       withinPortal
       middlewares={{ flip: true, shift: true }}
-      transitionProps={{ duration: 0 }}
+      transitionProps={{ transition: 'pop-top-left', duration: 200, exitDuration: 100, timingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
     >
       <Menu.Target>
         <div className="pm-ctx-anchor" style={{ left: pos.x, top: pos.y }} aria-hidden />

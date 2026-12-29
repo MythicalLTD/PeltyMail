@@ -24,6 +24,8 @@ pub struct Config {
     pub remote_avatars: bool,
     /// allow webhooks to private/loopback addresses (PELTYMAIL_WEBHOOK_ALLOW_PRIVATE=true)
     pub webhook_allow_private: bool,
+    /// Runs inside the desktop app: one local user, no admin, no server updates.
+    pub desktop: bool,
     /// Test/advanced overrides for the Google provider endpoints and servers.
     pub google_overrides: ProviderOverrides,
 }
@@ -87,6 +89,7 @@ impl Config {
             .context("PELTYMAIL_PUBLIC_URL must be a valid URL, e.g. https://mail.example.com")?;
 
         Ok(Self {
+            desktop: false,
             bind: var("PELTYMAIL_BIND").unwrap_or_else(|| "0.0.0.0:8080".into()),
             data_dir,
             database_url,
@@ -129,6 +132,58 @@ impl Config {
                 imap: var("PELTYMAIL_GOOGLE_IMAP"),
                 smtp: var("PELTYMAIL_GOOGLE_SMTP"),
             },
+        })
+    }
+
+    /// Settings of the desktop app. Nothing is read from the environment, except the
+    /// Google / Microsoft app ids, which can also be compiled in.
+    pub fn desktop(data_dir: PathBuf, web_dir: PathBuf, port: u16, secret_key: Option<String>) -> Result<Self> {
+        std::fs::create_dir_all(&data_dir)
+            .with_context(|| format!("cannot create data dir {}", data_dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        // these three would end the path part of the database URL
+        let path = data_dir.display().to_string().replace('%', "%25").replace('?', "%3F").replace('#', "%23");
+        let baked = |id: Option<&str>, secret: Option<&str>| {
+            id.filter(|v| !v.is_empty()).map(|id| OAuthClient {
+                client_id: id.into(),
+                client_secret: secret.unwrap_or_default().into(),
+            })
+        };
+        let from_env = |prefix: &str| {
+            var(&format!("PELTYMAIL_{prefix}_CLIENT_ID")).map(|client_id| OAuthClient {
+                client_id,
+                client_secret: var(&format!("PELTYMAIL_{prefix}_CLIENT_SECRET")).unwrap_or_default(),
+            })
+        };
+        Ok(Self {
+            desktop: true,
+            bind: format!("127.0.0.1:{port}"),
+            database_url: format!("sqlite://{path}/peltymail.db?mode=rwc"),
+            data_dir,
+            public_url: Url::parse(&format!("http://localhost:{port}"))?,
+            web_dir,
+            secret_key,
+            vapid_subject: None,
+            app_name: "PeltyMail".into(),
+            google: from_env("GOOGLE").or_else(|| {
+                baked(
+                    option_env!("PELTYMAIL_DESKTOP_GOOGLE_CLIENT_ID"),
+                    option_env!("PELTYMAIL_DESKTOP_GOOGLE_CLIENT_SECRET"),
+                )
+            }),
+            microsoft: from_env("MICROSOFT")
+                .or_else(|| baked(option_env!("PELTYMAIL_DESKTOP_MICROSOFT_CLIENT_ID"), None)),
+            microsoft_tenant: var("PELTYMAIL_MICROSOFT_TENANT").unwrap_or_else(|| "common".into()),
+            github: None,
+            oidc: None,
+            sso_auto_register: false,
+            remote_avatars: true,
+            webhook_allow_private: false,
+            google_overrides: ProviderOverrides::default(),
         })
     }
 

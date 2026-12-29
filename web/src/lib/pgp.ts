@@ -48,7 +48,7 @@ export function loadLocalKey(): PgpKeyPair | null {
 
 async function localPrivateKey() {
   const local = loadLocalKey();
-  if (!local) throw new Error('No local private key — create one under Settings → Encryption');
+  if (!local) throw new Error('No private key on this device. Create one under Settings → Encryption');
   return openpgp.readPrivateKey({ armoredKey: local.privateArmored });
 }
 

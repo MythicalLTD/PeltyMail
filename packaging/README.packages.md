@@ -19,7 +19,7 @@ your configuration and data.
 | `peltymail.service` | systemd unit, runs as user `peltymail` |
 
 After changing the configuration: `sudo systemctl restart peltymail`.
-Back up `/var/lib/peltymail` (especially `secret.key`) — without the key, sealed mailbox credentials cannot be read. Use the repo scripts:
+Back up `/var/lib/peltymail` (especially `secret.key`): without the key, sealed mailbox credentials cannot be read. Use the repo scripts:
 
 ```sh
 PELTYMAIL_DATA_DIR=/var/lib/peltymail sudo -E ./scripts/backup.sh /var/backups/peltymail-$(date +%F).tar.gz

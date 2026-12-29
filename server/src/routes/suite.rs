@@ -675,7 +675,7 @@ pub async fn sync_calendar(
             let acc = owned_account(&state, user.id, aid).await?;
             if acc.oauth_refresh.is_none() {
                 return Err(AppError::bad(
-                    "mailbox has no OAuth refresh token — reconnect it in Settings → Accounts",
+                    "mailbox has no OAuth refresh token, reconnect it in Settings → Accounts",
                 ));
             }
             if acc.auth_type != cal.source {
@@ -919,7 +919,7 @@ pub async fn sync_contact_source(
             let acc = owned_account(&state, user.id, aid).await?;
             if acc.oauth_refresh.is_none() {
                 return Err(AppError::bad(
-                    "mailbox has no OAuth refresh token — reconnect it in Settings → Accounts",
+                    "mailbox has no OAuth refresh token, reconnect it in Settings → Accounts",
                 ));
             }
             if acc.auth_type != src.kind {
@@ -1067,6 +1067,30 @@ pub async fn search_mail(
         return Ok(Json(json!([])));
     }
     let (free, has_att, unread, from, to, before, after) = parse_search(&q.q);
+    // Exchange mail isn't indexed here; its own server searches it.
+    let exchange = Account::find()
+        .filter(account::Column::Id.is_in(accounts.clone()))
+        .filter(account::Column::AuthType.eq("ews"))
+        .all(&state.db)
+        .await?;
+    let remote = crate::ews::mail::Search {
+        free: free.clone(),
+        has_attachment: has_att,
+        unread,
+        from: from.clone(),
+        to: to.clone(),
+        before,
+        after,
+    };
+    let live = futures::future::join_all(exchange.iter().map(|acc| {
+        let search = crate::mail::ews_mail::search(&state, acc, &remote, limit as u32);
+        async move {
+        // one slow or unreachable server must not hold back the other mailboxes
+        let r = tokio::time::timeout(std::time::Duration::from_secs(25), search).await;
+        (acc, r.unwrap_or_else(|_| Err(AppError::upstream("the search took too long"))))
+        }
+    }))
+    .await;
     let cipher = state.cipher.clone();
     let hits = crate::mail::fts::search(
         &state.db,
@@ -1084,7 +1108,7 @@ pub async fn search_mail(
         },
     )
     .await?;
-    let out: Vec<Value> = hits
+    let mut out: Vec<Value> = hits
         .into_iter()
         .map(|(row, data)| {
             let summary: Value = serde_json::from_str(&data).unwrap_or(json!({}));
@@ -1096,6 +1120,22 @@ pub async fn search_mail(
             })
         })
         .collect();
+    let mut any_live = false;
+    for (acc, found) in live {
+        match found {
+            Ok(list) => {
+                any_live = true;
+                out.extend(list.into_iter().map(|s| {
+                    json!({"account_id": acc.id, "folder": s.folder, "uid": s.uid, "summary": s})
+                }));
+            }
+            Err(e) => tracing::warn!("account {}: Exchange search failed: {e}", acc.id),
+        }
+    }
+    if any_live {
+        out.sort_by_key(|h| std::cmp::Reverse(h["summary"]["date"].as_i64().unwrap_or(0)));
+        out.truncate(limit as usize);
+    }
     Ok(Json(json!(out)))
 }
 
@@ -1465,6 +1505,79 @@ pub struct VacationInput {
     end_at: Option<i64>,
     #[serde(default)]
     reply_interval_hours: Option<i32>,
+    /// Exchange only: the reply for people outside the organisation, and who gets it.
+    #[serde(default)]
+    external_body: Option<String>,
+    #[serde(default)]
+    audience: Option<String>,
+}
+
+/// Outlook stores whole pages, styles included.
+fn oof_text(html: &str) -> String {
+    let mut s = html.to_string();
+    for tag in ["head", "style"] {
+        // ASCII lowercasing keeps byte positions
+        while let Some(a) = s.to_ascii_lowercase().find(&format!("<{tag}")) {
+            let close = format!("</{tag}>");
+            let Some(b) = s[a..].to_ascii_lowercase().find(&close) else { break };
+            s.replace_range(a..a + b + close.len(), "");
+        }
+    }
+    crate::todo::remote::html_to_text(&s)
+}
+
+fn oof_json(o: &crate::ews::oof::Oof) -> Value {
+    let text = oof_text;
+    json!({
+        "exchange": true,
+        "enabled": o.state != "Disabled",
+        "subject": "",
+        "body": text(&o.internal),
+        "external_body": text(&o.external),
+        "audience": o.audience.to_lowercase(),
+        "start_at": o.start.filter(|_| o.state == "Scheduled"),
+        "end_at": o.end.filter(|_| o.state == "Scheduled"),
+        "reply_interval_hours": 24,
+    })
+}
+
+/// Turns the form into Exchange settings. Text that wasn't edited keeps its original HTML.
+fn oof_from(input: &VacationInput, now: &crate::ews::oof::Oof) -> AppResult<crate::ews::oof::Oof> {
+    let html = |text: &str, old: &str| {
+        if text.trim() == oof_text(old).trim() {
+            return old.to_string();
+        }
+        let safe = text.trim().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        safe.replace("\r\n", "\n").replace('\n', "<br>")
+    };
+    let state = match (input.enabled, input.start_at, input.end_at) {
+        (false, ..) => "Disabled",
+        (true, None, None) => "Enabled",
+        (true, Some(a), Some(b)) if a < b => "Scheduled",
+        (true, Some(_), Some(_)) => return Err(AppError::bad("the end must be after the start")),
+        _ => return Err(AppError::bad("Exchange needs both a start and an end date")),
+    };
+    if input.enabled && input.body.trim().is_empty() {
+        return Err(AppError::bad("write the reply first"));
+    }
+    let internal = html(&input.body, &now.internal);
+    let external = match input.external_body.as_deref().map(str::trim) {
+        Some(t) if !t.is_empty() => html(t, &now.external),
+        _ => internal.clone(),
+    };
+    Ok(crate::ews::oof::Oof {
+        state: state.into(),
+        audience: match input.audience.as_deref() {
+            Some("all") => "All".into(),
+            Some("known") => "Known".into(),
+            Some("none") => "None".into(),
+            _ => now.audience.clone(),
+        },
+        start: input.start_at,
+        end: input.end_at,
+        internal,
+        external,
+    })
 }
 
 pub async fn get_vacation(
@@ -1472,7 +1585,11 @@ pub async fn get_vacation(
     AuthUser { user, .. }: AuthUser,
     Path(id): Path<i32>,
 ) -> AppResult<Json<Value>> {
-    let _ = owned_account(&state, user.id, id).await?;
+    let acc = owned_account(&state, user.id, id).await?;
+    if crate::mail::is_ews(&acc) {
+        let c = crate::mail::ews_mail::creds(&state, &acc)?;
+        return Ok(Json(oof_json(&crate::ews::oof::get(&c, &acc.email).await?)));
+    }
     let v = VacationSetting::find()
         .filter(vacation_setting::Column::AccountId.eq(id))
         .one(&state.db)
@@ -1503,7 +1620,14 @@ pub async fn put_vacation(
     Path(id): Path<i32>,
     Json(input): Json<VacationInput>,
 ) -> AppResult<Json<Value>> {
-    let _ = owned_account(&state, user.id, id).await?;
+    let acc = owned_account(&state, user.id, id).await?;
+    if crate::mail::is_ews(&acc) {
+        let c = crate::mail::ews_mail::creds(&state, &acc)?;
+        let current = crate::ews::oof::get(&c, &acc.email).await?;
+        let next = oof_from(&input, &current)?;
+        crate::ews::oof::set(&c, &acc.email, &next).await?;
+        return Ok(Json(oof_json(&next)));
+    }
     let now = Utc::now().timestamp();
     let interval = input.reply_interval_hours.unwrap_or(24).clamp(1, 24 * 30);
     let out = json!({

@@ -198,6 +198,7 @@ export function Sheet({
   closeOnClickOutside = true,
   closeOnEscape = true,
   withCloseButton = true,
+  className = '',
 }: {
   opened: boolean;
   onClose: () => void;
@@ -208,6 +209,8 @@ export function Sheet({
   closeOnClickOutside?: boolean;
   closeOnEscape?: boolean;
   withCloseButton?: boolean;
+  /** Added to the phone sheet. */
+  className?: string;
 }) {
   const mobile = useMediaQuery('(max-width: 48em)');
   // Modal/Drawer already wrap title in <h2>; don't nest another heading
@@ -223,12 +226,12 @@ export function Sheet({
         onClose={onClose}
         position="bottom"
         size={size}
-        className={`pm-sheet ${size === 'auto' ? 'pm-sheet-auto' : ''}`}
+        className={`pm-sheet ${size === 'auto' ? 'pm-sheet-auto' : ''} ${className}`}
         title={header}
         closeOnClickOutside={closeOnClickOutside}
         closeOnEscape={closeOnEscape}
         withCloseButton={withCloseButton}
-        transitionProps={{ transition: 'slide-up', duration: 250, timingFunction: 'cubic-bezier(0, 0, 0, 1)' }}
+        transitionProps={{ transition: 'slide-up', duration: 380, exitDuration: 240, timingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
         styles={{ content: { maxHeight: '92dvh' } }}
       >
         {children}

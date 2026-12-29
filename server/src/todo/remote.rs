@@ -64,7 +64,7 @@ fn graph_time(v: &Value) -> Option<i64> {
 }
 
 /// Crude HTML → text for To Do notes written by Outlook.
-fn html_to_text(s: &str) -> String {
+pub(crate) fn html_to_text(s: &str) -> String {
     let s = s
         .replace("<br>", "\n")
         .replace("<br/>", "\n")

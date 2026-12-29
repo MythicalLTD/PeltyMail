@@ -103,7 +103,7 @@ impl OptionalFromRequestParts<AppState> for AuthUser {
     }
 }
 
-/// Bearer, `X-Api-Key`, or `api-key` — ChatGPT Custom GPT Actions use X-Api-Key.
+/// Bearer, `X-Api-Key`, or `api-key`: ChatGPT Custom GPT Actions use X-Api-Key.
 fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
     if let Some(key) = headers
         .get(axum::http::header::AUTHORIZATION)

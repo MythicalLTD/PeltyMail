@@ -48,7 +48,7 @@ pub async fn get_asset(Path(kind): Path<String>) -> Response {
     let Ok(path) = branding::asset_path(&kind) else {
         return none();
     };
-    match tokio::fs::read(&path).await {
+    match media::read(&path).await {
         Ok(b) => image(b, 31_536_000),
         Err(_) => none(),
     }

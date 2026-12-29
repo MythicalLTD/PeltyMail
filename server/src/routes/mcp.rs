@@ -1,4 +1,4 @@
-//! Model Context Protocol (Streamable HTTP) — expose PeltyMail mail tools to Cursor/Claude.
+//! Model Context Protocol (Streamable HTTP): expose PeltyMail mail tools to Cursor/Claude.
 //! Auth: `Authorization: Bearer pm_…` (same API keys as `/api/v1`). Scopes checked per tool.
 
 use axum::{
@@ -96,7 +96,7 @@ pub async fn handle(
         return rpc_err(req.id, -32600, "jsonrpc must be \"2.0\"").into_response();
     }
 
-    // Notifications have no id — accept and return 202.
+    // Notifications have no id: accept and return 202.
     if req.id.is_none()
         && (req.method.starts_with("notifications/") || req.method == "initialized")
     {

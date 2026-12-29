@@ -4,13 +4,46 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { useAccounts, useFolders } from '../hooks/data';
 import { useCompose } from './Compose';
-import { api } from '../lib/api';
+import { api, type Summary } from '../lib/api';
+import { encodeFolder, listDate } from '../lib/format';
 
 type Item = { id: string; label: string; hint?: string; run: () => void };
 
 type SavedSearch = { id: number; name: string; query: string };
 
+type Hit = { account_id: number; folder: string; uid: number; summary: Summary };
+
+/** Opens the search over every folder of every account. */
+export const searchAllMail = (query: string) => window.dispatchEvent(new CustomEvent('pm-search-all', { detail: query }));
+
+function MailResults({ query, accounts, onOpen }: { query: string; accounts: { id: number; name: string }[]; onOpen: (h: Hit) => void }) {
+  const { data = [], isPending, isError, error } = useQuery({
+    queryKey: ['search-all', query],
+    queryFn: () => api.get<Hit[]>(`/search?q=${encodeURIComponent(query)}`),
+    staleTime: 30_000,
+  });
+  if (isPending) return <Text size="sm" c="dimmed">Searching every folder…</Text>;
+  if (isError) return <Text size="sm" c="dimmed">{(error as Error).message}</Text>;
+  if (!data.length) return <Text size="sm" c="dimmed">No messages match “{query}”</Text>;
+  return data.map((h) => (
+    <UnstyledButton key={`${h.account_id}-${h.folder}-${h.uid}`} className="pm-cmd-item" onClick={() => onOpen(h)}>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <Text size="sm" fw={h.summary.seen ? 400 : 600} truncate>
+          {h.summary.subject || '(no subject)'}
+        </Text>
+        <Text size="xs" c="dimmed" truncate>
+          {h.summary.from?.name || h.summary.from?.address || 'Unknown sender'} · {accounts.find((a) => a.id === h.account_id)?.name ?? 'Shared'}
+        </Text>
+      </div>
+      <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+        {listDate(h.summary.date)}
+      </Text>
+    </UnstyledButton>
+  ));
+}
+
 export function CommandPalette() {
+  const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const navigate = useNavigate();
@@ -31,10 +64,21 @@ export function CommandPalette() {
         e.preventDefault();
         setOpen((v) => !v);
         setQ('');
+        setSearch('');
       }
     };
+    const onSearch = (e: Event) => {
+      const query = (e as CustomEvent<string>).detail;
+      setQ(query);
+      setSearch(query);
+      setOpen(true);
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('pm-search-all', onSearch);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pm-search-all', onSearch);
+    };
   }, []);
 
   const items = useMemo(() => {
@@ -72,33 +116,46 @@ export function CommandPalette() {
     return needle ? base.filter((i) => `${i.label} ${i.hint ?? ''}`.toLowerCase().includes(needle)) : base;
   }, [q, folders, accountId, compose, navigate, saved]);
 
+  const query = q.replace(/^\?/, '').trim();
+
   const run = (item: Item) => {
     setOpen(false);
     item.run();
   };
 
   return (
-    <Modal opened={open} onClose={() => setOpen(false)} title="Command palette" size="md" centered>
+    <Modal opened={open} onClose={() => setOpen(false)} title={search ? 'All mail' : 'Command palette'} size="md" centered>
       <TextInput
-        placeholder="Type a command"
+        placeholder="Search mail or type a command"
         value={q}
-        onChange={(e) => setQ(e.currentTarget.value)}
+        onChange={(e) => {
+          setQ(e.currentTarget.value);
+          setSearch('');
+        }}
         data-autofocus
-        onKeyDown={async (e) => {
-          if (e.key === 'Enter' && items[0]) run(items[0]);
-          if (e.key === 'Enter' && q.startsWith('?')) {
-            e.preventDefault();
-            const query = q.slice(1).trim();
-            if (query) {
-              await api.get(`/search?q=${encodeURIComponent(query)}`);
-              navigate(accountId ? `/mail/${accountId}/INBOX?q=${encodeURIComponent(query)}` : '/');
-              setOpen(false);
-            }
-          }
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' || search) return;
+          if (items[0] && !q.startsWith('?')) run(items[0]);
+          else if (query) setSearch(query);
         }}
       />
       <Stack gap={4} mt={12} mah={320} style={{ overflow: 'auto' }}>
-        {items.map((item) => (
+        {search && (
+          <MailResults
+            query={search}
+            accounts={accounts}
+            onOpen={(h) => {
+              setOpen(false);
+              navigate(`/mail/${h.account_id}/${encodeFolder(h.folder)}/${h.uid}`);
+            }}
+          />
+        )}
+        {!search && query && (
+          <UnstyledButton className="pm-cmd-item" onClick={() => setSearch(query)}>
+            <Text size="sm">Search all mail for “{query}”</Text>
+          </UnstyledButton>
+        )}
+        {(search ? [] : items).map((item) => (
           <UnstyledButton key={item.id} className="pm-cmd-item" onClick={() => run(item)}>
             <Text size="sm">{item.label}</Text>
             {item.hint ? (
@@ -108,14 +165,9 @@ export function CommandPalette() {
             ) : null}
           </UnstyledButton>
         ))}
-        {items.length === 0 && (
-          <Text size="sm" c="dimmed">
-            No matches
-          </Text>
-        )}
       </Stack>
       <Text size="xs" c="dimmed" mt={10}>
-        Ctrl/Cmd+K · prefix search with ?query
+        Ctrl/Cmd+K · from: to: has:attachment is:unread before:2026-01-31
       </Text>
     </Modal>
   );

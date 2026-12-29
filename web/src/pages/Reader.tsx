@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Anchor, Box, Button, Group, Menu, Select, Skeleton, Stack, Text, Textarea, Title, Tooltip, UnstyledButton } from '@mantine/core';
+import { useHotkeys } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -17,6 +18,7 @@ import {
   IconMail,
   IconMailOpened,
   IconPhoto,
+  IconPrinter,
   IconShieldLock,
   IconStar,
   IconStarFilled,
@@ -42,7 +44,9 @@ import { MailFrame, isSimpleHtml } from '../components/MailFrame';
 import { Markdown } from '../components/Markdown';
 import { InviteCard } from '../components/InviteCard';
 import { useCompose, whenLabel } from '../components/Compose';
+import { folderLabel } from '../components/Shell';
 import { useConfirmDelete } from '../lib/confirmDelete';
+import { printMessage } from '../lib/print';
 import {
   decryptAndVerify,
   extractPgpArmor,
@@ -211,8 +215,17 @@ export function Reader({
     }
   };
 
+  const print = () => m && printMessage(m, { allowRemote: remote, text: plain });
+  // the browser's own print would put the whole app on paper
+  useHotkeys([['mod+P', print]]);
+
   const moveItems = (
     <>
+      {m && (
+        <Menu.Item leftSection={<IconPrinter size={16} />} onClick={print}>
+          Print…
+        </Menu.Item>
+      )}
       {m && (
         <Menu.Item
           leftSection={<IconDownload size={16} />}
@@ -231,7 +244,7 @@ export function Reader({
         .filter((f) => f.selectable && f.path !== folder)
         .map((f) => (
           <Menu.Item disabled={!canWrite} key={f.path} onClick={() => run('move', f.path)}>
-            {f.name}
+            {folderLabel(f)}
           </Menu.Item>
         ))}
     </>
@@ -570,7 +583,11 @@ export function Reader({
                     key={a.index}
                     type="button"
                     className="pm-reader-file"
-                    onClick={() => window.open(previewable ? `${url}&inline=true` : url, '_blank', 'noopener')}
+                    onClick={(e) =>
+                      previewable
+                        ? window.open(`${url}&inline=true`, '_blank', 'noopener')
+                        : e.currentTarget.querySelector<HTMLAnchorElement>('a[download]')?.click()
+                    }
                   >
                     {a.content_type.startsWith('image/') ? <IconPhoto size={16} stroke={1.6} /> : <IconFile size={16} stroke={1.6} />}
                     <span className="pm-reader-file-name">{a.filename}</span>

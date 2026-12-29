@@ -464,3 +464,34 @@ jobs:
 
           $table"
           fi
+
+  desktop:
+    name: Desktop app
+    needs: [prepare]
+    if: needs.prepare.outputs.skip != 'true'
+    uses: ./.github/workflows/desktop.yml
+    secrets: inherit
+
+  # On its own, so that a problem with an installer never holds back a server release.
+  desktop-release:
+    name: Add the desktop app to the release
+    needs: [prepare, release, desktop]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          path: out
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          cd out
+          sha256sum * > SHA256SUMS-desktop.txt
+          gh release upload "$TAG" * --clobber

@@ -1,18 +1,20 @@
 pub mod accounts;
 pub mod admin;
 pub mod audit;
-pub mod enterprise;
 pub mod auth;
 pub mod automation;
 pub mod branding;
 pub mod compose;
+pub mod enterprise;
 pub mod events;
+pub mod folders;
 pub mod exchange;
 pub mod identities;
 pub mod keys;
 pub mod mail;
 pub mod mcp;
 pub mod media;
+pub mod oab;
 pub mod oauth;
 pub mod passkeys;
 pub mod push;
@@ -39,12 +41,12 @@ use tower_http::{
 
 use crate::state::AppState;
 
-/// Cheap liveness — process is up (used by orchestrators that only need a TCP/HTTP poke).
+/// Cheap liveness: process is up (used by orchestrators that only need a TCP/HTTP poke).
 async fn health() -> Json<Value> {
     Json(json!({"ok": true}))
 }
 
-/// Readiness — DB answers and the data directory is writable.
+/// Readiness: DB answers and the data directory is writable.
 async fn ready(State(state): State<AppState>) -> Result<Json<Value>, StatusCode> {
     if state.db.execute_unprepared("SELECT 1").await.is_err() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -99,6 +101,7 @@ pub fn router(state: AppState) -> Router {
         .route("/accounts/test", post(accounts::test))
         .route("/accounts/discover", get(accounts::discover))
         .route("/accounts/jmap", post(accounts::create_jmap))
+        .route("/accounts/ews", post(accounts::create_ews))
         .route("/accounts/{id}/exchange", post(exchange::setup_for_account))
         .route("/accounts/order", put(accounts::reorder))
         .route(
@@ -114,7 +117,11 @@ pub fn router(state: AppState) -> Router {
             put(identities::update).delete(identities::delete),
         )
         // mail
-        .route("/accounts/{id}/folders", get(mail::folders))
+        .route("/accounts/{id}/oab", post(oab::sync))
+        .route("/accounts/{id}/folders/update", post(folders::update))
+        .route("/accounts/{id}/folders/empty", post(folders::empty))
+        .route("/accounts/{id}/folders/read", post(folders::mark_read))
+        .route("/accounts/{id}/folders", get(mail::folders).post(folders::create).delete(folders::delete))
         .route("/accounts/{id}/messages", get(mail::messages))
         .route("/accounts/{id}/messages/{uid}", get(mail::message))
         .route(
@@ -226,28 +233,58 @@ pub fn router(state: AppState) -> Router {
         .route("/events", get(events::stream))
         // suite: calendar, search, labels, vacation, pgp, ai, team
         .route("/features", get(suite::features))
-        .route("/calendars", get(suite::list_calendars).post(suite::create_calendar))
+        .route(
+            "/calendars",
+            get(suite::list_calendars).post(suite::create_calendar),
+        )
         .route(
             "/calendars/{id}",
             put(suite::update_calendar).delete(suite::delete_calendar),
         )
-        .route("/calendars/{id}/events", get(suite::list_events).post(suite::create_event))
+        .route(
+            "/calendars/{id}/events",
+            get(suite::list_events).post(suite::create_event),
+        )
         .route("/calendars/{id}/sync", post(suite::sync_calendar))
-        .route("/events/{id}", put(suite::update_event).delete(suite::delete_event))
+        .route(
+            "/events/{id}",
+            put(suite::update_event).delete(suite::delete_event),
+        )
         // tasks & memos
-        .route("/task-lists", get(tasks::list_lists).post(tasks::create_list))
+        .route(
+            "/task-lists",
+            get(tasks::list_lists).post(tasks::create_list),
+        )
         .route("/task-lists/remote", get(tasks::remote_lists))
-        .route("/task-lists/{id}", put(tasks::update_list).delete(tasks::delete_list))
+        .route(
+            "/task-lists/{id}",
+            put(tasks::update_list).delete(tasks::delete_list),
+        )
         .route("/task-lists/{id}/sync", post(tasks::sync_list))
-        .route("/task-lists/{id}/tasks", get(tasks::list_tasks).post(tasks::create_task))
-        .route("/task-lists/{id}/memos", get(tasks::list_memos).post(tasks::create_memo))
-        .route("/tasks/{id}", put(tasks::update_task).delete(tasks::delete_task))
-        .route("/memos/{id}", put(tasks::update_memo).delete(tasks::delete_memo))
+        .route(
+            "/task-lists/{id}/tasks",
+            get(tasks::list_tasks).post(tasks::create_task),
+        )
+        .route(
+            "/task-lists/{id}/memos",
+            get(tasks::list_memos).post(tasks::create_memo),
+        )
+        .route(
+            "/tasks/{id}",
+            put(tasks::update_task).delete(tasks::delete_task),
+        )
+        .route(
+            "/memos/{id}",
+            put(tasks::update_memo).delete(tasks::delete_memo),
+        )
         .route(
             "/contact-sources",
             get(suite::list_contact_sources).post(suite::create_contact_source),
         )
-        .route("/contact-sources/{id}/sync", post(suite::sync_contact_source))
+        .route(
+            "/contact-sources/{id}/sync",
+            post(suite::sync_contact_source),
+        )
         .route("/search", get(suite::search_mail))
         .route(
             "/saved-searches",
@@ -261,7 +298,10 @@ pub fn router(state: AppState) -> Router {
             "/accounts/{id}/vacation",
             get(suite::get_vacation).put(suite::put_vacation),
         )
-        .route("/pgp/keys", get(suite::list_pgp_keys).put(suite::put_pgp_key))
+        .route(
+            "/pgp/keys",
+            get(suite::list_pgp_keys).put(suite::put_pgp_key),
+        )
         .route("/pgp/keys/lookup", get(suite::lookup_pgp_key))
         .route("/pgp/keys/{id}", delete(suite::delete_pgp_key))
         .route("/ai/settings", get(suite::get_ai_settings))
@@ -276,7 +316,7 @@ pub fn router(state: AppState) -> Router {
             "/accounts/{id}/messages/{uid}/notes",
             get(suite::list_notes).post(suite::create_note),
         )
-        // public branding assets (no auth — login / PWA / SEO)
+        // public branding assets (no auth: login / PWA / SEO)
         .route("/branding/{kind}", get(branding::get_asset))
         // admin
         .route(
@@ -313,18 +353,12 @@ pub fn router(state: AppState) -> Router {
             delete(admin::delete_session),
         )
         .route("/admin/users/{id}/push/{pid}", delete(admin::delete_push))
-        .route(
-            "/admin/users/{id}/remind",
-            post(admin::resend_user_invite),
-        )
+        .route("/admin/users/{id}/remind", post(admin::resend_user_invite))
         .route(
             "/admin/invites",
             get(admin::list_invites).post(admin::create_invite),
         )
-        .route(
-            "/admin/invites/{id}/resend",
-            post(admin::resend_invite),
-        )
+        .route("/admin/invites/{id}/resend", post(admin::resend_invite))
         .route("/admin/invites/{id}", delete(admin::delete_invite))
         .route("/admin/update", get(update::status))
         .route("/admin/update/settings", put(update::put_settings))
@@ -333,25 +367,33 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/update/rollback", post(update::rollback))
         .route("/admin/restart", post(update::restart))
         .route("/admin/audit", get(audit::list))
-        .route("/admin/roles", get(enterprise::roles).post(enterprise::create_role))
+        .route(
+            "/admin/roles",
+            get(enterprise::roles).post(enterprise::create_role),
+        )
         .route("/admin/users/{id}/role", put(enterprise::assign_role))
         .route("/admin/users/{id}/avatar", get(media::admin_user_avatar))
         .route("/admin/sso", get(enterprise::sso).put(enterprise::save_sso))
-        // Public schema for ChatGPT Custom GPT Actions (no auth — describes endpoints only).
+        // Public schema for ChatGPT Custom GPT Actions (no auth: describes endpoints only).
         .route("/v1/openapi.json", get(openapi_spec))
         .nest("/v1", v1())
         .fallback(|| async { crate::error::AppError::NotFound })
-        .layer(axum::middleware::from_fn_with_state(state.clone(), audit::record))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            audit::record,
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ));
 
+    let api = if state.cfg.desktop { api.merge(crate::desktop::routes()) } else { api };
+
     let web_dir = state.cfg.web_dir.clone();
     let index = web_dir.join("index.html");
     let spa = ServeDir::new(&web_dir).fallback(ServeFile::new(index));
 
-    Router::new()
+    let app = Router::new()
         .route("/manifest.webmanifest", get(branding::manifest))
         .nest("/api", api)
         .fallback_service(spa)
@@ -368,11 +410,16 @@ pub fn router(state: AppState) -> Router {
             HeaderValue::from_static("DENY"),
         ))
         .layer(CompressionLayer::new())
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
+        .layer(TraceLayer::new_for_http());
+    let app = if state.cfg.desktop {
+        app.layer(axum::middleware::from_fn_with_state(state.clone(), crate::desktop::guard))
+    } else {
+        app
+    };
+    app.with_state(state)
 }
 
-/// OpenAPI 3.1 for ChatGPT Custom GPTs — import URL, auth = API Key header `X-Api-Key`.
+/// OpenAPI 3.1 for ChatGPT Custom GPTs: import URL, auth = API Key header `X-Api-Key`.
 async fn openapi_spec(State(state): State<AppState>) -> Json<Value> {
     let base = state.cfg.public_url.as_str().trim_end_matches('/');
     Json(json!({

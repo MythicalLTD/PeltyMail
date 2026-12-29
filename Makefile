@@ -1,4 +1,4 @@
-# PeltyMail — local helpers
+# PeltyMail: local helpers
 # Linux / macOS / WSL / Git Bash:  make setup && make dev
 # Windows PowerShell (no make):    .\make.ps1 setup; .\make.ps1 dev
 #

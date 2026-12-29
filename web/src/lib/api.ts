@@ -182,6 +182,7 @@ export type Security = 'tls' | 'starttls' | 'none';
 
 export interface Account {
   id: number;
+  webmail_url: string | null;
   name: string;
   email: string;
   color: string;
@@ -195,7 +196,7 @@ export interface Account {
   smtp_username: string;
   accept_invalid_certs: boolean;
   notify: boolean;
-  auth_type: 'password' | 'google' | 'microsoft' | 'jmap';
+  auth_type: 'password' | 'google' | 'microsoft' | 'jmap' | 'ews';
   position: number;
   /** Shared to the current user (not owned). */
   shared?: boolean;
@@ -219,6 +220,17 @@ export function oauthStart(provider: string, purpose: 'link' | 'login' | 'connec
   const q = new URLSearchParams({ purpose });
   if (returnTo) q.set('return', returnTo);
   window.location.assign(`/api/oauth/${provider}/start?${q}`);
+}
+
+export interface EwsAccountInput {
+  /** Defaults to the email address. */
+  username: string;
+  password: string;
+  /** Left empty, the server finds it with Autodiscover. */
+  host_url: string;
+  oab_url?: string;
+  webmail_url?: string | null;
+  email?: string;
 }
 
 export interface AccountInput {
@@ -263,6 +275,8 @@ export interface Folder {
   selectable: boolean;
   unread: number | null;
   total: number | null;
+  /** Parent folder path, sent by servers without path delimiters (Exchange). */
+  parent?: string | null;
 }
 
 export interface Addr {

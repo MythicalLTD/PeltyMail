@@ -5,6 +5,6 @@ export const useRules = () => useQuery({ queryKey: ['rules'], queryFn: () => api
 export const useTemplates = () => useQuery({ queryKey: ['templates'], queryFn: () => api.get<Template[]>('/templates'), staleTime: 60_000 });
 export const useWebhooks = () => useQuery({ queryKey: ['webhooks'], queryFn: () => api.get<Webhook[]>('/webhooks') });
 
-/** Plain text from HTML, collapsed whitespace — for previews / template names. */
+/** Plain text from HTML, collapsed whitespace, for previews / template names. */
 export const stripHtml = (h: string) =>
   new DOMParser().parseFromString(h, 'text/html').body.textContent?.replace(/\s+/g, ' ').trim() ?? '';

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Box, Button, PasswordInput, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
+import { Box, Button, PasswordInput, Select, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
@@ -160,7 +160,7 @@ export function SuiteVacationPage({ Page }: { Page: PageComp }) {
   const { data: accounts = [] } = useAccounts();
   const [accountId, setAccountId] = useState<number | null>(null);
   const id = accountId ?? accounts[0]?.id;
-  const { data, refetch } = useQuery({
+  const { data, refetch, error, isPending } = useQuery({
     queryKey: ['vacation', id],
     enabled: !!id,
     queryFn: () =>
@@ -171,12 +171,19 @@ export function SuiteVacationPage({ Page }: { Page: PageComp }) {
         start_at: number | null;
         end_at: number | null;
         reply_interval_hours: number;
+        exchange?: boolean;
+        external_body?: string;
+        audience?: string;
       }>(`/accounts/${id}/vacation`),
   });
-  const [form, setForm] = useState({ enabled: false, subject: '', body: '', reply_interval_hours: 24 });
+  const [form, setForm] = useState({ enabled: false, subject: '', body: '', reply_interval_hours: 24, external_body: '', audience: 'none', start_at: null as number | null, end_at: null as number | null });
+  const exchange = !!data?.exchange;
   useEffect(() => {
-    if (data) setForm({ enabled: data.enabled, subject: data.subject, body: data.body, reply_interval_hours: data.reply_interval_hours });
+    if (data) setForm({ enabled: data.enabled, subject: data.subject, body: data.body, reply_interval_hours: data.reply_interval_hours, external_body: data.external_body === data.body ? '' : (data.external_body ?? ''), audience: data.audience ?? 'none', start_at: data.start_at, end_at: data.end_at });
   }, [data]);
+  // datetime-local speaks local time without a zone
+  const toField = (ts: number | null) => (ts ? new Date(ts * 1000 - new Date(ts * 1000).getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : '');
+  const fromField = (v: string) => (v ? Math.floor(new Date(v).getTime() / 1000) : null);
 
   return (
     <Page title="Vacation">
@@ -185,18 +192,45 @@ export function SuiteVacationPage({ Page }: { Page: PageComp }) {
           <ListRow key={a.id} title={a.name} subtitle={a.email} chevron={false} active={a.id === id} onClick={() => setAccountId(a.id)} />
         ))}
       </RowGroup>
-      {id && (
-        <RowGroup title="Auto-reply" footer="Sends at most once per sender within the interval while enabled.">
+      {id && isPending && <Text size="sm" c="dimmed" px={14}>Loading…</Text>}
+      {id && !data && error && <Text size="sm" c="dimmed" px={14}>{(error as Error).message}</Text>}
+      {id && data && (
+        <RowGroup title="Auto-reply" footer={exchange ? 'Kept on your Exchange server, so it also works while PeltyMail is off and shows up in Outlook. Each sender gets one reply.' : 'Sends at most once per sender within the interval while enabled.'}>
           <Stack p={14} gap={10}>
             <Switch label="Turn on vacation reply" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.currentTarget.checked })} />
-            <TextInput label="Subject" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.currentTarget.value })} />
-            <Textarea label="Message" minRows={4} value={form.body} onChange={(e) => setForm({ ...form, body: e.currentTarget.value })} />
-            <TextInput
-              label="Reply interval (hours)"
-              type="number"
-              value={String(form.reply_interval_hours)}
-              onChange={(e) => setForm({ ...form, reply_interval_hours: Number(e.currentTarget.value) || 24 })}
-            />
+            {exchange && (
+              <>
+                <TextInput type="datetime-local" label="From (optional)" value={toField(form.start_at)} onChange={(e) => setForm({ ...form, start_at: fromField(e.currentTarget.value) })} />
+                <TextInput type="datetime-local" label="Until (optional)" value={toField(form.end_at)} onChange={(e) => setForm({ ...form, end_at: fromField(e.currentTarget.value) })} />
+              </>
+            )}
+            {!exchange && <TextInput label="Subject" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.currentTarget.value })} />}
+            <Textarea label={exchange ? 'Message to colleagues' : 'Message'} minRows={4} value={form.body} onChange={(e) => setForm({ ...form, body: e.currentTarget.value })} />
+            {exchange ? (
+              <>
+                <Select
+                  label="People outside your organisation"
+                  allowDeselect={false}
+                  data={[
+                    { value: 'all', label: 'Everyone gets a reply' },
+                    { value: 'known', label: 'Only my contacts get a reply' },
+                    { value: 'none', label: 'Nobody gets a reply' },
+                  ]}
+                  value={form.audience}
+                  onChange={(v) => setForm({ ...form, audience: v ?? 'none' })}
+                />
+                {form.audience !== 'none' && (
+                  <Textarea label="Message to people outside" placeholder="Same as for colleagues" minRows={4} autosize value={form.external_body} onChange={(e) => setForm({ ...form, external_body: e.currentTarget.value })} />
+                )}
+              </>
+            ) : (
+              <TextInput
+                label="Reply interval (hours)"
+                type="number"
+                value={String(form.reply_interval_hours)}
+                onChange={(e) => setForm({ ...form, reply_interval_hours: Number(e.currentTarget.value) || 24 })}
+              />
+            )}
             <Button
               onClick={async () => {
                 try {

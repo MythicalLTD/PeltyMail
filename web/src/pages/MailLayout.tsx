@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Box, Group, Stack, Text } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
-import { IconRefresh } from '@tabler/icons-react';
+import { IconChecks, IconChevronDown, IconRefresh } from '@tabler/icons-react';
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import type { Folder } from '../lib/api';
 import { encodeFolder } from '../lib/format';
 import { clearBadge } from '../lib/push';
+import { parseMailto } from '../lib/mailto';
 import { UNIFIED, useAccounts, useFolders, useIdentities } from '../hooks/data';
 import { useCompose } from '../components/Compose';
-import { FolderSheet, OfflineBanner, PromoCard, Sidebar, TabBar, TopBar, rememberAccount, useIsDesktop } from '../components/Shell';
+import { AccountSwitcher, FolderSheet, folderLabel, OfflineBanner, PromoCard, Sidebar, TabBar, TopBar, rememberAccount, useIsDesktop } from '../components/Shell';
 import { Circle } from '../components/ui';
 import { MessageList, SearchField } from './MessageList';
 import { EmptyReader, Reader } from './Reader';
@@ -54,7 +55,11 @@ export function MailLayout() {
   ]);
 
   useEffect(() => {
-    if (search.get('compose') === '1') compose({ mode: 'new', accountId });
+    const mailto = search.get('mailto');
+    if (mailto) {
+      const { to, cc, bcc, subject, body } = parseMailto(mailto);
+      compose({ mode: 'new', accountId, to, cc, bcc, subject, bodyText: body });
+    } else if (search.get('compose') === '1') compose({ mode: 'new', accountId });
     if (search.get('share') === '1') {
       void (async () => {
         const { takePendingShare, shareToCompose } = await import('../lib/shareTarget');
@@ -79,7 +84,7 @@ export function MailLayout() {
   if (!isLoading && accounts && accounts.length === 0) return <Navigate to="/welcome" replace />;
   if (!isLoading && accounts && !account && !unified) return <Navigate to={`/mail/${accounts[0].id}/INBOX`} replace />;
 
-  const title = unified ? 'All inboxes' : toIdentity ? toIdentity.email : toFilter || (folderInfo?.special === 'inbox' ? 'Inbox' : folderInfo?.name || (folder === 'INBOX' ? 'Inbox' : folder));
+  const title = unified ? 'All inboxes' : toIdentity ? toIdentity.email : toFilter || (folderInfo ? folderLabel(folderInfo) : folder === 'INBOX' ? 'Inbox' : folder);
   const backToList = () => navigate(`/mail/${unified ? 'all' : accountId}/${encodeFolder(folder)}${location.search}`);
 
   const subtitle = (total: number, loading: boolean) =>
@@ -99,7 +104,7 @@ export function MailLayout() {
                 folder={folder}
                 folderInfo={folderInfo}
                 selectedUid={unified ? undefined : uid}
-                header={({ total, loading, refresh, refreshing }) => (
+                header={({ total, loading, refresh, refreshing, markAllRead }) => (
                   <Stack gap={10} className="pm-list-head">
                     <Group justify="space-between" align="flex-start" wrap="nowrap" gap="md">
                       <div style={{ minWidth: 0, flex: 1 }}>
@@ -110,6 +115,11 @@ export function MailLayout() {
                           {refreshing ? 'Checking for new mail…' : subtitle(total, loading)}
                         </Text>
                       </div>
+                      {markAllRead && (
+                        <Circle label="Mark all as read" onClick={markAllRead}>
+                          <IconChecks size={18} stroke={1.75} />
+                        </Circle>
+                      )}
                       <Circle label="Check for new mail" onClick={refresh}>
                         <IconRefresh size={18} stroke={1.75} className={refreshing ? 'pm-spin' : undefined} />
                       </Circle>
@@ -149,7 +159,7 @@ export function MailLayout() {
   const label = searching ? (search.get('q') ? `Results for “${search.get('q')}”` : 'Search') : title;
   return (
     <>
-      <Box h="100dvh" style={{ display: 'flex', flexDirection: 'column' }}>
+      <div className="pm-phone-mail">
         <OfflineBanner />
         <TopBar onFolders={() => setFolderSheet(true)} searchMode={search.get('s') === '1'} />
         <MessageList
@@ -157,14 +167,16 @@ export function MailLayout() {
           folder={folder}
           folderInfo={folderInfo}
           sections
-          header={({ total, loading, refresh, refreshing }) => (
+          header={({ total, loading, refresh, refreshing, markAllRead }) => (
             <Stack gap={14} pt={4}>
+              {!searching && <AccountSwitcher />}
               {!searching && <PromoCard />}
               <Group justify="space-between" align="flex-end" wrap="nowrap" px={8}>
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <Text fz={28} fw={700} lh="34px" truncate style={{ letterSpacing: '-0.03em' }}>
-                    {searching ? label : search.get('unread') === '1' ? 'Unread' : search.get('flagged') === '1' ? 'Starred' : label}
-                  </Text>
+                  <button type="button" className="pm-phone-title" onClick={() => setFolderSheet(true)} aria-label={`${label}. Choose mailbox`} disabled={searching}>
+                    <span>{searching ? label : search.get('unread') === '1' ? 'Unread' : search.get('flagged') === '1' ? 'Starred' : label}</span>
+                    {!searching && <IconChevronDown size={20} stroke={2.2} aria-hidden />}
+                  </button>
                   <Text fz={13} c="dimmed" className="pm-num">
                     {refreshing
                       ? 'Checking for new mail…'
@@ -175,6 +187,11 @@ export function MailLayout() {
                         : subtitle(total, loading)}
                   </Text>
                 </div>
+                {markAllRead && (
+                  <Circle label="Mark all as read" onClick={markAllRead}>
+                    <IconChecks size={18} stroke={1.75} />
+                  </Circle>
+                )}
                 <Circle label="Check for new mail" onClick={refresh}>
                   <IconRefresh size={18} stroke={1.75} className={refreshing ? 'pm-spin' : undefined} />
                 </Circle>
@@ -182,7 +199,7 @@ export function MailLayout() {
             </Stack>
           )}
         />
-      </Box>
+      </div>
       <TabBar />
       <FolderSheet opened={folderSheet} onClose={() => setFolderSheet(false)} />
     </>

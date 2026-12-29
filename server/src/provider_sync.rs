@@ -652,7 +652,7 @@ fn ms_instant(node: &Value, all_day: bool) -> AppResult<(i64, Option<String>)> {
         let ts = parse_date_only(date).ok_or_else(|| AppError::upstream("bad all-day date"))?;
         return Ok((ts, tzid));
     }
-    // Prefer RFC3339; Graph may omit offset — treat as UTC if bare.
+    // Prefer RFC3339; Graph may omit offset: treat as UTC if bare.
     let ts = parse_rfc3339(raw)
         .or_else(|| {
             chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f")

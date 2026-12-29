@@ -207,7 +207,7 @@ pub async fn register(
     }
     if state.get_setting("invite_only").await.as_deref() == Some("true") {
         return Err(AppError::Forbidden(
-            "this server is invite-only — use your invite link".into(),
+            "this server is invite-only, use your invite link".into(),
         ));
     }
     let u = create_user(&state, &input, false, false).await?;

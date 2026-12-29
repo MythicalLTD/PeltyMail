@@ -4,7 +4,8 @@ import { notifications } from '@mantine/notifications';
 import { useQueryClient } from '@tanstack/react-query';
 import { IconBrandGithub, IconBrandGoogle, IconBrandWindows, IconCheck, IconKey } from '@tabler/icons-react';
 import { useLocation, useNavigate } from 'react-router';
-import { oauthStart } from '../lib/api';
+import { api, oauthStart } from '../lib/api';
+import { isDesktopApp } from '../lib/desktop';
 import { keys, useOAuthProviders } from '../hooks/data';
 
 export const PROVIDER_NAMES: Record<string, string> = {
@@ -14,6 +15,7 @@ export const PROVIDER_NAMES: Record<string, string> = {
   oidc: 'SSO',
   password: 'IMAP',
   jmap: 'JMAP',
+    ews: 'Exchange (EWS)',
 };
 
 export function ProviderIcon({ id, size = 20 }: { id: string; size?: number }) {
@@ -29,6 +31,16 @@ export function ProviderIcon({ id, size = 20 }: { id: string; size?: number }) {
   }
 }
 
+/** Connects a mailbox. The desktop app signs in through the normal browser and comes back by itself. */
+function link(provider: string, returnTo?: string) {
+  if (!isDesktopApp) return oauthStart(provider, 'link', returnTo);
+  const q = new URLSearchParams({ purpose: 'link', ...(returnTo ? { return: returnTo } : {}) });
+  api
+    .get(`/oauth/${provider}/start?${q}`)
+    .then(() => notifications.show({ message: 'Continue in your browser', autoClose: 8000 }))
+    .catch((e: Error) => notifications.show({ title: 'Not connected', message: e.message }));
+}
+
 /** "Continue with Google / Microsoft" for connecting a mailbox. Renders nothing if none is configured. */
 export function LinkMailboxButtons({ returnTo }: { returnTo?: string }) {
   const { data } = useOAuthProviders();
@@ -36,7 +48,7 @@ export function LinkMailboxButtons({ returnTo }: { returnTo?: string }) {
   return (
     <Stack gap={10}>
       {data.link.map((p) => (
-        <Button key={p} size="lg" h={56} fullWidth leftSection={<ProviderIcon id={p} size={22} />} onClick={() => oauthStart(p, 'link', returnTo)}>
+        <Button key={p} size="lg" h={56} fullWidth leftSection={<ProviderIcon id={p} size={22} />} onClick={() => link(p, returnTo)}>
           Continue with {p === 'google' ? 'Gmail' : 'Outlook'}
         </Button>
       ))}

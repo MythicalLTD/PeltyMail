@@ -35,7 +35,7 @@ fn check_dav_status(status: u16, text: &str, allow_207: bool) -> AppResult<()> {
     }
     if status == 412 {
         return Err(AppError::bad(
-            "DAV server rejected the change (resource changed remotely — sync and try again)",
+            "DAV server rejected the change (it was changed somewhere else, sync and try again)",
         ));
     }
     let ok = (200..300).contains(&status) || (allow_207 && status == 207);
@@ -224,7 +224,7 @@ fn dt_prop(name: &str, ts: i64, all_day: bool, tzid: Option<&str>) -> String {
         return format!("{name};VALUE=DATE:{d}");
     }
     if let Some(tz) = tzid.filter(|t| !t.is_empty() && *t != "UTC") {
-        // Store as UTC instant labeled with TZID — servers accept this; ideal would convert.
+        // Store as UTC instant labeled with TZID: servers accept this; ideal would convert.
         let d = Utc
             .timestamp_opt(ts, 0)
             .single()

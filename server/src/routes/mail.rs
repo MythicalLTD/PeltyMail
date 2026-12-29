@@ -45,6 +45,9 @@ pub async fn folders(
     Path(id): Path<i32>,
 ) -> AppResult<Json<Value>> {
     let acc = accessible_account(&state, user.id, id).await?.account;
+    if mail::is_ews(&acc) {
+        return Ok(Json(json!({ "folders": mail::ews_mail::folders(&state, &acc).await? })));
+    }
     if mail::is_jmap(&acc) {
         return Ok(Json(
             json!({ "folders": crate::jmap::folders(&state, &acc).await? }),
@@ -111,6 +114,22 @@ fn search_criteria(q: &ListQuery) -> Option<String> {
     })
 }
 
+pub(crate) async fn live_list(
+    state: &AppState,
+    acc: &account::Model,
+    folder: &str,
+    page: u32,
+    size: u32,
+    filter: crate::jmap::ListFilter<'_>,
+    identities: &[identity::Model],
+) -> AppResult<(u32, Vec<parse::Summary>)> {
+    if mail::is_ews(acc) {
+        mail::ews_mail::list(state, acc, folder, page, size, filter, identities).await
+    } else {
+        crate::jmap::list(state, acc, folder, page, size, filter, identities).await
+    }
+}
+
 pub async fn messages(
     State(state): State<AppState>,
     AuthUser { user, .. }: AuthUser,
@@ -123,7 +142,7 @@ pub async fn messages(
     let page = q.page.unwrap_or(0);
     let size = q.page_size.unwrap_or(50).clamp(10, 100);
 
-    if mail::is_jmap(&acc) {
+    if mail::is_jmap(&acc) || mail::is_ews(&acc) {
         let f = crate::jmap::ListFilter {
             text: q.q.as_deref(),
             to: q.to.as_deref(),
@@ -131,12 +150,12 @@ pub async fn messages(
             flagged: q.flagged,
         };
         let (total, mut list) =
-            crate::jmap::list(&state, &acc, &folder, page, size, f, &identities).await?;
+            live_list(&state, &acc, &folder, page, size, f, &identities).await?;
         if q.threads {
             list = group_threads(list);
         }
         return Ok(Json(
-            json!({"folder": folder, "total": total, "page": page, "page_size": size, "has_more": ((page + 1) * size) < total, "messages": list}),
+            json!({"folder": folder, "total": total, "page": page, "page_size": size, "has_more": page.saturating_add(1).saturating_mul(size) < total, "messages": list}),
         ));
     }
 
@@ -157,7 +176,7 @@ pub async fn messages(
                 "total": total,
                 "page": page,
                 "page_size": size,
-                "has_more": ((page + 1) * size) < total,
+                "has_more": page.saturating_add(1).saturating_mul(size) < total,
                 "messages": list,
                 "source": "index",
             })));
@@ -189,7 +208,7 @@ pub async fn messages(
             let total = uids.len() as u32;
             let slice: Vec<String> = uids
                 .into_iter()
-                .skip((page * size) as usize)
+                .skip(page.saturating_mul(size) as usize)
                 .take(size as usize)
                 .map(|u| u.to_string())
                 .collect();
@@ -233,7 +252,7 @@ pub async fn messages(
         "total": total,
         "page": page,
         "page_size": size,
-        "has_more": ((page + 1) * size) < total,
+        "has_more": page.saturating_add(1).saturating_mul(size) < total,
         "messages": list,
     })))
 }
@@ -252,6 +271,9 @@ pub(crate) async fn load_raw(
     folder: &str,
     uid: u32,
 ) -> AppResult<(Vec<u8>, Flags, Option<i64>)> {
+    if mail::is_ews(acc) {
+        return mail::ews_mail::raw(state, acc, uid).await;
+    }
     if mail::is_jmap(acc) {
         return crate::jmap::raw(state, acc, uid).await;
     }
@@ -294,8 +316,8 @@ pub async fn message(
     let identities = account_identities(&state, acc.id).await?;
     let folder = q.folder.unwrap_or_else(|| "INBOX".into());
     let allow_mark = access.can_write && q.mark_seen.unwrap_or(true);
-    if mail::is_jmap(&acc) {
-        let (raw, flags, idate) = crate::jmap::raw(&state, &acc, uid).await?;
+    if mail::is_jmap(&acc) || mail::is_ews(&acc) {
+        let (raw, flags, idate) = load_raw(&state, &acc, &folder, uid).await?;
         let was_seen = flags.seen;
         let mut detail = tokio::task::spawn_blocking(move || {
             parse::detail(uid, &raw, flags, idate, &identities)
@@ -317,7 +339,11 @@ pub async fn message(
                 .await;
         }
         if !was_seen && allow_mark {
-            crate::jmap::mark_seen(&state, &acc, uid).await?;
+            if mail::is_ews(&acc) {
+                mail::ews_mail::action(&state, &acc, None, &[uid], "read", None).await?;
+            } else {
+                crate::jmap::mark_seen(&state, &acc, uid).await?;
+            }
             detail.summary.seen = true;
             state.events.send(
                 user.id,
@@ -472,16 +498,12 @@ pub async fn action(
     let access = accessible_account(&state, user.id, id).await?;
     access.require_write()?;
     let acc = access.account;
-    if mail::is_jmap(&acc) {
-        crate::jmap::action(
-            &state,
-            &acc,
-            &input.folder,
-            &input.uids,
-            &input.action,
-            input.to.as_deref(),
-        )
-        .await?;
+    if mail::is_jmap(&acc) || mail::is_ews(&acc) {
+        if mail::is_ews(&acc) {
+            mail::ews_mail::action(&state, &acc, Some(&input.folder), &input.uids, &input.action, input.to.as_deref()).await?;
+        } else {
+            crate::jmap::action(&state, &acc, &input.folder, &input.uids, &input.action, input.to.as_deref()).await?;
+        }
         state.events.send(
             user.id,
             json!({"type": "mailbox_changed", "account_id": acc.id, "folder": input.folder}),
@@ -620,7 +642,7 @@ pub async fn trigger_sync(
     Ok(Json(json!({ "ok": true, "account_id": acc.id })))
 }
 
-async fn expunge(sess: &mut ImapSession, set: &str, uidplus: bool) -> AppResult<()> {
+pub(crate) async fn expunge(sess: &mut ImapSession, set: &str, uidplus: bool) -> AppResult<()> {
     if uidplus {
         let s = sess.uid_expunge(set).await?;
         let _: Vec<_> = s.try_collect().await?;
@@ -717,6 +739,9 @@ pub async fn thread(
             crate::jmap::thread(&state, &acc, uid, &identities).await?,
         ));
     }
+    if mail::is_ews(&acc) {
+        return Ok(Json(mail::ews_mail::thread(&state, &acc, &folder, uid, &identities).await?));
+    }
     let mut sess = open(&state, &acc).await?;
     let mut folders = vec![folder.clone()];
     for sp in ["sent", "inbox"] {
@@ -811,7 +836,7 @@ pub async fn unified(
 ) -> AppResult<Json<Value>> {
     let page = q.page.unwrap_or(0);
     let size = q.page_size.unwrap_or(40).clamp(10, 100);
-    let window = ((page + 1) * size) as usize;
+    let window = page.saturating_add(1).saturating_mul(size) as usize;
     let accounts = crate::entities::Account::find()
         .filter(account::Column::UserId.eq(user.id))
         .all(&state.db)
@@ -835,14 +860,14 @@ pub async fn unified(
         async move {
             let r: AppResult<(usize, Vec<parse::Summary>)> = async {
                 let identities = account_identities(&state, acc.id).await?;
-                if mail::is_jmap(&acc) {
+                if mail::is_jmap(&acc) || mail::is_ews(&acc) {
                     let f = crate::jmap::ListFilter {
                         text: lq.q.as_deref(),
                         to: None,
                         unread: lq.unread,
                         flagged: lq.flagged,
                     };
-                    let (total, mut list) = crate::jmap::list(
+                    let (total, mut list) = live_list(
                         &state,
                         &acc,
                         "INBOX",
@@ -896,7 +921,7 @@ pub async fn unified(
     all.sort_by(|a, b| b.date.cmp(&a.date));
     let mut list: Vec<parse::Summary> = all
         .into_iter()
-        .skip((page * size) as usize)
+        .skip(page.saturating_mul(size) as usize)
         .take(size as usize)
         .collect();
     if q.threads {
@@ -907,7 +932,7 @@ pub async fn unified(
         "total": total,
         "page": page,
         "page_size": size,
-        "has_more": ((page + 1) * size) < total as u32,
+        "has_more": page.saturating_add(1).saturating_mul(size) < total as u32,
         "messages": list,
     })))
 }

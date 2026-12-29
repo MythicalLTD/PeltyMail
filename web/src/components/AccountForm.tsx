@@ -33,7 +33,7 @@ import {
   IconInfoCircle,
   IconPlugConnected,
 } from '@tabler/icons-react';
-import { api, oauthStart, type Account, type AccountInput, type Security } from '../lib/api';
+import { api, oauthStart, type Account, type AccountInput, type EwsAccountInput, type Security } from '../lib/api';
 import { keys, useIdentities, useOAuthProviders } from '../hooks/data';
 
 /** Flip catch-all on/off by creating or removing the `*@domain` identity for this mailbox. */
@@ -77,7 +77,7 @@ export function CatchAllSwitch({ account }: { account: Account }) {
   return (
     <Switch
       label="Catch-all for this domain"
-      description={`Tags mail to any @${domain} address and lets you reply from that exact address. New messages still send from ${account.email} — not from random *@ addresses.`}
+      description={`Tags mail to any @${domain} address and lets you reply from that exact address. New messages still send from ${account.email}, not from random *@ addresses.`}
       checked={!!existing}
       disabled={busy}
       onChange={(e) => toggle(e.currentTarget.checked)}
@@ -272,7 +272,7 @@ export function AccountForm({
   /** where to land after a Gmail/Outlook sign-in */
   returnTo?: string;
 }) {
-  const [kind, setKind] = useState<'imap' | 'jmap'>('imap');
+  const [kind, setKind] = useState<'imap' | 'jmap' | 'ews'>('imap');
   const { data: providers } = useOAuthProviders();
   const qc = useQueryClient();
   const editing = !!account;
@@ -325,7 +325,7 @@ export function AccountForm({
   const applyPreset = (key: PresetKey) => {
     const p = PRESETS[key];
     setPreset(key);
-    setKind('imap');
+    setKind(key === 'exchange' ? 'ews' : 'imap');
     setError(null);
     setAdvanced(key === 'proton');
     setLookup(null);
@@ -459,6 +459,18 @@ export function AccountForm({
       </Button>
     </Group>
   );
+
+  if (kind === 'ews' && !editing) {
+    return (
+      <Stack>
+        {header}
+        <EwsForm onDone={onDone} />
+        <Anchor component="button" type="button" fz={14} c="dimmed" onClick={() => setKind('imap')}>
+          Use IMAP/SMTP for mail instead
+        </Anchor>
+      </Stack>
+    );
+  }
 
   if (kind === 'jmap' && !editing) {
     return (
@@ -778,7 +790,7 @@ function ProviderPicker({ onPick }: { onPick: (key: PresetKey) => void }) {
           <Text className="pm-provider-section">Anything else</Text>
           <ProviderButton presetKey="custom" onPick={onPick} />
           <Text size="sm" c="dimmed" px={4}>
-            Works with any IMAP/SMTP host — Mailcow, Stalwart, cPanel, custom domains.
+            Works with any IMAP/SMTP host: Mailcow, Stalwart, cPanel or your own domain.
           </Text>
         </Stack>
       )}
@@ -791,6 +803,92 @@ function ProviderPicker({ onPick }: { onPick: (key: PresetKey) => void }) {
   );
 }
 
+
+/** "webmail.example.org" or "https://webmail.example.org/owa" → an https URL, or '' */
+const httpsUrl = (v: string | null | undefined) => {
+  const t = (v ?? '').trim();
+  return !t ? '' : /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : `https://${t}`;
+};
+
+function EwsForm({ onDone }: { onDone?: (a: Account) => void }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [advanced, setAdvanced] = useState(false);
+  // `username` holds what the user signs in with: an email address or DOMAIN\user.
+  const form = useForm<EwsAccountInput>({ initialValues: { username: '', password: '', host_url: '', webmail_url: '', oab_url: '', email: '' } });
+  const login = form.values.username.trim();
+  const domainLogin = !!login && !login.includes('@');
+  const save = form.onSubmit(async (values) => {
+    if (domainLogin && !values.webmail_url?.trim() && !values.host_url.trim() && !values.email?.trim()) {
+      setError('With a username like DOMAIN\\user, enter your webmail address so the server can be found.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const a = await api.post<Account>('/accounts/ews', {
+        username: login,
+        email: values.email?.trim() || (domainLogin ? '' : login),
+        password: values.password,
+        webmail_url: httpsUrl(values.webmail_url) || null,
+        host_url: httpsUrl(values.host_url),
+        oab_url: httpsUrl(values.oab_url),
+      });
+      await Promise.all([qc.invalidateQueries({ queryKey: keys.accounts }), qc.invalidateQueries({ queryKey: keys.identities })]);
+      notifications.show({ message: <>Connected {a.email}. {a.webmail_url && (
+        <Anchor href={a.webmail_url} target="_blank" rel="noopener noreferrer">Open webmail</Anchor>
+      )}</> });
+      onDone?.(a);
+    } catch (e) {
+      setError((e as Error).message);
+      setAdvanced(true);
+    } finally {
+      setBusy(false);
+    }
+  });
+  return (
+    <form onSubmit={save}>
+      <Stack>
+        <TextInput
+          label="Email or username"
+          description="What you sign in to webmail with, e.g. you@example.org or DOMAIN\user."
+          placeholder="you@example.org"
+          required
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
+          {...form.getInputProps('username')}
+        />
+        <PasswordInput label="Password" required autoComplete="current-password" {...form.getInputProps('password')} />
+        <TextInput
+          label={domainLogin ? 'Webmail address' : 'Webmail address (optional)'}
+          description="The page you open in a browser, e.g. webmail.example.org. It helps find your server."
+          placeholder="webmail.example.org"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          {...form.getInputProps('webmail_url')}
+        />
+        <Anchor component="button" type="button" fz={14} c="dimmed" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced}>
+          {advanced ? 'Hide advanced settings' : 'Advanced: email address or server addresses'}
+        </Anchor>
+        <Collapse expanded={advanced}>
+          <Stack>
+            {domainLogin && (
+              <TextInput label="Mailbox email address" description="Leave empty to get it from Exchange after signing in." type="email" autoComplete="email" autoCapitalize="none" {...form.getInputProps('email')} />
+            )}
+            <TextInput label="EWS URL" description="Leave empty to find it automatically. Evolution calls this Host URL." placeholder="https://mail.example.org/EWS/Exchange.asmx" autoCapitalize="none" spellCheck={false} {...form.getInputProps('host_url')} />
+            <TextInput label="OAB URL" description="Leave empty to find it automatically. Used for the offline address book." placeholder="https://mail.example.org/OAB/…/" autoCapitalize="none" spellCheck={false} {...form.getInputProps('oab_url')} />
+          </Stack>
+        </Collapse>
+        {error && <Text role="alert" c="red">{error}</Text>}
+        <Button type="submit" size="lg" loading={busy}>Connect</Button>
+        {busy && <Text fz={13} c="dimmed" ta="center" role="status">Finding your Exchange server… this can take up to a minute.</Text>}
+      </Stack>
+    </form>
+  );
+}
 
 /** JMAP (Fastmail, Stalwart, Cyrus…): a URL and a password or API token. */
 function JmapForm({ onDone }: { onDone?: (a: Account) => void }) {

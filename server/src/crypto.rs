@@ -53,40 +53,49 @@ impl Cipher {
                 }
             }
         };
+        Self::from_key(&raw)
+    }
+
+    pub fn from_key(raw: &[u8]) -> Result<Self> {
         if raw.len() != 32 {
             bail!("secret key must be exactly 32 bytes (got {})", raw.len());
         }
         Ok(Self {
-            cipher: Aes256Gcm::new(&Key::<Aes256Gcm>::try_from(&raw[..]).context("bad key length")?),
+            cipher: Aes256Gcm::new(&Key::<Aes256Gcm>::try_from(raw).context("bad key length")?),
         })
     }
 
     pub fn encrypt(&self, plain: &str) -> Result<String> {
+        Ok(format!("v1:{}", STANDARD.encode(self.encrypt_bytes(plain.as_bytes())?)))
+    }
+
+    pub fn encrypt_bytes(&self, plain: &[u8]) -> Result<Vec<u8>> {
         let mut nonce = [0u8; 12];
         rand::rng().fill_bytes(&mut nonce);
         let ct = self
             .cipher
-            .encrypt(&Nonce::from(nonce), plain.as_bytes())
+            .encrypt(&Nonce::from(nonce), plain)
             .map_err(|_| anyhow!("encryption failed"))?;
         let mut out = nonce.to_vec();
         out.extend(ct);
-        Ok(format!("v1:{}", STANDARD.encode(out)))
+        Ok(out)
     }
 
     pub fn decrypt(&self, stored: &str) -> Result<String> {
         let data = stored
             .strip_prefix("v1:")
             .ok_or_else(|| anyhow!("unknown secret format"))?;
-        let data = STANDARD.decode(data)?;
+        Ok(String::from_utf8(self.decrypt_bytes(&STANDARD.decode(data)?)?)?)
+    }
+
+    pub fn decrypt_bytes(&self, data: &[u8]) -> Result<Vec<u8>> {
         if data.len() < 13 {
             bail!("secret too short");
         }
         let (nonce, ct) = data.split_at(12);
-        let plain = self
-            .cipher
+        self.cipher
             .decrypt(&Nonce::try_from(nonce).context("bad nonce")?, ct)
-            .map_err(|_| anyhow!("cannot decrypt secret (was the secret key changed?)"))?;
-        Ok(String::from_utf8(plain)?)
+            .map_err(|_| anyhow!("cannot decrypt secret (was the secret key changed?)"))
     }
 
     pub fn is_sealed(stored: &str) -> bool {
@@ -222,7 +231,7 @@ pub fn random_token() -> String {
 }
 
 /// Digests a high-entropy opaque secret (session token, API key, invite token, push
-/// endpoint) for storage/lookup. **Not for passwords** — use [`hash_password`] (Argon2).
+/// endpoint) for storage/lookup. **Not for passwords**: use [`hash_password`] (Argon2).
 pub fn digest_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }

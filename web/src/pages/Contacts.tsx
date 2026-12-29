@@ -4,7 +4,7 @@ import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { IconPlus, IconRefresh, IconUser } from '@tabler/icons-react';
 import { api } from '../lib/api';
-import { useAccounts } from '../hooks/data';
+import { exchangeLogins, useAccounts } from '../hooks/data';
 import { AppFrame } from '../components/Shell';
 import { Circle, Group as RowGroup, ListRow, Sheet } from '../components/ui';
 
@@ -35,7 +35,7 @@ export function ContactsPage() {
   });
   const { data: accounts = [] } = useAccounts();
   const oauthAccounts = accounts.filter((a) => a.auth_type === 'google' || a.auth_type === 'microsoft');
-  const passwordAccounts = accounts.filter((a) => a.auth_type === 'password' && !a.shared);
+  const passwordAccounts = exchangeLogins(accounts);
   const [adding, setAdding] = useState(false);
 
   const { data: contacts = [] } = useQuery({

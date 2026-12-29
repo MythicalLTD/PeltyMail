@@ -22,6 +22,8 @@ pub struct Push {
     pub public_key: String,
     subject: String,
     http: reqwest::Client,
+    /// Shows notifications directly when we run inside the desktop app.
+    pub native: Option<crate::desktop::Native>,
 }
 
 impl Push {
@@ -63,6 +65,7 @@ impl Push {
             http: crate::http::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .build()?,
+            native: None,
         })
     }
 
@@ -73,6 +76,9 @@ impl Push {
         user_id: i32,
         payload: &Value,
     ) -> usize {
+        if let Some(native) = &self.native {
+            return crate::desktop::notify(native.as_ref(), db, payload).await;
+        }
         let subs = match PushSubscription::find()
             .filter(push_subscription::Column::UserId.eq(user_id))
             .all(db)
@@ -156,6 +162,7 @@ mod tests {
             public_key: String::new(),
             subject: "mailto:admin@example.com".into(),
             http: crate::http::client(),
+            native: None,
         };
         // the "browser" side
         let ua_secret = SecretKey::from_slice(&rand::random::<[u8; 32]>()).unwrap();

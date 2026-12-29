@@ -292,7 +292,13 @@ pub async fn deliver(state: &AppState, user_id: i32, input: &SendInput) -> AppRe
         prefixed.extend_from_slice(&raw);
         raw = prefixed;
     }
-    if mail::is_jmap(&built.account) {
+    if mail::is_ews(&built.account) {
+        // Lettre strips Bcc from formatted MIME. Exchange accepts the blind
+        // delivery addresses separately from the visible message headers.
+        let bcc = input.bcc.iter().filter(|s| !s.trim().is_empty())
+            .map(|s| parse_mailbox(s).map(|m| m.email.to_string())).collect::<AppResult<Vec<_>>>()?;
+        mail::ews_mail::send(state, &built.account, &raw, &bcc).await?;
+    } else if mail::is_jmap(&built.account) {
         crate::jmap::send_raw(state, &built.account, &built.message, &raw).await?;
     } else {
         smtp::send_raw(
@@ -323,9 +329,9 @@ async fn after_send(
     reply: Option<ReplyRef>,
     draft: Option<String>,
 ) -> AppResult<()> {
-    if mail::is_jmap(acc) {
+    if mail::is_jmap(acc) || mail::is_ews(acc) {
         if let Some(d) = draft {
-            let _ = crate::jmap::delete_draft(state, acc, &d).await;
+            let _ = delete_draft(state, acc, &d).await;
         }
         state.events.send(
             user_id,
@@ -560,6 +566,13 @@ pub async fn save_draft(
         .clone()
         .filter(|d| d.len() <= 64 && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if mail::is_ews(&built.account) {
+        // half-typed addresses stay out: Exchange rejects them as recipients
+        let bcc: Vec<String> = input.bcc.iter().filter_map(|s| Some(parse_mailbox(s).ok()?.email.to_string())).collect();
+        mail::ews_mail::save_draft(state, &built.account, &id, &built.message.formatted(), &bcc).await?;
+        state.events.send(user_id, json!({"type": "mailbox_changed", "account_id": built.account.id}));
+        return Ok((id, built.account.id));
+    }
     // extra headers keep the draft id and Bcc (which lettre leaves out of the formatted message)
     let mut raw = format!("{DRAFT_HEADER}: {id}\r\n").into_bytes();
     let bcc: Vec<&str> = input
@@ -630,6 +643,9 @@ async fn remove_draft_in(sess: &mut imap::ImapSession, id: &str) -> AppResult<()
 pub async fn delete_draft(state: &AppState, acc: &account::Model, id: &str) -> AppResult<()> {
     if mail::is_jmap(acc) {
         return crate::jmap::delete_draft(state, acc, id).await;
+    }
+    if mail::is_ews(acc) {
+        return mail::ews_mail::delete_draft(state, acc, id).await;
     }
     let mut sess = mail::connect_imap(state, acc).await?;
     remove_draft_in(&mut sess, id).await?;

@@ -223,15 +223,14 @@ pub async fn run_rule(
             .filter(identity::Column::AccountId.eq(acc.id))
             .all(&state.db)
             .await?;
-        if mail::is_jmap(&acc) {
+        if mail::is_jmap(&acc) || mail::is_ews(&acc) {
             let f = crate::jmap::ListFilter {
                 text: None,
                 to: None,
                 unread: false,
                 flagged: false,
             };
-            let (_, list) =
-                crate::jmap::list(&state, &acc, "INBOX", 0, 500, f, &identities).await?;
+            let (_, list) = super::mail::live_list(&state, &acc, "INBOX", 0, 500, f, &identities).await?;
             let decisions: Vec<_> = list
                 .iter()
                 .map(|s| (s.uid, automation::decide(std::slice::from_ref(&r), s)))
@@ -241,7 +240,11 @@ pub async fn run_rule(
                 .collect();
             matched += decisions.len();
             crate::routes::suite::apply_rule_labels(&state, &acc, "INBOX", &decisions).await?;
-            crate::jmap::apply(&state, &acc, &decisions).await?;
+            if mail::is_ews(&acc) {
+                mail::ews_mail::apply(&state, &acc, &decisions).await?;
+            } else {
+                crate::jmap::apply(&state, &acc, &decisions).await?;
+            }
             continue;
         }
         let mut sess = mail::connect_imap(&state, &acc).await?;

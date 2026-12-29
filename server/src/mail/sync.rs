@@ -116,6 +116,7 @@ impl SyncHub {
 async fn worker(state: AppState, account_id: i32, wake: Arc<Notify>, pending: Arc<Mutex<Pending>>) {
     let mut backoff = 10u64;
     let mut last_full: Option<Instant> = None;
+    let mut ews_snapshot = None;
     loop {
         let only = {
             let mut p = pending.lock().unwrap();
@@ -129,7 +130,7 @@ async fn worker(state: AppState, account_id: i32, wake: Arc<Notify>, pending: Ar
             }
         };
         let full = only.is_none();
-        match sync_account(&state, account_id, only).await {
+        match sync_account(&state, account_id, only, &mut ews_snapshot).await {
             Ok(false) => return, // account gone, or not an IMAP account
             Ok(true) => {
                 backoff = 10;
@@ -169,11 +170,29 @@ fn is_inbox(f: &Folder) -> bool {
     f.special == Some("inbox") || f.path.eq_ignore_ascii_case("INBOX")
 }
 
+// Exchange lists are live; polling only needs enough state to invalidate an open inbox.
+type InboxSnapshot = (u32, Vec<(u32, bool, bool)>);
+
 /// Returns `Ok(false)` when the worker should stop.
-async fn sync_account(state: &AppState, account_id: i32, only: Option<HashSet<String>>) -> AppResult<bool> {
+async fn sync_account(
+    state: &AppState,
+    account_id: i32,
+    only: Option<HashSet<String>>,
+    ews_snapshot: &mut Option<InboxSnapshot>,
+) -> AppResult<bool> {
     let Some(acc) = Account::find_by_id(account_id).one(&state.db).await? else {
         return Ok(false);
     };
+    if super::is_ews(&acc) {
+        let filter = crate::jmap::ListFilter { text: None, to: None, unread: false, flagged: false };
+        let (total, rows) = super::ews_mail::list(state, &acc, "INBOX", 0, 20, filter, &[]).await?;
+        let next = (total, rows.into_iter().map(|m| (m.uid, m.seen, m.flagged)).collect());
+        if ews_snapshot.as_ref().is_some_and(|prev| prev != &next) {
+            state.events.send(acc.user_id, json!({"type":"mailbox_changed", "account_id":acc.id, "folder":"INBOX"}));
+        }
+        *ews_snapshot = Some(next);
+        return Ok(true);
+    }
     if super::is_jmap(&acc) {
         return Ok(false);
     }
@@ -409,7 +428,7 @@ async fn sync_folder(
         let mut rows = Vec::with_capacity(fetched.len());
         for f in &fetched {
             let Some(uid) = f.uid else { continue };
-            // Skip empty HEADER bodies — inserting them creates January-1970 stubs.
+            // Skip empty HEADER bodies: inserting them creates January-1970 stubs.
             let Some(raw_header) = f.header().filter(|h| !h.is_empty()) else { continue };
             let mut s = parse::summary(
                 SummaryInput {

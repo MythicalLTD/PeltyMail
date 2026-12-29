@@ -40,7 +40,7 @@ async function storeSharePayload(formData) {
 }
 
 function blockedScript() {
-  // new Response every time — a body can only be read once
+  // new Response every time: a body can only be read once
   return new Response('/* blocked by PeltyMail */', {
     status: 200,
     headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'max-age=86400' },
