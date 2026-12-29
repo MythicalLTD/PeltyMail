@@ -30,7 +30,7 @@ upload() {
   name="$(basename "$file")"
 
   # Stable package must never carry a dev/nightly version.
-  if [[ "$name" == peltymail_* || "$name" == peltymail-[0-9]* ]] && [[ "$name" == *"~dev"* ]]; then
+  if [[ "$name" == peltymail_* || "$name" == peltymail-[0-9]* || "$name" == peltymail-desktop_* ]] && [[ "$name" == *"~dev"* ]]; then
     echo "Refusing to upload a dev version as the stable package: $name" >&2
     return 1
   fi

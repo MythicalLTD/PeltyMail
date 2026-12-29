@@ -495,3 +495,47 @@ jobs:
           cd out
           sha256sum * > SHA256SUMS-desktop.txt
           gh release upload "$TAG" * --clobber
+
+  # Like desktop-release on its own: neither a macOS / Windows installer nor the other
+  # architecture holds it back.
+  desktop-apt:
+    name: Publish the desktop app to apt (${{ matrix.arch }})
+    needs: [prepare, release, desktop]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, artifact: desktop-linux-x64,   runner: ubuntu-latest }
+          - { arch: arm64, artifact: desktop-linux-arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: desktop-out
+      - name: Build package
+        env:
+          PACKAGE_CHANNEL: ${{ needs.prepare.outputs.nightly == 'true' && 'dev' || 'prod' }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./scripts/package-desktop-deb.sh desktop-out/*.deb
+      - name: Install in clean containers
+        run: |
+          pkg=$(ls dist/packages/*.deb)
+          for image in debian:bookworm ubuntu:22.04 ubuntu:24.04; do
+            echo "== $image"
+            docker run --rm -v "$PWD:/w" -w /w "$image" bash .github/scripts/desktop-package-test.sh "$pkg"
+          done
+      - name: Upload to Nexus
+        env:
+          NEXUS_USERNAME: ${{ secrets.NEXUS_USERNAME }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+          NEXUS_HOST: ${{ vars.NEXUS_HOST || 'https://apt.mythicalsystems.org' }}
+          NEXUS_REPOSITORY: ${{ vars.NEXUS_REPOSITORY || 'MythicalSystems' }}
+        run: |
+          if [[ -z "$NEXUS_USERNAME" || -z "$NEXUS_PASSWORD" ]]; then
+            echo "::warning::NEXUS_USERNAME / NEXUS_PASSWORD secrets are not set; skipping apt upload."
+            exit 0
+          fi
+          ./scripts/nexus-upload.sh dist/packages/*.deb

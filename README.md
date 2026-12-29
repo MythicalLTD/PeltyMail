@@ -58,7 +58,7 @@ PeltyMail also comes as an app for macOS, Windows and Linux. It talks to your ma
 
 | OS | Files on [Releases](https://github.com/mythicalltd/peltymail/releases) |
 |---|---|
-| Debian 12+, Ubuntu 22.04+ | `.deb` (`sudo apt install ./PeltyMail_*.deb`) |
+| Debian 12+, Ubuntu 22.04+ (x86_64, ARM64) | `sudo apt install peltymail-desktop` (nightly: `peltymail-desktop-dev`) from the [apt repository](#install), or the `.deb` (`sudo apt install ./PeltyMail_*.deb`) |
 | Fedora, openSUSE | `.rpm` |
 | Any other Linux | `.AppImage` (`chmod +x` and open it) |
 | macOS 11+ | `.dmg` |
