@@ -11,7 +11,11 @@
       <img src="logo.png" alt="" draggable="false" />
       <h1>Welcome back</h1>
       <form id="form">
-        <input id="pin" type="password" aria-label="PIN" placeholder="PIN" autocomplete="off" autofocus />
+        <div id="field">
+          <input id="pin" type="password" aria-label="PIN" autocomplete="off" autofocus />
+          <span aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
+        <p id="state" role="status" hidden></p>
         <button id="go">Unlock</button>
         <p id="msg" role="alert"></p>
       </form>

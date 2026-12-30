@@ -66,6 +66,7 @@ PeltyMail also comes as an app for macOS, Windows and Linux. It talks to your ma
 
 - **Gmail and Outlook buttons** need app ids. Create a *Desktop app* client at Google and a *Mobile and desktop* client at Microsoft (redirect URI `http://localhost/api/oauth/microsoft/callback`), then set the secrets `DESKTOP_GOOGLE_CLIENT_ID`, `DESKTOP_GOOGLE_CLIENT_SECRET` and `DESKTOP_MICROSOFT_CLIENT_ID` for the build. To try it locally, start the app with `PELTYMAIL_GOOGLE_CLIENT_ID` etc. set. Without them you can still use Gmail with an app password.
 - **Build it yourself:** `cd web && pnpm install && pnpm build`, then `cd ../desktop && npx @tauri-apps/cli@2 build`. For the Linux packages from any computer: `./scripts/build-desktop-linux.sh` (needs Docker).
+- **Work on it:** `make dev-app` runs the app with live reload. It keeps its own data, apart from an installed PeltyMail. `make dev-app COPY=1` replaces that with a copy of the installed app's mailboxes and PIN (quit that app first); mails waiting to be sent are left out.
 - **Updates:** the app downloads new versions in the background and asks before it restarts (**Settings → This computer → Updates**). `.deb` and `.rpm` packages are updated by your system instead. Nightly builds follow nightlies, stable builds follow stable releases, and a copy you built yourself does not update. Every update is signed: the public key is `desktop/updater.pub`, the private one the secret `DESKTOP_UPDATE_KEY`.
 - **Notifications** have Reply, Archive and Mark as read buttons. Many new mails at once become one summary. **Settings → This computer** has quiet hours and important people, who always get through.
 - **Email links and a shortcut:** the same page makes PeltyMail your default mail app and sets keys that open a new message from any program (on Linux only in an X11 session).
@@ -158,6 +159,25 @@ Changes made in PeltyMail are written to the remote first; **Sync** pulls the re
 - **Storage.** Titles, folders, texts and files are encrypted in the database with the server's key. Older versions are kept while you write.
 - **Obsidian.** Import takes Markdown files, a zip or a whole vault, and export gives a zip that Obsidian opens. Boards of its Kanban plugin work too. Other plugins and canvas files are not supported.
 - **Public notes.** A note can get a page that anyone with its secret link can read, with its own theme. Other notes stay private, even when they are linked. Properties and `%% comments %%` are left out. Turning it off ends the link. Administrators can turn public notes off under **Admin → Access**. They need a server: notes that are only on your computer cannot be public.
+
+## Assistant
+
+An optional AI assistant that works with your own key or a model on your own computer. Turn it on under **Settings → Assistant & spelling**.
+
+- **Chat.** Ask about your mail, notes, calendar and contacts. Every search and every mail it reads is shown in the chat. Open it from the sidebar, or from a mail to ask about that mail.
+- **Summaries.** A short version above a mail and its conversation, for every mail you open, only for long ones, or on request. Each mail is summarized once and the result is kept; the round arrow makes a new one.
+- **Writing.** The sparkle in the editor writes a mail or reply, corrects, shortens, changes the tone or translates. You see the result before it replaces anything.
+- **You stay in charge.** It cannot send mail, only write drafts. It asks before it moves or deletes mail or adds an event. You choose what it may use.
+
+It works with OpenAI, Anthropic, OpenRouter, Mistral and every server that speaks the OpenAI API, such as [Ollama](https://ollama.com) (`http://localhost:11434/v1`) and LM Studio (`http://localhost:1234/v1`). The address is used by the PeltyMail server, so `localhost` is the computer the server runs on; from Docker, use `http://host.docker.internal:11434/v1` or the address of the computer. On a server, only administrators can use addresses in its private network unless they allow it for everyone. Ollama gives models a small context by default; set `OLLAMA_CONTEXT_LENGTH=16384` or more so that long mails fit. For models that cannot use tools, PeltyMail searches by itself and adds what it finds.
+
+**Search by meaning** finds "car" when you ask for "vehicle". It needs an embedding model, such as `text-embedding-3-small` or `nomic-embed-text`, and covers the newest 20,000 mails. Mailboxes connected through Exchange Web Services are searched by words only.
+
+**What is sent where.** The mails, notes and events the assistant needs for an answer go to the provider you choose. Search by meaning sends the start of every mail there once. With summaries for every mail, each mail you open is sent as well. Encrypted mail is never sent. Keys, chats and summaries are stored encrypted on your PeltyMail server.
+
+## Spelling
+
+Mistakes are underlined while you write a mail; click a word for suggestions or to add it to your dictionary. This needs no AI: the check runs on your device with [Hunspell](https://hunspell.github.io) dictionaries for 29 languages, among them English, German, French, Spanish, Italian, Polish, Romanian, Russian and Turkish. Choose one, several or all under **Settings → Assistant & spelling**.
 
 ## Administrative roles and SSO
 

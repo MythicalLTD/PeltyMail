@@ -4,7 +4,7 @@
 #
 # Requires: Rust (cargo), Node 22+, pnpm (corepack enable)
 
-.PHONY: help setup env server web dev build docker clean
+.PHONY: help setup env server web dev dev-app build docker clean
 
 help:
 	@echo ""
@@ -12,6 +12,8 @@ help:
 	@echo "  make server   run Rust API on :8080 (auto-restarts on save)"
 	@echo "  make web      run Vite on :5173 (proxies /api -> :8080)"
 	@echo "  make dev      run API + web together"
+	@echo "  make dev-app  run the desktop app with live reload (its own data)"
+	@echo "                COPY=1 starts with a copy of the installed app's data"
 	@echo "  make build    production web + release binary"
 	@echo "  make docker   docker compose up --build"
 	@echo "  make clean    remove web/dist and server target"
@@ -45,6 +47,22 @@ web:
 # Run both; Ctrl+C stops them. Needs GNU Make jobserver (-j).
 dev:
 	$(MAKE) -j2 server web
+
+# The desktop app through "tauri dev". Its data is apart from that of an installed app.
+# Linux needs: sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev build-essential
+dev-app: export PELTYMAIL_DEV_WEB_PORT = 5174
+dev-app: export PELTYMAIL_DEV_API_PORT = 5175
+ifdef COPY
+dev-app: export PELTYMAIL_DEV_COPY := $(shell date +%s)
+endif
+dev-app:
+	@if [ "$$(uname)" = Linux ] && ! pkg-config --exists webkit2gtk-4.1; then \
+		echo "Tauri needs some packages first:"; \
+		echo "  sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev build-essential"; \
+		exit 1; \
+	fi
+	cd web && pnpm install
+	cd desktop && npx --yes @tauri-apps/cli@2.13.1 dev --no-dev-server --config tauri.dev.json
 
 build:
 	cd web && pnpm install && pnpm build

@@ -173,6 +173,10 @@ pub struct Prefs {
     pub clean_links: bool,
     /// how notes look: theme, letters and width, such as "paper-serif-wide"
     pub notes_look: String,
+    /// languages of the spelling checker, such as "en,de"; "" = those of the browser, "off" = none
+    pub spell_langs: String,
+    /// words it should accept
+    pub spell_words: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -195,6 +199,8 @@ pub struct PrefsInput {
     block_trackers: Option<bool>,
     clean_links: Option<bool>,
     notes_look: Option<String>,
+    spell_langs: Option<String>,
+    spell_words: Option<Vec<String>>,
 }
 
 const THEMES: &[&str] = &["dark", "light", "auto"];
@@ -293,6 +299,8 @@ async fn user_prefs_raw(state: &AppState, user_id: i32) -> Prefs {
         block_trackers: get("block_trackers").await.is_none_or(|v| v == "1"),
         clean_links: get("clean_links").await.is_none_or(|v| v == "1"),
         notes_look: get("notes_look").await.unwrap_or_default(),
+        spell_langs: get("spell_langs").await.unwrap_or_default(),
+        spell_words: split_list(get("spell_words").await.and_then(|w| state.cipher.open(&w).ok())),
     }
 }
 
@@ -366,6 +374,22 @@ pub async fn put_prefs(
             return Err(AppError::BadRequest("unknown look".into()));
         }
         state.set_setting(&key(user.id, "notes_look"), &l).await?;
+    }
+    if let Some(l) = p.spell_langs {
+        if l.len() > 400 || !l.chars().all(|c| c.is_ascii_lowercase() || c == ',' || c == '-') {
+            return Err(AppError::BadRequest("unknown language".into()));
+        }
+        state.set_setting(&key(user.id, "spell_langs"), &l).await?;
+    }
+    if let Some(mut words) = p.spell_words {
+        words.retain(|w| !w.is_empty() && w.chars().count() <= 64 && !w.contains(|c: char| c == ',' || c.is_whitespace()));
+        words.sort();
+        words.dedup();
+        if words.len() > 5000 {
+            return Err(AppError::BadRequest("the dictionary is full".into()));
+        }
+        // names of people, for example
+        state.set_setting(&key(user.id, "spell_words"), &state.cipher.seal(&words.join(","))?).await?;
     }
     if let Some(t) = p.theme {
         if !THEMES.contains(&t.as_str()) {

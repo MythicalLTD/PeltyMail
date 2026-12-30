@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -20,8 +20,8 @@ use axum::{
 use axum_extra::extract::CookieJar;
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    QueryOrder,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, TransactionTrait, sea_query::OnConflict,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use crate::{
     auth::{self, AuthUser},
     config::Config,
-    entities::{Session, Setting, User, session, user},
+    entities::{DeviceCache, Session, Setting, User, device_cache, session, user},
     error::{AppError, AppResult},
     notices::Msg,
     routes::mail::{ActionInput, run_action},
@@ -42,6 +42,10 @@ const LOCAL_USER: &str = "me@this-device.localhost";
 pub use crate::updater::{CHANNEL, VERSION};
 
 pub use crate::notices::MailRef;
+
+/// Present in a fresh copy of another app's data, see `make dev-app COPY=1`.
+#[cfg(debug_assertions)]
+pub const COPIED: &str = "copied";
 
 const DEFAULT_PORT: u16 = 41735;
 const NOTIFY_KEY: &str = "desktop_notifications";
@@ -192,7 +196,13 @@ pub async fn start(opts: Options) -> Result<Handle> {
         .with_context(|| format!("cannot create {}", opts.data_dir.display()))?;
 
     let listener = bind(&opts.data_dir).await?;
-    let port = listener.local_addr()?.port();
+    let port = match dev_port("PELTYMAIL_DEV_WEB_PORT") {
+        Some(web) => {
+            wait_for_vite(web).await?;
+            web
+        }
+        None => listener.local_addr()?.port(),
+    };
     let cfg = Config::desktop(opts.data_dir, opts.web_dir, port, opts.secret_key)?;
     let state = crate::boot(cfg, Some(opts.shell)).await?;
     let user_id = local_user(&state, &opts.user_name).await?;
@@ -207,8 +217,32 @@ pub async fn start(opts: Options) -> Result<Handle> {
     Ok(Handle { state, user_id, port })
 }
 
+/// `make dev-app`: the window shows Vite's page, and Vite passes `/api` on to us.
+fn dev_port(name: &str) -> Option<u16> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var(name).ok()?.parse().ok()
+}
+
+async fn wait_for_vite(port: u16) -> Result<()> {
+    for _ in 0..150 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    anyhow::bail!("Vite does not answer on port {port}")
+}
+
 /// The port is part of what the web view files its storage under, so keep the same one.
 async fn bind(data_dir: &std::path::Path) -> Result<tokio::net::TcpListener> {
+    if let Some(port) = dev_port("PELTYMAIL_DEV_API_PORT") {
+        // no other one: Vite would not find it
+        return tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .with_context(|| format!("port {port} is in use"));
+    }
     let file = data_dir.join("port");
     let last = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok());
     for port in [last, Some(DEFAULT_PORT), Some(0)].into_iter().flatten() {
@@ -477,6 +511,7 @@ pub fn routes() -> Router<AppState> {
             "/desktop/unsent-notes",
             get(unsent_notes).put(keep_unsent_notes).layer(DefaultBodyLimit::max(40 * 1024 * 1024)),
         )
+        .route("/desktop/cache", post(cache).layer(DefaultBodyLimit::max(64 * 1024 * 1024)))
         .route("/desktop/active", post(active))
         .route("/desktop/print", post(print).layer(DefaultBodyLimit::max(40 * 1024 * 1024)))
         .route("/desktop/print/{id}", get(print_page))
@@ -498,6 +533,70 @@ async fn keep_unsent_notes(State(state): State<AppState>, _: AuthUser, Json(note
         state.set_setting(UNSENT_NOTES, &state.cipher.seal(&json!(notes).to_string())?).await?;
     }
     Ok(Json(json!({"ok": true})))
+}
+
+/// One step on what the page keeps for offline use, like on an IndexedDB store.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CacheStep {
+    Get { store: String, key: String },
+    Put { store: String, key: String, value: Value },
+    Delete { store: String, key: String },
+    Clear { store: String },
+    Count { store: String },
+    Values { store: String, from: Option<String>, to: Option<String> },
+    Keys { store: String, from: Option<String>, to: Option<String> },
+}
+
+/// All steps or none. With a PIN the window keeps nothing on disk, so its copy of the mail is here.
+async fn cache(State(state): State<AppState>, _: AuthUser, headers: HeaderMap, Json(steps): Json<Vec<CacheStep>>) -> AppResult<Json<Vec<Value>>> {
+    use device_cache::Column::{Key, Place as At, Store, Value as Kept};
+    // the pages of a server must not see the mailboxes on this computer, see `remote::forward`
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let place = if host.starts_with("127.0.0.1:") {
+        state.remote.link().ok_or(AppError::NotFound)?.origin.clone()
+    } else {
+        String::new()
+    };
+    let of = |store: &str| Condition::all().add(At.eq(&place)).add(Store.eq(store));
+    let range = |store: &str, from: Option<String>, to: Option<String>| {
+        of(store).add_option(from.map(|k| Key.gte(k))).add_option(to.map(|k| Key.lte(k)))
+    };
+    let parse = |v: String| serde_json::from_str(&v).unwrap_or(Value::Null);
+    let tx = state.db.begin().await?;
+    let mut out = Vec::with_capacity(steps.len());
+    for step in steps {
+        out.push(match step {
+            CacheStep::Get { store, key } => {
+                DeviceCache::find_by_id((place.clone(), store, key)).one(&tx).await?.map_or(Value::Null, |r| parse(r.value))
+            }
+            CacheStep::Put { store, key, value } => {
+                let row = device_cache::ActiveModel { place: Set(place.clone()), store: Set(store), key: Set(key), value: Set(value.to_string()) };
+                let again = OnConflict::columns([At, Store, Key]).update_column(Kept).to_owned();
+                DeviceCache::insert(row).on_conflict(again).exec_without_returning(&tx).await?;
+                Value::Null
+            }
+            CacheStep::Delete { store, key } => {
+                DeviceCache::delete_by_id((place.clone(), store, key)).exec(&tx).await?;
+                Value::Null
+            }
+            CacheStep::Clear { store } => {
+                DeviceCache::delete_many().filter(of(&store)).exec(&tx).await?;
+                Value::Null
+            }
+            CacheStep::Count { store } => json!(DeviceCache::find().filter(of(&store)).count(&tx).await?),
+            CacheStep::Values { store, from, to } => {
+                let rows = DeviceCache::find().filter(range(&store, from, to)).order_by_asc(Key).all(&tx).await?;
+                rows.into_iter().map(|r| parse(r.value)).collect()
+            }
+            CacheStep::Keys { store, from, to } => {
+                let keys = DeviceCache::find().select_only().column(Key).filter(range(&store, from, to)).order_by_asc(Key);
+                json!(keys.into_tuple::<String>().all(&tx).await?)
+            }
+        });
+    }
+    tx.commit().await?;
+    Ok(Json(out))
 }
 
 /// Refuses requests that were not addressed to this server by its own name.
@@ -615,12 +714,20 @@ async fn set_pin(
         return Err(AppError::BadRequest("bad page".into()));
     }
     let shell = shell(&state)?.clone();
+    let removes = input.pin.is_none();
+    if removes && DeviceCache::find().filter(device_cache::Column::Store.eq("outbox")).count(&state.db).await? > 0 {
+        return Err(AppError::BadRequest("A mail is still waiting to be sent. Go online first.".into()));
+    }
     tokio::task::spawn_blocking(move || {
         shell.set_pin(input.current.as_deref(), input.pin.as_deref(), &input.page)
     })
     .await
     .map_err(|e| AppError::Internal(e.into()))?
     .map_err(AppError::BadRequest)?;
+    if removes {
+        // from now on the window keeps its own
+        DeviceCache::delete_many().exec(&state.db).await?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -864,6 +971,28 @@ mod tests {
 
         let get = |p: &str| http.get(format!("{base}/api/{p}")).header("cookie", &cookie).send();
         let me: Value = get("auth/me").await.unwrap().json().await.unwrap();
+
+        // the page's own copy of the mail
+        let cache = async |host: &str, steps: Value| {
+            let host = format!("{host}:{}", h.port);
+            http.post(format!("{base}/api/desktop/cache")).header("cookie", &cookie).header("host", host).json(&steps).send().await.unwrap()
+        };
+        let put = |k: &str, v: i32| json!({"op": "put", "store": "details", "key": k, "value": {"n": v}});
+        let r = cache("localhost", json!([put("1|A|1", 1), put("1|A|2", 2), put("1|A|2", 3), put("1|B|1", 4)])).await;
+        assert_eq!(code(r), 200);
+        let r: Value = cache("localhost", json!([
+            {"op": "get", "store": "details", "key": "1|A|2"},
+            {"op": "get", "store": "meta", "key": "1|A|2"},
+            {"op": "keys", "store": "details", "from": "1|A|", "to": "1|A|\u{ffff}"},
+            {"op": "delete", "store": "details", "key": "1|A|1"},
+            {"op": "values", "store": "details", "from": null, "to": null},
+            {"op": "clear", "store": "details"},
+            {"op": "count", "store": "details"},
+        ])).await.json().await.unwrap();
+        assert_eq!(r, json!([{"n": 3}, null, ["1|A|1", "1|A|2"], null, [{"n": 3}, {"n": 4}], null, 0]));
+        // where a server's pages would be
+        assert_eq!(code(cache("127.0.0.1", json!([])).await), 404);
+        assert_eq!(code(http.post(format!("{base}/api/desktop/cache")).json(&json!([])).send().await.unwrap()), 401);
         assert_eq!((me["name"].as_str(), me["is_admin"].as_bool()), (Some("Ana"), Some(false)));
 
         // notifications go to the computer, until they are switched off

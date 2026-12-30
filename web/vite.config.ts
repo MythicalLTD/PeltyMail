@@ -6,13 +6,14 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // The API reads PELTYMAIL_BIND from the environment or the project .env.
-const { PELTYMAIL_BIND } = loadEnv('development', fileURLToPath(new URL('../', import.meta.url)), 'PELTYMAIL_BIND');
+const { PELTYMAIL_BIND } = process.env.PELTYMAIL_DEV_API_PORT ? { PELTYMAIL_BIND: `127.0.0.1:${process.env.PELTYMAIL_DEV_API_PORT}` } : loadEnv('development', fileURLToPath(new URL('../', import.meta.url)), 'PELTYMAIL_BIND');
 const apiTarget = new URL(`http://${PELTYMAIL_BIND || '127.0.0.1:8080'}`);
 if (apiTarget.hostname === '0.0.0.0') apiTarget.hostname = '127.0.0.1';
 if (apiTarget.hostname === '[::]') apiTarget.hostname = '[::1]';
 
 // Keep local TLS keys outside the Vite workspace and its static directories.
 function devHttps() {
+  if (process.env.PELTYMAIL_DEV_WEB_PORT) return undefined; // the desktop app, see `make dev-app`
   const dir = join(homedir(), '.config', 'peltymail-dev');
   const cert = join(dir, 'cert.pem');
   const key = join(dir, 'key.pem');

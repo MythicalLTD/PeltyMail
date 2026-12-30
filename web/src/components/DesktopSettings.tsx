@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Button, PasswordInput, Select, Stack, Switch, TagsInput, Text, TextInput } from '@mantine/core';
+import { Button, Select, Stack, Switch, TagsInput, Text, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { appServer, autostartLabel, disconnectServer, getDesktop, isLinux, lockNow, makeMailApp, saveDesktop, shortcuts, showPlace, setPin, type DesktopPrefs, type DesktopSettings as Settings } from '../lib/desktop';
 import { useContacts } from '../hooks/data';
 import { UpdateSettings } from './AppUpdate';
+import { PinField } from './PinField';
 import { ServerForm } from './ServerConnect';
 import { Group as RowGroup, ListRow, Sheet } from './ui';
 
@@ -39,20 +40,12 @@ export function PinForm({ mode, page, onDone }: { mode: 'set' | 'change' | 'remo
     <form onSubmit={submit}>
       <Stack>
         {mode !== 'set' && (
-          <PasswordInput label="Current PIN" size="md" value={current} onChange={(e) => setCurrent(e.currentTarget.value)} autoComplete="off" data-autofocus />
+          <PinField label="Current PIN" value={current} onChange={setCurrent} autoFocus />
         )}
         {mode !== 'remove' && (
           <>
-            <PasswordInput
-              label="New PIN"
-              description={`At least ${MIN_PIN} characters. Letters work too and make it stronger.`}
-              size="md"
-              value={pin}
-              onChange={(e) => setNewPin(e.currentTarget.value)}
-              autoComplete="off"
-              data-autofocus={mode === 'set' || undefined}
-            />
-            <PasswordInput label="Repeat it" size="md" value={again} onChange={(e) => setAgain(e.currentTarget.value)} autoComplete="off" />
+            <PinField label="New PIN" description="Six digits. A longer one, or one with letters, is stronger." value={pin} onChange={setNewPin} autoFocus={mode === 'set'} />
+            <PinField label="Repeat it" value={again} onChange={setAgain} />
             <Text fz={13} c="dimmed">
               If you forget it, nobody can recover it. You would have to erase the data on this computer and connect your accounts again.
             </Text>

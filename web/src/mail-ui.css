@@ -4,16 +4,23 @@
    ===================================================================== */
 
 [data-mantine-color-scheme='dark'] {
-  --pm-sel: #0a84ff;
+  --pm-sel: var(--pm-accent);
   --pm-sel-fg: #ffffff;
   --pm-sel-fg-2: rgba(255, 255, 255, 0.78);
   --pm-hair: rgba(255, 255, 255, 0.08);
+  --pm-control: rgba(255, 255, 255, 0.09);
 }
 [data-mantine-color-scheme='light'] {
-  --pm-sel: #007aff;
+  --pm-sel: var(--pm-accent);
   --pm-sel-fg: #ffffff;
   --pm-sel-fg-2: rgba(255, 255, 255, 0.85);
   --pm-hair: rgba(0, 0, 0, 0.08);
+  --pm-control: rgba(0, 0, 0, 0.06);
+}
+
+/* the lighter colors need to be darker behind white text */
+html[data-accent]:not([data-accent='blue']) {
+  --pm-sel: color-mix(in srgb, var(--pm-accent) 74%, #000);
 }
 
 /* ---------- sidebar ---------- */
@@ -232,7 +239,7 @@ html[data-style='float'] .pm-mail-pane-list .pm-day {
   word-break: break-word;
 }
 
-/* selection: solid system blue with white type */
+/* selection: the accent color with white type */
 .pm-mail-rows .pm-row:hover {
   background: var(--pm-nav-active);
 }
@@ -1028,7 +1035,7 @@ body:has(.pm-desktop-shell) {
    controls, chips, cards and menus look the same in both.
    ===================================================================== */
 html[data-style='float'] :is(.pm-glass-btn, .pm-searchpill, .pm-circle, .pm-chip) {
-  background: var(--pm-sunken) !important;
+  background: var(--pm-control) !important;
 }
 html[data-style='float'] .pm-chip[data-active='true'] {
   background: var(--pm-nav-icon) !important;
@@ -1063,7 +1070,7 @@ html[data-style='float'] :is(.mantine-Modal-content, .mantine-Drawer-content, .m
   box-shadow: 0 0 0 0.5px var(--pm-border), 0 12px 32px rgba(0, 0, 0, 0.28) !important;
 }
 html[data-style='float'] .pm-navitem[data-active='true'] {
-  background: var(--pm-sunken) !important;
+  background: var(--pm-nav-active) !important;
   box-shadow: none !important;
 }
 

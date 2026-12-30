@@ -972,7 +972,7 @@ function AccessDetail({ settings, onChanged }: { settings?: AdminSettings; onCha
           <ListRow title="Calendar" chevron={false} right={<Switch checked={settings?.feature_calendar !== false} onChange={(e) => save({ feature_calendar: e.currentTarget.checked })} />} />
           <ListRow title="Public notes" subtitle="People can put a note on a page that anyone with the link can read" chevron={false} right={<Switch checked={settings?.feature_public_notes !== false} onChange={(e) => save({ feature_public_notes: e.currentTarget.checked })} />} />
           <ListRow title="PGP encryption" chevron={false} right={<Switch checked={settings?.feature_pgp !== false} onChange={(e) => save({ feature_pgp: e.currentTarget.checked })} />} />
-          <ListRow title="AI assist" chevron={false} right={<Switch checked={!!settings?.feature_ai} onChange={(e) => save({ feature_ai: e.currentTarget.checked })} />} />
+          <ListRow title="AI model for everyone" chevron={false} right={<Switch checked={!!settings?.feature_ai} onChange={(e) => save({ feature_ai: e.currentTarget.checked })} />} />
           <ListRow title="Shared mailboxes" chevron={false} right={<Switch checked={!!settings?.feature_shared_mail} onChange={(e) => save({ feature_shared_mail: e.currentTarget.checked })} />} />
         </RowGroup>
 

@@ -92,6 +92,8 @@ export function applyBrand(brand: Brand) {
   setLink('icon', brand.favicon, 'image/png');
   setLink('apple-touch-icon', brand.icon);
   const root = document.documentElement;
+  // signed in, the color picked in Appearance counts (see Backdrop)
+  if (root.dataset.ownAccent) return;
   root.style.setProperty('--pm-accent', brand.accent);
   root.style.setProperty('--pm-on-accent', onAccent(brand.accent));
   root.style.setProperty('--pm-nav-icon', brand.accent);

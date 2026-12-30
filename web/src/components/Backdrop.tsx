@@ -89,6 +89,11 @@ export function Backdrop() {
   const { data: prefs } = useQuery({ queryKey: ['prefs'], queryFn: () => api.get<Prefs>('/prefs'), enabled: !!me, staleTime: 60_000 });
 
   useEffect(() => {
+    if (me) document.documentElement.dataset.ownAccent = '1';
+    else delete document.documentElement.dataset.ownAccent;
+  }, [me]);
+
+  useEffect(() => {
     if (!prefs) return;
     const needsPrefsMigrate =
       prefs.style === 'glass' && typeof localStorage !== 'undefined' && !localStorage.getItem(FLAT_PREFS);

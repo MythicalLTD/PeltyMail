@@ -12,7 +12,7 @@ import {
   type MessagePage,
   type SetupStatus,
 } from './api';
-import { appServer } from './desktop';
+import { appServer, isPrivateApp } from './desktop';
 
 const DB_NAME = 'peltymail-offline';
 const DB_VERSION = 2;
@@ -56,7 +56,9 @@ export function getOfflineDownloadLimit(): OfflineDownloadLimit {
 export function setOfflineDownloadLimit(limit: OfflineDownloadLimit): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(LIMIT_STORAGE_KEY, limit === 'all' ? 'all' : String(Math.floor(limit)));
+    const value = limit === 'all' ? 'all' : String(Math.floor(limit));
+    localStorage.setItem(LIMIT_STORAGE_KEY, value);
+    if (isPrivateApp) void withStore('meta', 'readwrite', (s) => s.put(value, LIMIT_STORAGE_KEY)).catch(() => {});
   } catch {
     /* private mode / quota */
   }
@@ -93,10 +95,13 @@ interface SealedBlob {
   ct: string;
 }
 
+/** In place of a key: the app's database is encrypted as a whole. */
+const IN_APP = 'app';
+
 interface CryptoRow {
   id: 'device';
   userId: number;
-  key: CryptoKey;
+  key: CryptoKey | typeof IN_APP;
 }
 
 interface CacheStats {
@@ -126,7 +131,7 @@ export interface OfflineStatus {
 type StatusListener = (s: OfflineStatus) => void;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
-let deviceKey: CryptoKey | null = null;
+let deviceKey: CryptoRow['key'] | null = null;
 let boundUserId: number | null = null;
 let fromCache = false;
 const listeners = new Set<StatusListener>();
@@ -195,7 +200,23 @@ function idbReq<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
+/** The same as an IndexedDB store, but in the database of the desktop app. */
+const appStep = async (steps: object[]) => api.post<unknown[]>('/desktop/cache', steps);
+const appStore = (store: StoreName) => {
+  const one = async (step: object) => (await appStep([{ store, ...step }]))[0] ?? undefined;
+  return {
+    get: (key: string) => one({ op: 'get', key }),
+    put: (value: unknown, key: string) => one({ op: 'put', key, value }),
+    delete: (key: string) => one({ op: 'delete', key }),
+    clear: () => one({ op: 'clear' }),
+    count: () => one({ op: 'count' }),
+    getAll: (r?: IDBKeyRange) => one({ op: 'values', from: r?.lower, to: r?.upper }),
+    getAllKeys: (r?: IDBKeyRange) => one({ op: 'keys', from: r?.lower, to: r?.upper }),
+  } as unknown as IDBObjectStore;
+};
+
 async function withStore<T>(store: StoreName, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | Promise<T>): Promise<T> {
+  if (isPrivateApp) return (await fn(appStore(store))) as T;
   const db = await openDb();
   const tx = db.transaction(store, mode);
   const s = tx.objectStore(store);
@@ -223,7 +244,8 @@ function fromB64(s: string): Uint8Array {
   return out;
 }
 
-async function generateKey(): Promise<CryptoKey> {
+async function generateKey(): Promise<CryptoRow['key']> {
+  if (isPrivateApp) return IN_APP;
   return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 
@@ -232,6 +254,10 @@ export async function ensureOfflineUser(userId: number): Promise<void> {
   if (boundUserId === userId && deviceKey) return;
   const row = await withStore<CryptoRow | undefined>('crypto', 'readonly', (s) => s.get('device'));
   if (row && row.userId === userId && row.key) {
+    if (isPrivateApp) {
+      const limit = await withStore<string | undefined>('meta', 'readonly', (s) => s.get(LIMIT_STORAGE_KEY));
+      if (limit) localStorage.setItem(LIMIT_STORAGE_KEY, limit);
+    }
     deviceKey = row.key;
     boundUserId = userId;
     return;
@@ -246,7 +272,7 @@ export async function ensureOfflineUser(userId: number): Promise<void> {
   boundUserId = userId;
 }
 
-async function getKey(): Promise<CryptoKey> {
+async function getKey(): Promise<CryptoRow['key']> {
   if (deviceKey) return deviceKey;
   const row = await withStore<CryptoRow | undefined>('crypto', 'readonly', (s) => s.get('device'));
   if (!row?.key) throw new Error('offline cache not initialized');
@@ -261,6 +287,7 @@ function asBufferSource(u8: Uint8Array): BufferSource {
 
 async function seal(value: unknown): Promise<SealedBlob> {
   const key = await getKey();
+  if (key === IN_APP) return { iv: IN_APP, ct: JSON.stringify(value) };
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plain = new TextEncoder().encode(JSON.stringify(value));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: asBufferSource(iv) }, key, asBufferSource(plain));
@@ -271,6 +298,7 @@ async function openSealed<T>(blob: SealedBlob | undefined | null): Promise<T | n
   if (!blob?.iv || !blob?.ct) return null;
   try {
     const key = await getKey();
+    if (key === IN_APP) return JSON.parse(blob.ct) as T;
     const iv = fromB64(blob.iv);
     const ct = fromB64(blob.ct);
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: asBufferSource(iv) }, key, asBufferSource(ct));
@@ -409,10 +437,13 @@ export async function getListPage(
 }
 
 export async function putDetail(accountId: number, folder: string, detail: Detail): Promise<void> {
-  // decrypted here, so it does not stay on the device
-  if (detail.smime?.encrypted) return;
   try {
     const key = `${accountId}|${folder}|${detail.uid}`;
+    if (detail.smime?.encrypted) {
+      // decrypted here, so it does not stay on the device; only that there is nothing to download
+      await withStore('details', 'readwrite', (s) => s.put({ iv: '', ct: '' } satisfies SealedBlob, key));
+      return;
+    }
     const sealed = await seal(detail);
     await withStore('details', 'readwrite', (s) => s.put(sealed, key));
     await bumpStats('details');
@@ -503,31 +534,13 @@ export async function getStats(): Promise<CacheStats | null> {
 
 /** Accurate counts for Settings (scans key counts). */
 export async function countCached(): Promise<{ details: number; lists: number; folders: number }> {
-  const db = await openDb();
-  const count = (name: StoreName) =>
-    new Promise<number>((resolve, reject) => {
-      const tx = db.transaction(name, 'readonly');
-      const req = tx.objectStore(name).count();
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
+  const count = (name: StoreName) => withStore<number>(name, 'readonly', (s) => s.count());
   const [details, lists, folders] = await Promise.all([count('details'), count('lists'), count('folders')]);
   return { details, lists, folders };
 }
 
 async function clearOfflineStores(): Promise<void> {
-  const db = await openDb();
-  await Promise.all(
-    (['folders', 'lists', 'details', 'meta', 'outbox'] as StoreName[]).map(
-      (name) =>
-        new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(name, 'readwrite');
-          tx.objectStore(name).clear();
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        }),
-    ),
-  );
+  await Promise.all((['folders', 'lists', 'details', 'meta', 'outbox'] as StoreName[]).map((name) => withStore(name, 'readwrite', (s) => s.clear())));
 }
 
 /** Queue a send or draft while offline; flushed on reconnect. */
@@ -642,6 +655,12 @@ export async function loadNotes<T>(): Promise<{ notes: T[]; state: { seq: number
 export async function storeNotes(list: [string, unknown][], state?: unknown): Promise<void> {
   const sealed = await Promise.all(list.map(async ([k, v]) => [k, v === null ? null : await seal(v)] as const));
   const head = state === undefined ? null : await seal(state);
+  if (isPrivateApp) {
+    const steps = sealed.map(([k, value]) => (value ? { op: 'put', store: 'meta', key: NOTE + k, value } : { op: 'delete', store: 'meta', key: NOTE + k }));
+    if (head) steps.push({ op: 'put', store: 'meta', key: NOTES_STATE, value: head });
+    if (steps.length) await appStep(steps);
+    return;
+  }
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction('meta', 'readwrite');
@@ -659,6 +678,11 @@ export async function clearOffline(): Promise<void> {
   deviceKey = null;
   boundUserId = null;
   markServingCache(false);
+  if (isPrivateApp) {
+    await clearOfflineStores();
+    await withStore('crypto', 'readwrite', (s) => s.clear());
+    return;
+  }
   if (dbPromise) {
     try {
       const db = await dbPromise;
@@ -745,13 +769,16 @@ export async function prefetchInbox(
   const cap = normalized.pages != null ? pages * PAGE_SIZE : messageCap(limit);
   const progressCb = normalized.onProgress;
 
+  let first = false;
   const report = (p: PrefetchProgress) => {
-    setSyncActivity({ accountId, ...p });
+    // looking for new mail is not worth mentioning
+    if (first || (p.phase === 'bodies' && p.total > 0)) setSyncActivity({ accountId, ...p });
     progressCb?.(p);
   };
   try {
     if (!networkUp()) return { messages: 0, bodies: 0 };
     await getKey();
+    first = !(await getFolders(accountId));
     let folderPath = 'INBOX';
     report({ phase: 'lists', done: 0, total: Number.isFinite(cap) ? Math.ceil(cap / PAGE_SIZE) : pages });
     try {
@@ -789,15 +816,18 @@ export async function prefetchInbox(
     }
 
     // count finished downloads (3 run in parallel, so the start index would jump around)
-    let bodies = 0;
+    const mine = `${accountId}|${folderPath}|`;
+    const saved = new Set((await withStore<IDBValidKey[]>('details', 'readonly', (s) => s.getAllKeys(IDBKeyRange.bound(mine, `${mine}\uffff`)))) as string[]);
+    const missing = uids.filter((uid) => !saved.has(mine + uid));
+    let bodies = uids.length - missing.length;
     let finished = 0;
     let stopBodies = false;
-    report({ phase: 'bodies', done: 0, total: uids.length });
-    await poolMap(uids, 3, async (uid) => {
+    report({ phase: 'bodies', done: 0, total: missing.length });
+    await poolMap(missing, 3, async (uid) => {
       if (stopBodies || !networkUp()) {
         stopBodies = true;
         finished += 1;
-        report({ phase: 'bodies', done: finished, total: uids.length });
+        report({ phase: 'bodies', done: finished, total: missing.length });
         return;
       }
       try {
@@ -809,7 +839,7 @@ export async function prefetchInbox(
         /* skip single failures */
       }
       finished += 1;
-      report({ phase: 'bodies', done: finished, total: uids.length });
+      report({ phase: 'bodies', done: finished, total: missing.length });
     });
 
     // only mark success when we finished online: an interrupted run should retry later

@@ -2,6 +2,7 @@
 //!
 //! Copyright (C) 2026 the PeltyMail contributors. Licensed under the GNU AGPL v3.
 
+mod ai;
 mod auth;
 mod automation;
 mod branding;
@@ -180,7 +181,14 @@ async fn boot(cfg: Config, desktop: Option<desktop::Native>) -> Result<AppState>
         remote::load(&state).await;
     }
     state.idle.start_all(&state).await;
+    #[cfg(debug_assertions)]
+    if state.cfg.data_dir.join(desktop::COPIED).exists() {
+        // the app this was copied from sends them
+        <entities::Outbox as sea_orm::EntityTrait>::delete_many().exec(&state.db).await?;
+        std::fs::remove_file(state.cfg.data_dir.join(desktop::COPIED))?;
+    }
     outbox::spawn_scheduler(state.clone());
+    ai::index::spawn(state.clone());
     if state.desktop.is_none() {
         updater::spawn(state.clone());
     }

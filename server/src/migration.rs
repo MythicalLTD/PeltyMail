@@ -26,7 +26,106 @@ impl MigratorTrait for Migrator {
             Box::new(M0018Followups),
             Box::new(M0019SmimeCerts),
             Box::new(M0020Notes),
+            Box::new(M0021Assistant),
+            Box::new(M0022DeviceCache),
         ]
+    }
+}
+
+/// What the page of the desktop app keeps for reading offline while there is a PIN.
+struct M0022DeviceCache;
+
+impl MigrationName for M0022DeviceCache {
+    fn name(&self) -> &str {
+        "m0022_device_cache"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0022DeviceCache {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let c = |n: &str| ColumnDef::new(Alias::new(n));
+        m.create_table(
+            Table::create()
+                .table(Alias::new("device_cache"))
+                .col(c("place").string().not_null())
+                .col(c("store").string().not_null())
+                .col(c("key").string().not_null())
+                .col(c("value").text().not_null())
+                .primary_key(Index::create().col(Alias::new("place")).col(Alias::new("store")).col(Alias::new("key")))
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("device_cache")).to_owned()).await
+    }
+}
+
+/// The assistant: its chats, saved summaries, and vectors for search by meaning.
+struct M0021Assistant;
+
+impl MigrationName for M0021Assistant {
+    fn name(&self) -> &str {
+        "m0021_assistant"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0021Assistant {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        table(
+            m,
+            "ai_chats",
+            vec![
+                c("title").text().not_null().to_owned(),
+                c("data").text().not_null().to_owned(),
+                c("updated_at").big_integer().not_null().to_owned(),
+            ],
+        )
+        .await?;
+        table(
+            m,
+            "ai_summaries",
+            vec![
+                c("hash").string().not_null().to_owned(),
+                c("text").text().not_null().to_owned(),
+                c("created_at").big_integer().not_null().to_owned(),
+            ],
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table(Alias::new("ai_vectors"))
+                .col(c("index_id").integer().not_null().primary_key())
+                .col(c("account_id").integer().not_null())
+                .col(c("model").string().not_null())
+                .col(c("data").blob().not_null())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("ai_vectors"), Alias::new("index_id"))
+                        .to(Alias::new("message_index"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("idx_ai_vectors_account")
+                .table(Alias::new("ai_vectors"))
+                .col(Alias::new("account_id"))
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for t in ["ai_vectors", "ai_summaries", "ai_chats"] {
+            m.drop_table(Table::drop().table(Alias::new(t)).to_owned()).await?;
+        }
+        Ok(())
     }
 }
 

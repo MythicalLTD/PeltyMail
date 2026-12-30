@@ -69,7 +69,8 @@ import { useAppName } from '../lib/brand';
 import { AppearancePage } from './Appearance';
 import { useRules, useTemplates, useWebhooks } from '../hooks/automation';
 import { ApiKeysPage, DataPage, RulesPage, TemplatesPage, WebhooksPage } from './Automation';
-import { SuiteAiPage, SuiteEncryptionPage, SuiteLabelsPage, SuiteVacationPage } from './SuiteSettings';
+import { AiSettingsPage } from './AiSettings';
+import { SuiteEncryptionPage, SuiteLabelsPage, SuiteVacationPage } from './SuiteSettings';
 
 interface NavItem {
   /** URL segment after /settings ('' = General) */
@@ -90,7 +91,7 @@ const NAV: NavItem[] = [
   { key: 'computer', title: 'This computer', tint: '#0a84ff', icon: IconDeviceDesktop, group: 'You', terms: 'pin lock startup login autostart background tray sound desktop' },
   { key: 'security', title: 'Security', tint: '#30d158', icon: IconFingerprint, group: 'You', terms: 'security login sign in 2fa totp passkey session device' },
   { key: 'encryption', title: 'Encryption', tint: '#64d2ff', icon: IconLock, group: 'You', terms: 'pgp openpgp smime s/mime certificate sign encrypt key' },
-  { key: 'ai', title: 'AI assist', tint: '#bf5af2', icon: IconRobot, group: 'You', terms: 'ai summarize reply' },
+  { key: 'ai', title: 'Assistant & spelling', tint: '#bf5af2', icon: IconRobot, group: 'You', terms: 'ai assistant chat summarize summary write reply spelling spell check dictionary language openai anthropic claude ollama key model' },
   { key: 'accounts', title: 'Accounts', tint: '#0a84ff', icon: IconInbox, group: 'Mail', terms: 'mailbox imap gmail connect' },
   { key: 'identities', title: 'Addresses', tint: '#32ade6', icon: IconAt, group: 'Mail', terms: 'identities alias catch-all signature' },
   { key: 'vacation', title: 'Vacation', tint: '#ff9f0a', icon: IconBeach, group: 'Mail', terms: 'out of office auto reply' },
@@ -1356,7 +1357,7 @@ export function SettingsPage() {
     case 'encryption':
       return <SuiteEncryptionPage Page={Page} />;
     case 'ai':
-      return <SuiteAiPage Page={Page} />;
+      return <AiSettingsPage Page={Page} />;
     case 'vacation':
       return <SuiteVacationPage Page={Page} />;
     case 'labels':

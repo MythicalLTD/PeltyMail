@@ -89,12 +89,102 @@ importers:
       dayjs:
         specifier: ^1.11.23
         version: 1.11.23
+      dictionary-bg:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-ca:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-cs:
+        specifier: ^4.0.0
+        version: 4.0.0
+      dictionary-da:
+        specifier: ^6.0.0
+        version: 6.0.0
+      dictionary-de:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-de-at:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-el:
+        specifier: ^4.0.0
+        version: 4.0.0
+      dictionary-en:
+        specifier: ^4.0.0
+        version: 4.0.0
+      dictionary-en-gb:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-es:
+        specifier: ^4.0.0
+        version: 4.0.0
+      dictionary-et:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-fr:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-hr:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-hu:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-it:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-lt:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-lv:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-nb:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-nl:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-pl:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-pt:
+        specifier: ^4.0.0
+        version: 4.0.0
+      dictionary-pt-pt:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-ro:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-ru:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-sk:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-sl:
+        specifier: ^3.0.0
+        version: 3.0.0
+      dictionary-sv:
+        specifier: ^4.0.0
+        version: 4.0.0
+      dictionary-tr:
+        specifier: ^2.0.0
+        version: 2.0.0
+      dictionary-uk:
+        specifier: ^4.0.0
+        version: 4.0.0
       dompurify:
         specifier: ^3.5.2
         version: 3.5.2
       highlight.js:
         specifier: ^11.13.0
         version: 11.13.0
+      hunspell-wasm:
+        specifier: ^0.3.0
+        version: 0.3.0
       katex:
         specifier: ^0.19.5
         version: 0.19.5
@@ -1068,6 +1158,93 @@ packages:
   detect-node-es@1.1.0:
     resolution: {integrity: sha512-ypdmJU/TbBby2Dxibuv7ZLW3Bs1QEmM7nHjEANfohJLvE0XVujisn1qPJcZxg+qDucsr+bP6fLD1rPS3AhJ7EQ==}
 
+  dictionary-bg@2.0.0:
+    resolution: {integrity: sha512-70UDaLQbCThnaA1w14bmh8d6icEKyz2H6ud8edsa8GPVGD6tQ/vWu2JgrWG6EnbYDWvExGu+rQf3S1Z2BEngtQ==}
+
+  dictionary-ca@3.0.0:
+    resolution: {integrity: sha512-h+crBYqX/X7cEU3cFAEgwIojOZTAw1wW4ybYN5Aum9f1oZ+8ULO/GGglLs8m8UBBGtSVLyoYf0CdvX8WKt8VDg==}
+
+  dictionary-cs@4.0.0:
+    resolution: {integrity: sha512-foYC1H71sxEx2QwppL4liEFAD+O5wlyJeZkTFqwz7ux85dI8kQFc8sDmWeObPEXsTtksiuwv+OOdfS2mFY1YVA==}
+
+  dictionary-da@6.0.0:
+    resolution: {integrity: sha512-gn0IPPVzFljxOOewzLPIEFQKdsPrtgGHEGCWjJeZArl7tZJpGwjXdbvOpteq1GK6YBl66Ljn91EtuGMlV7+itA==}
+
+  dictionary-de-at@3.0.0:
+    resolution: {integrity: sha512-mCxRL8jOHITEuyN0BmvhlmSmHSpt37wFO0i78lS60IeBUiM901ERLUNWeF2ZS/+H4UvqiVLcLVN6zmOGKoPz2w==}
+
+  dictionary-de@3.0.0:
+    resolution: {integrity: sha512-0Xbq+YpWTscAL1e18aPPaqfG4goC2o9T595L/54v2OvOPC0/TJFFlclYanxuUoK73wutM5f9EgSuWGkvQXlOXw==}
+
+  dictionary-el@4.0.0:
+    resolution: {integrity: sha512-m8dWp+AIeGnUGBOBH7gx9YeQunMYdoKXKFvdSqzKPuJjz2Tb/pdW7oxG8lIKtASLHTCsf7RZoiuQbVRHJsSNCw==}
+
+  dictionary-en-gb@3.0.0:
+    resolution: {integrity: sha512-gU/dwC9xGYPh/0CCcmGNXO8OwSgOySAqevcSXxADCsgUD+tr6OJ52u7XaC7No7dNssvdUSfVjkzcqLrRZq3kPA==}
+
+  dictionary-en@4.0.0:
+    resolution: {integrity: sha512-3NHnE1uq33ZE/CIwaZ6gqxa4BnglHnxeAcTM0GJ7cmtRGcvX9InMK/IqLtYcUMFCUpUNgybH+DzkqdgAo3F1zg==}
+
+  dictionary-es@4.0.0:
+    resolution: {integrity: sha512-8J3IYdaHYmkojxqhB+DneQpek6N/s3MwbVk3bPNGQSTBT5kxJtmbuiT0LSDP0Al6K9Vevo1sjspG8AGP9Yvxiw==}
+
+  dictionary-et@2.0.0:
+    resolution: {integrity: sha512-MxyW1AvySPuXTrKikX9gXGj4R039kYd33xuJw4Pk5TllKitfZYp+rSiOVYI9azDW5foAXBYclPdkVglA5iNKQw==}
+
+  dictionary-fr@3.0.0:
+    resolution: {integrity: sha512-fhDRX1cRyHPA69GJg8R4XgNYgSQvbNHj3kr5UqvEG1OS5pJqH6P3GbO7wpTCwvr5KMQ0NxGIsXps9P5NyXRVEg==}
+
+  dictionary-hr@2.0.0:
+    resolution: {integrity: sha512-kQoiUkcZAbubqpLSh54cpMWJ8hWJI7UObCwrCzTbrulxdFseSmANPYnxH9CJ/Rz/WhMkNP6JW+Di/BnEN+LKGw==}
+
+  dictionary-hu@3.0.0:
+    resolution: {integrity: sha512-yTOarR7/KU/E1VbqzCru8hX0TMtQGWo6JF5CBBBbsqodzBhPxO+rHrmRSrXUMlcsPieqm3wWQtXuO/3OjQ95gw==}
+
+  dictionary-it@2.0.0:
+    resolution: {integrity: sha512-klTygBjKRYKEeDmqLfDpI9eDCj334TQhbq2zExKREV4CMPiUsnXnO/0CGMTiRTRL+Wk+qXd0fKfEZbgw+gnjHw==}
+
+  dictionary-lt@2.0.0:
+    resolution: {integrity: sha512-NPuz8zyQn92yX1tc/W7yADmHuTpPQ6rNY+LWiWyWFJvqV6jQgg/Ag7jsY9LfVFIiv2uQ/LgrIHC5/XlhHcgs4Q==}
+
+  dictionary-lv@2.0.0:
+    resolution: {integrity: sha512-jtPBAmcXELIj6br9Tmi8CwNgiE8AKn7BrhdQo7i+9kqkWJYKwDHTthVBe5FsvafRCWL7LAt2l70f4BLEJfkHBw==}
+
+  dictionary-nb@3.0.0:
+    resolution: {integrity: sha512-YemD394r1z5BrC1HUsV7iF6zLIalFBbcDfMCn4OV+KP3fRqC5VBLuohGBGmKnCmwwXSJmhOjmzaQY2cbK61iFw==}
+
+  dictionary-nl@2.0.0:
+    resolution: {integrity: sha512-BJRu3jT52mEjDunbpC9Y1UiQJy22VUuA/N6s2Oc5KuN+hHS3MDCoTQiyjifePd2rlHtZSy0fGZaB0qXiCGh7Vw==}
+
+  dictionary-pl@2.0.0:
+    resolution: {integrity: sha512-jg1j4DM12i6oyp34Re5UeVYZAh2u4Y0Qi8zUfLVQjRmUQA8PsHO41ShoZLDwcQm7mWfeTeZjDPLv9wygPdqj3Q==}
+
+  dictionary-pt-pt@2.0.0:
+    resolution: {integrity: sha512-N44fxg2uDhF71Ql20zpe6BpdMlVkOT7oyjltuOhRwb2mx2SX3CJ/lqUE6+/HKZdqaxggqNbM/qv02a+Sa1XQiA==}
+
+  dictionary-pt@4.0.0:
+    resolution: {integrity: sha512-ryJRhAtsaunBWw9grYXmVFftfab8+BCQ5wwh7fUzWO0oYEeMuR1lW2ubu1AHdvxOL32XP+u5wW/XhbFuoFuq8Q==}
+
+  dictionary-ro@3.0.0:
+    resolution: {integrity: sha512-kcR0BSFq16g1jCKpn15jpyio3ztMMS+O3PK4TE8ird8XjBgSAr2RRH0VoLG4uzMG1CFQNix/cHLne1wBu3CcTg==}
+
+  dictionary-ru@3.0.0:
+    resolution: {integrity: sha512-tigem0CDnNpxEciW6ktwVH3wWB4FYpuvpwA6IR6UlF7bVu2kez6vOejVNyZgBX1TJIjuYTCTuLxzg/YOls2mRQ==}
+
+  dictionary-sk@2.0.0:
+    resolution: {integrity: sha512-rC+CQwuwURS7Cd2MWa5KXoFTdfZ7bAzgaCUM/4nGZxe1ySDksoYppGzX1vcYObqTCiQwKmsP4GwwGk+Ygsrzkg==}
+
+  dictionary-sl@3.0.0:
+    resolution: {integrity: sha512-+i2WB6ZFOiejKS0XCo24OMG2aM2mqZfEX7zF98H1lFhllxb+EyQvFgQo92nCEA0gwRpfyVWRyQPMJBVIZU10iw==}
+
+  dictionary-sv@4.0.0:
+    resolution: {integrity: sha512-GJM7IHfEHmSUecp9EbwX5efQe6CVdytFy5vDIJTT4dEDtwuEMyJGs7nqGuuK44Dtic36p4f0duWW5WogK9yzBw==}
+
+  dictionary-tr@2.0.0:
+    resolution: {integrity: sha512-Du0PHWIqAlNheOUEDgGea0lmEV4L/T57EvG4231IUeSWySSDZ8wj5TKo2Vlkx7j9RVD07XqZQLDCtOZvhll6xA==}
+
+  dictionary-uk@4.0.0:
+    resolution: {integrity: sha512-AgeLt1iIi3lvUQ8DpEvqhikPvnwF+ffYLdjP0lrh+iOhCwTMhmDRvczyPqIksmHAWxRkFfgDcn7Qw/23GJ/GvA==}
+
   dijkstrajs@1.0.3:
     resolution: {integrity: sha512-qiSlmBq9+BCdCA/L46dw8Uy93mloxsPSbwnm5yrKn2vMPiy8KyAskTF6zuV/j5BMsmOGZDPs7KjU+mjb670kfA==}
 
@@ -1119,6 +1296,9 @@ packages:
   highlight.js@11.13.0:
     resolution: {integrity: sha512-eyn4tCkC3kKevzvqd8cCxa2q32BRvWj9unB3+4X+2O1JYYuet+bOcKi5eSmnj/T4efffovvinVoYZa0qO/PgQw==}
     engines: {node: '>=20.0.0'}
+
+  hunspell-wasm@0.3.0:
+    resolution: {integrity: sha512-D7/QLaeekJYYlE37D7KBq5v38vL4tQutTFIUBOUGBl0g9la8OUgfSd8+XbwNPV5uYMHS13umXR9MtdAxStpHJg==}
 
   is-fullwidth-code-point@3.0.0:
     resolution: {integrity: sha512-zymm5+u+sCsSWyD9qNaejV3DFvhCKclKdizYaJUuHA83RLjb7nSuGnddCHGv0hk+KY7BMAlsWeK4Ueg6EV6XQg==}
@@ -2385,6 +2565,64 @@ snapshots:
 
   detect-node-es@1.1.0: {}
 
+  dictionary-bg@2.0.0: {}
+
+  dictionary-ca@3.0.0: {}
+
+  dictionary-cs@4.0.0: {}
+
+  dictionary-da@6.0.0: {}
+
+  dictionary-de-at@3.0.0: {}
+
+  dictionary-de@3.0.0: {}
+
+  dictionary-el@4.0.0: {}
+
+  dictionary-en-gb@3.0.0: {}
+
+  dictionary-en@4.0.0: {}
+
+  dictionary-es@4.0.0: {}
+
+  dictionary-et@2.0.0: {}
+
+  dictionary-fr@3.0.0: {}
+
+  dictionary-hr@2.0.0: {}
+
+  dictionary-hu@3.0.0: {}
+
+  dictionary-it@2.0.0: {}
+
+  dictionary-lt@2.0.0: {}
+
+  dictionary-lv@2.0.0: {}
+
+  dictionary-nb@3.0.0: {}
+
+  dictionary-nl@2.0.0: {}
+
+  dictionary-pl@2.0.0: {}
+
+  dictionary-pt-pt@2.0.0: {}
+
+  dictionary-pt@4.0.0: {}
+
+  dictionary-ro@3.0.0: {}
+
+  dictionary-ru@3.0.0: {}
+
+  dictionary-sk@2.0.0: {}
+
+  dictionary-sl@3.0.0: {}
+
+  dictionary-sv@4.0.0: {}
+
+  dictionary-tr@2.0.0: {}
+
+  dictionary-uk@4.0.0: {}
+
   dijkstrajs@1.0.3: {}
 
   dom-helpers@5.2.1:
@@ -2421,6 +2659,8 @@ snapshots:
   get-nonce@1.0.1: {}
 
   highlight.js@11.13.0: {}
+
+  hunspell-wasm@0.3.0: {}
 
   is-fullwidth-code-point@3.0.0: {}
 

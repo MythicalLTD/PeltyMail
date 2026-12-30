@@ -17,6 +17,9 @@ import { mailMerge } from '../lib/suiteExtras';
 import { cleanPaste, insertPictures, mailExtensions, mailHtml, pastedFiles, signatureBlock, speaksOfAttachment, withoutSignature } from '../lib/richText';
 import { FormatMenu, PictureButton, SignatureField, SignatureView, TableTools } from './RichText';
 import { useSmimeCerts } from './Smime';
+import { useSpelling } from './SpellMenu';
+import { WriteMenu } from './ai/WriteMenu';
+import { Spelling } from '../lib/spell/extension';
 import { ListRow, Sheet, SuccessCheck, IdentityMark } from './ui';
 
 import { useLocalDirectory } from './OabSync';
@@ -129,7 +132,7 @@ const daysLabel = (d: number) => (d === 1 ? 'a day' : d % 7 === 0 ? (d === 7 ? '
 function htmlFromText(t: string) {
   return t
     .split('\n')
-    .map((l) => `<p>${escapeHtml(l) || '<br>'}</p>`)
+    .map((l) => `<p>${escapeHtml(l)}</p>`)
     .join('');
 }
 
@@ -271,7 +274,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     if (opts.mode === 'draft')
       return { to: m.to.map(addrFull), cc: m.cc.map(addrFull), bcc: m.bcc.map(addrFull), subject: m.subject, html: m.html || htmlFromText(m.text || '') };
     const replyTarget = (m.reply_to.length ? m.reply_to : m.from ? [m.from] : []).map(addrFull);
-    if (opts.mode === 'reply') return { to: replyTarget, cc: [], bcc: [], subject: prefixed(m.subject, 'Re'), html: (opts.bodyText ? htmlFromText(opts.bodyText) : '') + quoteBlock(m, tidy) };
+    if (opts.mode === 'reply') return { to: opts.to ?? replyTarget, cc: opts.cc ?? [], bcc: [], subject: opts.subject || prefixed(m.subject, 'Re'), html: (opts.bodyText ? htmlFromText(opts.bodyText) : '') + quoteBlock(m, tidy) };
     if (opts.mode === 'replyAll') {
       const others = [...m.to, ...m.cc].filter((a) => !ownAddresses.has(a.address.toLowerCase())).map(addrFull);
       return { to: replyTarget, cc: others.filter((o) => !replyTarget.includes(o)), bcc: [], subject: prefixed(m.subject, 'Re'), html: quoteBlock(m, tidy) };
@@ -351,6 +354,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
 
   // the newest version of the function: the editor keeps the first one it gets
   const takeFiles = useRef<(files: File[], pos?: number) => void>(() => {});
+  const { checker, pick: pickMistake, again: checkSpelling, menu: spellMenu } = useSpelling();
   const editor = useEditor({
     editorProps: {
       scrollThreshold: clear.current,
@@ -369,12 +373,14 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
         return true;
       },
     },
-    extensions: mailExtensions('Write your message…'),
+    extensions: [...mailExtensions('Write your message…'), Spelling.configure({ checker: () => checker.current, onPick: (x) => pickMistake.current(x) })],
     content: initial.html,
     shouldRerenderOnTransaction: true,
     autofocus: opts.mode === 'new' ? false : 'start',
     onUpdate: () => setEdits((e) => e + 1),
   });
+
+  checkSpelling(editor);
 
   // forward or go on with a draft: bring the attachments along
   const [fetching, setFetching] = useState(() => (opts.mode === 'forward' || opts.mode === 'draft') && !!opts.accountId && !!m?.attachments.some((x) => !x.inline));
@@ -733,6 +739,9 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   };
   const [templatesOpen, setTemplatesOpen] = useState(false);
 
+  const answered = m && (opts.mode === 'reply' || opts.mode === 'replyAll') ? (m.text ?? (m.html ? htmlToText(m.html) : '')) : undefined;
+  const writeMenu = (size: number) => <WriteMenu editor={editor} subject={subject} context={answered} secret={encrypt || wasSecret || /BEGIN PGP MESSAGE/.test(answered ?? '')} size={size} />;
+
   /** Phone: one row above the keyboard, everything rare behind "…". */
   const phoneBar = (
     <div className="pm-compose-bar">
@@ -749,6 +758,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
       <RichTextEditor.BulletList />
       <RichTextEditor.Link />
       <FormatMenu editor={editor} size={21} />
+      {writeMenu(21)}
       <Menu position="top-end" width={250}>
         <Menu.Target>
           <button type="button" className="pm-compose-icon" aria-label="More options">
@@ -905,6 +915,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
             onClick={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}
           >
             <RichTextEditor.Content />
+            {spellMenu}
 
             {identity && <SignatureEditor key={identity.id} identity={identity} />}
 
@@ -942,6 +953,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
 
               <div className="pm-compose-tools">
                 <FormatMenu editor={editor} />
+                {writeMenu(18)}
                 <PictureButton onFiles={(f) => void addPictures(f)} />
                 <FileButton onChange={(f) => f && addFiles(f)} multiple>
                   {(props) => (

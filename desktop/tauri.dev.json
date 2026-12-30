@@ -1,0 +1,9 @@
+{
+  "productName": "PeltyMail Dev",
+  "identifier": "org.mythicalsystems.peltymail.dev",
+  "build": {
+    "beforeDevCommand": { "script": "pnpm dev --host 127.0.0.1 --port 5174 --strictPort", "cwd": "../web" },
+    "additionalWatchFolders": ["../server/src"]
+  },
+  "bundle": { "resources": null }
+}

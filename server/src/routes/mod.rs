@@ -41,7 +41,7 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-use crate::state::AppState;
+use crate::{ai::routes as ai, state::AppState};
 
 /// Cheap liveness: process is up (used by orchestrators that only need a TCP/HTTP poke).
 async fn health() -> Json<Value> {
@@ -316,9 +316,14 @@ pub fn router(state: AppState) -> Router {
         .route("/smime/trust", post(smime::trust))
         .route("/pgp/keys/lookup", get(suite::lookup_pgp_key))
         .route("/pgp/keys/{id}", delete(suite::delete_pgp_key))
-        .route("/ai/settings", get(suite::get_ai_settings))
-        .route("/ai/opt-in", put(suite::put_ai_opt_in))
-        .route("/ai/complete", post(suite::ai_complete))
+        .route("/ai/settings", get(ai::settings).put(ai::put_settings))
+        .route("/ai/models", post(ai::models))
+        .route("/ai/test", post(ai::test))
+        .route("/ai/complete", post(ai::complete))
+        .route("/ai/summary", post(ai::summary))
+        .route("/ai/chats", get(ai::chats).post(ai::start).delete(ai::delete_chats))
+        .route("/ai/chats/{id}", get(ai::chat).post(ai::send).delete(ai::delete_chat))
+        .route("/ai/chats/{id}/decide", post(ai::decide))
         .route("/shared-mailboxes", get(suite::list_my_shared))
         .route(
             "/accounts/{id}/messages/{uid}/assignment",
@@ -335,7 +340,7 @@ pub fn router(state: AppState) -> Router {
             "/admin/settings",
             get(admin::get_settings).put(admin::put_settings),
         )
-        .route("/admin/ai", put(suite::put_ai_settings))
+        .route("/admin/ai", put(ai::put_server))
         .route(
             "/admin/shared-mailboxes",
             get(suite::list_shared_admin).post(suite::create_shared),

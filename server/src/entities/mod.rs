@@ -1014,7 +1014,94 @@ pub mod memo {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod ai_chat {
+    use sea_orm::entity::prelude::*;
+
+    /// Title and data (see `ai::chat::Data`) are sealed.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "ai_chats")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        #[sea_orm(column_type = "Text")]
+        pub title: String,
+        #[sea_orm(column_type = "Text")]
+        pub data: String,
+        pub updated_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod device_cache {
+    use sea_orm::entity::prelude::*;
+
+    /// Only used by the desktop app, whose whole database is encrypted.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "device_cache")]
+    pub struct Model {
+        /// Address of the connected server, "" for the mailboxes on this computer.
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub place: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub store: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub key: String,
+        #[sea_orm(column_type = "Text")]
+        pub value: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod ai_summary {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "ai_summaries")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        /// Of what was summarized, by which model and for whose wishes.
+        pub hash: String,
+        /// Sealed.
+        #[sea_orm(column_type = "Text")]
+        pub text: String,
+        pub created_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod ai_vector {
+    use sea_orm::entity::prelude::*;
+
+    /// What a mail is about, as numbers. Goes away together with its row in `message_index`.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "ai_vectors")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub index_id: i32,
+        pub account_id: i32,
+        pub model: String,
+        /// Sealed, one signed byte per dimension.
+        pub data: Vec<u8>,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub use account::Entity as Account;
+pub use ai_chat::Entity as AiChat;
+pub use ai_summary::Entity as AiSummary;
+pub use device_cache::Entity as DeviceCache;
+pub use ai_vector::Entity as AiVector;
 pub use api_key::Entity as ApiKey;
 pub use calendar::Entity as Calendar;
 pub use contact::Entity as Contact;

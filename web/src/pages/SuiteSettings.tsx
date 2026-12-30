@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Box, Button, PasswordInput, Select, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
+import { Button, Select, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
@@ -72,88 +72,6 @@ export function SuiteEncryptionPage({ Page }: { Page: PageComp }) {
         Compose can encrypt when a recipient pubkey is known. Encrypted bodies show a Decrypt action in the reader.
       </Text>
       {void qc}
-    </Page>
-  );
-}
-
-export function SuiteAiPage({ Page }: { Page: PageComp }) {
-  const { data: me } = useMe();
-  const { data: settings, refetch } = useQuery({
-    queryKey: ['ai-settings'],
-    queryFn: () =>
-      api.get<{
-        enabled: boolean;
-        provider: string;
-        model: string;
-        base_url?: string | null;
-        has_key: boolean;
-        user_opt_in: boolean;
-        can_admin: boolean;
-      }>('/ai/settings'),
-  });
-  const [admin, setAdmin] = useState({ enabled: false, provider: 'openai', model: 'gpt-4o-mini', base_url: '', api_key: '' });
-
-  useEffect(() => {
-    if (!settings) return;
-    setAdmin((a) => ({
-      ...a,
-      enabled: settings.enabled,
-      provider: settings.provider,
-      model: settings.model,
-      base_url: settings.base_url || '',
-    }));
-  }, [settings]);
-
-  return (
-    <Page title="AI assist">
-      <RowGroup title="Your preference" footer="Bodies are only sent to the configured provider when you turn this on.">
-        <Box className="pm-settings-switch">
-          <Switch
-            size="md"
-            label="Allow AI assist on this account"
-            checked={!!settings?.user_opt_in}
-            onChange={async (e) => {
-              await api.put('/ai/opt-in', { enabled: e.currentTarget.checked });
-              refetch();
-            }}
-          />
-        </Box>
-      </RowGroup>
-      {settings?.can_admin || me?.is_admin ? (
-        <RowGroup title="Server provider" footer="API keys stay on the server and are never returned to clients.">
-          <Stack p={14} gap={10}>
-            <Switch label="Enable AI for this instance" checked={admin.enabled} onChange={(e) => setAdmin({ ...admin, enabled: e.currentTarget.checked })} />
-            <TextInput label="Provider" description="openai or anthropic" value={admin.provider} onChange={(e) => setAdmin({ ...admin, provider: e.currentTarget.value })} />
-            <TextInput label="Model" value={admin.model} onChange={(e) => setAdmin({ ...admin, model: e.currentTarget.value })} />
-            <TextInput label="Base URL" description="Optional custom endpoint" value={admin.base_url} onChange={(e) => setAdmin({ ...admin, base_url: e.currentTarget.value })} />
-            <PasswordInput label="API key" description={settings?.has_key ? 'Saved (leave blank to keep)' : 'Required'} value={admin.api_key} onChange={(e) => setAdmin({ ...admin, api_key: e.currentTarget.value })} />
-            <Button
-              onClick={async () => {
-                try {
-                  await api.put('/admin/ai', {
-                    enabled: admin.enabled,
-                    provider: admin.provider,
-                    model: admin.model,
-                    base_url: admin.base_url || null,
-                    api_key: admin.api_key || undefined,
-                  });
-                  setAdmin((a) => ({ ...a, api_key: '' }));
-                  refetch();
-                  notifications.show({ message: 'AI settings saved' });
-                } catch (e) {
-                  notifications.show({ message: (e as Error).message });
-                }
-              }}
-            >
-              Save provider
-            </Button>
-          </Stack>
-        </RowGroup>
-      ) : (
-        <Text size="sm" c="dimmed" px={4}>
-          {settings?.enabled ? `Provider: ${settings.provider} · ${settings.model}` : 'AI is off on this server.'}
-        </Text>
-      )}
     </Page>
   );
 }

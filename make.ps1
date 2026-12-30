@@ -5,8 +5,10 @@
 
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("help", "setup", "env", "server", "web", "dev", "build", "docker", "clean")]
-    [string]$Target = "help"
+    [ValidateSet("help", "setup", "env", "server", "web", "dev", "dev-app", "build", "docker", "clean")]
+    [string]$Target = "help",
+    # dev-app: start with a copy of the installed app's data
+    [switch]$Copy
 )
 
 $ErrorActionPreference = "Stop"
@@ -74,6 +76,23 @@ function Invoke-Dev {
     }
 }
 
+# The desktop app through "tauri dev". Its data is apart from that of an installed app.
+function Invoke-DevApp {
+    $env:PELTYMAIL_DEV_WEB_PORT = "5174"
+    $env:PELTYMAIL_DEV_API_PORT = "5175"
+    if ($Copy) { $env:PELTYMAIL_DEV_COPY = [string](Get-Date).Ticks }
+    Push-Location (Join-Path $Root "web")
+    try { pnpm install }
+    finally { Pop-Location }
+    Push-Location (Join-Path $Root "desktop")
+    try { npx --yes "@tauri-apps/cli@2.13.1" dev --no-dev-server --config tauri.dev.json }
+    finally {
+        Pop-Location
+        Remove-Item Env:PELTYMAIL_DEV_WEB_PORT, Env:PELTYMAIL_DEV_API_PORT
+        Remove-Item Env:PELTYMAIL_DEV_COPY -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-Build {
     Push-Location (Join-Path $Root "web")
     try {
@@ -107,6 +126,8 @@ function Show-Help {
     Write-Host "  .\make.ps1 server   run Rust API on :8080 (auto-restarts on save)"
     Write-Host "  .\make.ps1 web      run Vite on :5173 (proxies /api -> :8080)"
     Write-Host "  .\make.ps1 dev      run API + web together"
+    Write-Host "  .\make.ps1 dev-app  run the desktop app with live reload (its own data)"
+    Write-Host "                       -Copy starts with a copy of the installed app's data"
     Write-Host "  .\make.ps1 build    production web + release binary"
     Write-Host "  .\make.ps1 docker   docker compose up --build"
     Write-Host "  .\make.ps1 clean    remove web/dist and server/target"
@@ -122,6 +143,7 @@ switch ($Target) {
     "server" { Invoke-Server }
     "web"    { Invoke-Web }
     "dev"    { Invoke-Dev }
+    "dev-app" { Invoke-DevApp }
     "build"  { Invoke-Build }
     "docker" { Invoke-Docker }
     "clean"  { Invoke-Clean }

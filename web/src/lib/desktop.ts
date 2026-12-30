@@ -1,7 +1,7 @@
 import { api } from './api';
 
 /** Set by the desktop app before the page loads; missing in a browser. */
-const info = (window as { __PELTYMAIL_DESKTOP__?: { os: 'macos' | 'windows' | 'linux'; server?: string | null } }).__PELTYMAIL_DESKTOP__;
+const info = (window as { __PELTYMAIL_DESKTOP__?: { os: 'macos' | 'windows' | 'linux'; server?: string | null; private?: boolean } }).__PELTYMAIL_DESKTOP__;
 export const isDesktopApp = !!info;
 /** Address of the PeltyMail server the app is connected to. */
 export const appServer = info?.server || null;
@@ -19,6 +19,8 @@ export const shortcuts = [
   { value: 'CmdOrCtrl+Alt+N', label: mac ? '⌥⌘N' : 'Ctrl+Alt+N' },
   { value: 'Alt+Shift+M', label: mac ? '⌥⇧M' : 'Alt+Shift+M' },
 ];
+/** There is a PIN: the window keeps nothing on disk, the app's encrypted database does. */
+export const isPrivateApp = !!info?.private;
 export const isLinux = info?.os === 'linux';
 
 export interface DesktopPrefs {

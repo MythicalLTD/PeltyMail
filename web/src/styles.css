@@ -3902,7 +3902,7 @@ html[data-style='simple'] .pm-sidebar {
   background: var(--pm-sidebar-bg) !important;
 }
 html[data-style='simple'] :is(.pm-glass-btn, .pm-searchpill, .pm-circle, .pm-chip) {
-  background: var(--pm-sunken) !important;
+  background: var(--pm-control) !important;
 }
 html[data-style='simple'] .pm-chip[data-active='true'] {
   background: var(--pm-nav-icon) !important;
@@ -3969,7 +3969,7 @@ html[data-style='simple'] .mantine-Input-input:not([data-variant='unstyled']) {
 }
 html[data-style='simple'] .pm-row[data-active='true'],
 html[data-style='simple'] .pm-navitem[data-active='true'] {
-  background: var(--pm-sunken) !important;
+  background: var(--pm-nav-active) !important;
   box-shadow: none !important;
 }
 html[data-style='simple'] .pm-mail-frame,
@@ -4140,6 +4140,7 @@ html[data-style='float'] .pm-desktop-shell {
 }
 
 html[data-style='float'] .pm-sidebar {
+  height: auto !important; /* as tall as the window without the gap around it */
   border-radius: var(--pm-float-radius);
   background: var(--pm-sidebar-bg) !important;
   box-shadow: var(--pm-float-shadow);
@@ -4677,3 +4678,23 @@ html.pm-wco[data-style='float'] .pm-desktop-shell {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* ---------- spelling ---------- */
+
+.pm-misspelled {
+  text-decoration: underline wavy #ff453a;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+
+/* ---------- PIN ---------- */
+
+.pm-pin { position: relative; height: 52px; max-width: 340px; margin-top: 6px; }
+.pm-pin input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0 14px; border: 1px solid var(--pm-border); border-radius: 10px; background: var(--pm-sunken); color: var(--pm-text); font-size: 18px; text-align: center; }
+.pm-pin:not([data-long]) input { opacity: 0; }
+.pm-pin span { display: flex; gap: 8px; height: 100%; pointer-events: none; }
+.pm-pin[data-long] span { visibility: hidden; }
+.pm-pin i { display: grid; place-items: center; flex: 1; border: 1px solid var(--pm-border); border-radius: 10px; background: var(--pm-sunken); }
+.pm-pin i[data-full]::after { content: ''; width: 11px; height: 11px; border-radius: 50%; background: var(--pm-text); }
+.pm-pin input:focus + span i[data-next] { border-color: var(--pm-accent); box-shadow: 0 0 0 1px var(--pm-accent); }

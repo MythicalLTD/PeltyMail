@@ -89,6 +89,7 @@ export function CommandPalette() {
       { id: 'calendar', label: 'Calendar', run: () => navigate('/calendar') },
       { id: 'contacts', label: 'Contacts', run: () => navigate('/contacts') },
       { id: 'tasks', label: 'Tasks', run: () => navigate('/tasks') },
+      { id: 'assistant', label: 'Assistant', run: () => navigate('/assistant') },
       { id: 'notes', label: 'Notes', run: () => navigate('/notes') },
       { id: 'new-note', label: 'New note', run: () => navigate('/notes?new=1') },
       { id: 'today-note', label: 'Today’s note', run: () => navigate('/notes?today=1') },

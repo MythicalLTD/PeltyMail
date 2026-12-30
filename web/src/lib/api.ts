@@ -6,9 +6,10 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method,
+    signal,
     credentials: 'same-origin',
     headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -28,7 +29,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const api = {
   get: <T>(p: string) => request<T>('GET', p),
-  post: <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {}),
+  post: <T>(p: string, b?: unknown, signal?: AbortSignal) => request<T>('POST', p, b ?? {}, signal),
   put: <T>(p: string, b?: unknown) => request<T>('PUT', p, b ?? {}),
   patch: <T>(p: string, b?: unknown) => request<T>('PATCH', p, b ?? {}),
   del: <T>(p: string) => request<T>('DELETE', p),
@@ -459,6 +460,10 @@ export interface Prefs {
   clean_links?: boolean;
   /** theme, letters and width of notes, such as "paper-serif-wide" */
   notes_look?: string;
+  /** languages of the spelling checker, such as "en,de"; '' = those of the browser, 'off' = none */
+  spell_langs?: string;
+  /** words it accepts */
+  spell_words?: string[];
 }
 
 export interface PasskeyInfo {

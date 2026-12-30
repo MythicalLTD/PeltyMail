@@ -13,6 +13,9 @@ const ERASE: &str = "erase-on-start";
 /// missing for once would look like a first start, and a new key opens nothing.
 const MARKER: &str = "key-in-keychain";
 
+/// Present when the PIN is six digits, so that the lock screen can open after the last one.
+const SIX_DIGITS: &str = "pin-six-digits";
+
 pub struct Keys {
     dir: PathBuf,
     /// Name in the password store.
@@ -57,7 +60,22 @@ impl Keys {
 
     /// `None` when the PIN is wrong.
     pub fn open(&self, pin: &str) -> Result<Option<String>> {
-        vault::open(pin, &std::fs::read_to_string(self.vault())?)
+        let key = vault::open(pin, &std::fs::read_to_string(self.vault())?)?;
+        if key.is_some() {
+            self.remember_kind(pin);
+        }
+        Ok(key)
+    }
+
+    pub fn six_digits(&self) -> bool {
+        self.dir.join(SIX_DIGITS).exists()
+    }
+
+    fn remember_kind(&self, pin: &str) {
+        let six = pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit());
+        let file = self.dir.join(SIX_DIGITS);
+        // only a convenience
+        let _ = if six { std::fs::write(file, "") } else { std::fs::remove_file(file) };
     }
 
     /// From now on the key only comes out with this PIN.
@@ -75,10 +93,11 @@ impl Keys {
         self.store(key)?;
         ensure!(self.load()? == key, "could not save the key");
         std::fs::remove_file(self.vault())?;
+        let _ = std::fs::remove_file(self.dir.join(SIX_DIGITS));
         Ok(())
     }
 
-    fn store(&self, key: &str) -> Result<()> {
+    pub fn store(&self, key: &str) -> Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let kept = store_usable()
             && self
@@ -122,7 +141,7 @@ impl Keys {
             return Ok(());
         }
         let _ = self.forget_plain_key();
-        for name in ["peltymail.db", "peltymail.db-wal", "peltymail.db-shm", "peltymail.db.new", "vault.json"] {
+        for name in ["peltymail.db", "peltymail.db-wal", "peltymail.db-shm", "peltymail.db.new", "vault.json", SIX_DIGITS] {
             match std::fs::remove_file(self.dir.join(name)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
@@ -183,8 +202,12 @@ mod tests {
         assert_eq!(keys.open("000000").unwrap(), None);
         assert_eq!(keys.open("482913").unwrap().as_deref(), Some(key.as_str()));
 
+        assert!(keys.six_digits());
+        keys.set_pin("4829135", &key).unwrap();
+        assert!(!keys.six_digits());
+
         keys.remove_pin(&key).unwrap();
-        assert!(!keys.has_pin());
+        assert!(!keys.has_pin() && !keys.six_digits());
         assert_eq!(keys.load().unwrap(), key);
 
         std::fs::write(dir.join("something-else"), "").unwrap();

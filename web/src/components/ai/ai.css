@@ -1,0 +1,72 @@
+.pm-ai-page { display: flex; height: 100%; min-height: 0; }
+.pm-ai-list { width: 250px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; border-right: 1px solid var(--pm-border); overflow-y: auto; }
+.pm-ai-list .pm-navitem { min-width: 0; }
+.pm-ai-list-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.pm-ai-row { display: flex; align-items: center; }
+.pm-ai-row .pm-navitem { flex: 1; }
+.pm-ai-row > button:last-child { opacity: 0; border: 0; background: none; color: var(--pm-text-3); padding: 6px; cursor: pointer; }
+.pm-ai-row:hover > button:last-child, .pm-ai-row > button:last-child:focus-visible { opacity: 1; }
+@media (hover: none) { .pm-ai-row > button:last-child { opacity: 1; } }
+.pm-ai-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.pm-ai-phone { height: calc(100dvh - var(--pm-ai-tabs, 84px)); display: flex; flex-direction: column; padding-top: var(--pm-safe-top); }
+.pm-ai-phone-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-weight: 650; }
+
+.pm-ai-drawer .mantine-Drawer-content { display: flex; flex-direction: column; }
+.pm-ai-drawer .mantine-Drawer-body { flex: 1; min-height: 0; padding: 0; }
+
+.pm-ai-chat { flex: 1; height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.pm-ai-items { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 18px max(16px, calc((100% - 760px) / 2)); }
+.pm-ai-items > * { flex-shrink: 0; }
+.pm-ai-user { align-self: flex-end; max-width: 85%; padding: 9px 14px; border-radius: 16px 16px 4px 16px; background: var(--pm-nav-active); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pm-ai-text { position: relative; overflow-wrap: anywhere; line-height: 1.55; }
+.pm-ai-text .pm-md { overflow-x: auto; }
+.pm-ai-copy, .pm-ai-summary .pm-ai-card-head button { border: 0; background: none; color: var(--pm-text-3); cursor: pointer; padding: 4px; border-radius: 6px; display: inline-flex; }
+.pm-ai-copy:hover, .pm-ai-summary .pm-ai-card-head button:hover { background: var(--pm-hover); color: var(--pm-text); }
+
+.pm-ai-tool { font-size: 13px; color: var(--pm-text-2); }
+.pm-ai-tool summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+.pm-ai-tool summary::-webkit-details-marker { display: none; }
+.pm-ai-tool-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-ai-tool-name span { color: var(--pm-text-3); }
+.pm-ai-tool-more { transition: transform 150ms; color: var(--pm-text-3); flex-shrink: 0; }
+.pm-ai-tool[open] .pm-ai-tool-more { transform: rotate(90deg); }
+.pm-ai-tool[data-status='error'] summary > svg:not(.pm-ai-tool-more) { color: var(--pm-negative); }
+.pm-ai-tool pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--pm-sunken); font-size: 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.pm-ai-card { border: 1px solid var(--pm-border); border-radius: 14px; background: var(--pm-raised); padding: 12px 14px; }
+.pm-ai-card[data-ask] { border-color: var(--pm-accent); }
+.pm-ai-card-head { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13.5px; margin-bottom: 6px; }
+.pm-ai-field { font-size: 13px; color: var(--pm-text-2); overflow-wrap: anywhere; margin: 0; }
+.pm-ai-draft { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--pm-border); }
+.pm-ai-card-actions { display: flex; gap: 8px; margin-top: 12px; }
+
+.pm-ai-start { margin: auto; text-align: center; color: var(--pm-text-2); padding: 24px 0; }
+.pm-ai-start p { margin: 10px 0 18px; font-size: 16px; color: var(--pm-text); }
+.pm-ai-ideas { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.pm-ai-ideas button { border: 1px solid var(--pm-border); background: none; color: var(--pm-text-2); border-radius: 999px; padding: 7px 13px; font-size: 13px; cursor: pointer; }
+.pm-ai-ideas button:hover { background: var(--pm-hover); color: var(--pm-text); }
+
+.pm-ai-error { display: flex; gap: 8px; align-items: flex-start; color: var(--pm-negative); font-size: 13.5px; overflow-wrap: anywhere; }
+.pm-ai-error svg { flex-shrink: 0; margin-top: 2px; }
+.pm-ai-input { display: flex; align-items: flex-end; gap: 8px; width: min(760px, calc(100% - 24px)); margin: 0 auto; padding: 4px 6px 4px 14px; border: 1px solid var(--pm-border); border-radius: 20px; background: var(--pm-raised); }
+.pm-ai-input:focus-within { border-color: var(--pm-accent); }
+.pm-ai-input > :first-child { flex: 1; }
+.pm-ai-send { width: 32px; height: 32px; margin-bottom: 2px; flex-shrink: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: var(--pm-accent); color: #fff; cursor: pointer; }
+.pm-ai-send:disabled { opacity: 0.35; cursor: default; }
+.pm-ai-note { text-align: center; font-size: 11.5px; color: var(--pm-text-3); padding: 6px 0 10px; }
+
+.pm-ai-wait { display: flex; gap: 5px; padding: 6px 0; }
+.pm-ai-wait i { width: 6px; height: 6px; border-radius: 50%; background: var(--pm-text-3); animation: pm-ai-pulse 1.1s infinite; }
+.pm-ai-wait i:nth-child(2) { animation-delay: 0.15s; }
+.pm-ai-wait i:nth-child(3) { animation-delay: 0.3s; }
+.pm-ai-lines { display: grid; gap: 9px; padding: 4px 0; }
+.pm-ai-lines i { height: 10px; border-radius: 5px; background: var(--pm-hover); animation: pm-ai-pulse 1.4s infinite; }
+.pm-ai-lines i:nth-child(2) { width: 85%; }
+.pm-ai-lines i:nth-child(3) { width: 60%; }
+@keyframes pm-ai-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .pm-ai-wait i, .pm-ai-lines i { animation: none; } }
+
+.pm-ai-summary { margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--pm-border); border-radius: 14px; background: var(--pm-sunken); font-size: 14px; }
+.pm-ai-summary .pm-ai-card-head span { flex: 1; }
+.pm-ai-summary ul { margin: 0; padding-left: 18px; }
+.pm-ai-ask { border: 0; background: none; padding: 0; margin-top: 8px; font-size: 13px; color: var(--pm-accent); cursor: pointer; }

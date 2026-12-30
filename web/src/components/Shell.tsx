@@ -29,6 +29,7 @@ import {
   IconSend,
   IconChevronDown,
   IconSettings,
+  IconSparkles,
   IconShieldLock,
   IconSun,
   IconTrash,
@@ -657,6 +658,10 @@ export function Sidebar() {
           ))}
         </Stack>
         <Stack gap={1} className="pm-sidebar-tools">
+          <button className="pm-navitem" data-active={location.pathname.startsWith('/assistant')} onClick={() => navigate('/assistant')}>
+            <IconSparkles size={17} stroke={1.6} />
+            Assistant
+          </button>
           <button className="pm-navitem" data-active={location.pathname === '/calendar'} onClick={() => navigate('/calendar')}>
             <IconCalendar size={17} stroke={1.6} />
             Calendar
@@ -1038,6 +1043,7 @@ export function FolderSheet({ opened, onClose }: { opened: boolean; onClose: () 
           <FolderGroup key={a.id} account={a} showName={accounts.length > 1} onPick={onClose} />
         ))}
         <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
+          <ListRow icon={<IconSparkles size={18} stroke={1.75} />} title="Assistant" chevron={false} onClick={() => go('/assistant')} />
           <ListRow icon={<IconAt size={18} stroke={1.75} />} title="Addresses" chevron={false} onClick={() => go('/addresses')} />
           <ListRow icon={<IconNotes size={18} stroke={1.75} />} title="Memos" chevron={false} onClick={() => go('/memos')} />
         </div>

@@ -106,7 +106,7 @@ export function MailLayout() {
                 selectedUid={unified ? undefined : uid}
                 header={({ total, loading, refresh, refreshing, markAllRead }) => (
                   <Stack gap={10} className="pm-list-head">
-                    <Group justify="space-between" align="flex-start" wrap="nowrap" gap="md">
+                    <Group justify="space-between" align="center" wrap="nowrap" gap={8}>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <Text className="pm-mail-title" truncate>
                           {title}
@@ -116,11 +116,11 @@ export function MailLayout() {
                         </Text>
                       </div>
                       {markAllRead && (
-                        <Circle label="Mark all as read" onClick={markAllRead}>
+                        <Circle size={36} label="Mark all as read" onClick={markAllRead}>
                           <IconChecks size={18} stroke={1.75} />
                         </Circle>
                       )}
-                      <Circle label="Check for new mail" onClick={refresh}>
+                      <Circle size={36} label="Check for new mail" onClick={refresh}>
                         <IconRefresh size={18} stroke={1.75} className={refreshing ? 'pm-spin' : undefined} />
                       </Circle>
                     </Group>

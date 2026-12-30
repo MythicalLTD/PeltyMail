@@ -1,7 +1,7 @@
 import { saveAsNote } from '../lib/mailNote';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { Anchor, Box, Button, Group, Menu, Select, Skeleton, Stack, Text, Textarea, Title, Tooltip, UnstyledButton } from '@mantine/core';
+import { Anchor, Box, Drawer, Button, Group, Menu, Select, Skeleton, Stack, Text, Textarea, Title, Tooltip, UnstyledButton } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -28,7 +28,7 @@ import {
   IconInbox,
   IconClock,
   IconPencil,
-  IconRobot,
+  IconSparkles, IconMessageCircle,
   IconLockOpen,
   IconShieldCheck,
   IconShieldX,
@@ -42,6 +42,9 @@ import { useAccounts, useMailAction, useMessage, useThread } from '../hooks/data
 import { SnoozeSheet } from '../components/Snooze';
 import { Avatar, Circle, EmptyState } from '../components/ui';
 import { MailFrame, isSimpleHtml } from '../components/MailFrame';
+import { Chat } from '../components/ai/Chat';
+import { Summary as SummaryCard } from '../components/ai/Summary';
+import { useAi } from '../lib/ai';
 import { Markdown } from '../components/Markdown';
 import { SmimeBanner } from '../components/Smime';
 import { PrivacyBanner, useProtected } from '../components/Privacy';
@@ -98,6 +101,14 @@ export function Reader({
   const [plain, setPlain] = useState<string | null>(null);
   const [pgpSig, setPgpSig] = useState<PgpSigStatus | null>(null);
   const [pgpBusy, setPgpBusy] = useState(false);
+  const [summary, setSummary] = useState<'auto' | 'open' | 'closed'>('auto');
+  const [asking, setAsking] = useState(false);
+  const [askChat, setAskChat] = useState<number | null>(null);
+  useEffect(() => {
+    setSummary('auto');
+    setAsking(false);
+    setAskChat(null);
+  }, [accountId, folder, uid]);
   const [mdnBusy, setMdnBusy] = useState(false);
   const [mdnLocal, setMdnLocal] = useState<string | null>(null);
   const qc = useQueryClient();
@@ -225,15 +236,13 @@ export function Reader({
     }
   };
 
-  const summarize = async () => {
-    if (!m) return;
-    try {
-      const text = m.text || m.subject || '';
-      const r = await api.post<{ text: string }>('/ai/complete', { action: 'summarize', text });
-      notifications.show({ title: 'Summary', message: r.text.slice(0, 400), autoClose: 12000 });
-    } catch (e) {
-      notifications.show({ message: (e as Error).message });
-    }
+  const at = { account_id: accountId, folder, uid };
+  const { data: ai } = useAi();
+  // what was encrypted stays between the two of them
+  const aiOk = !!m && !!ai?.ready && !m.smime?.encrypted && !pgpMimeEnc && !armoredEnc;
+  const summarize = () => {
+    if (ai && !ai.ready) navigate('/settings/ai');
+    else setSummary('open');
   };
 
   const print = () => shown && printMessage(shown, { allowRemote: remote, text: plain });
@@ -329,14 +338,14 @@ export function Reader({
         <Circle label={m?.flagged ? 'Unstar' : 'Star'} onClick={() => run(m?.flagged ? 'unflag' : 'flag')} disabled={!m || !canWrite} size={40}>
           {m?.flagged ? <IconStarFilled size={18} /> : <IconStar size={18} stroke={1.6} />}
         </Circle>
-        <Circle
-          label="Summarize with AI"
-          disabled={!m}
-          size={40}
-          onClick={summarize}
-        >
-          <IconRobot size={18} stroke={1.6} />
+        <Circle label="Summarize with AI" disabled={!m || (!!ai?.ready && !aiOk)} size={40} onClick={summarize}>
+          <IconSparkles size={18} stroke={1.6} />
         </Circle>
+        {aiOk && (
+          <Circle label="Ask about this mail" size={40} onClick={() => setAsking(true)}>
+            <IconMessageCircle size={18} stroke={1.6} />
+          </Circle>
+        )}
       </Group>
     </Group>
   );
@@ -359,7 +368,8 @@ export function Reader({
             <Menu.Item disabled={!canWrite} onClick={() => run(m.seen ? 'unread' : 'read')}>{m.seen ? 'Mark unread' : 'Mark read'}</Menu.Item>
             <Menu.Item disabled={!canWrite} onClick={() => run(m.flagged ? 'unflag' : 'flag')}>{m.flagged ? 'Unstar' : 'Star'}</Menu.Item>
             <Menu.Item onClick={() => shown && void saveAsNote(shown, (key) => navigate(`/notes/${key}`))}>Save as note</Menu.Item>
-            <Menu.Item onClick={summarize}>Summarize with AI</Menu.Item>
+            <Menu.Item disabled={!!ai?.ready && !aiOk} onClick={summarize}>Summarize with AI</Menu.Item>
+            {aiOk && <Menu.Item onClick={() => setAsking(true)}>Ask about this mail</Menu.Item>}
             {moveItems}
           </Menu.Dropdown>
         </Menu>
@@ -456,6 +466,15 @@ export function Reader({
         </header>
 
         {incoming && <SenderWarning m={m} />}
+
+        {aiOk && !isDraft && summary !== 'closed' && (
+          <SummaryCard at={at} m={m} earlier={earlier.length} asked={summary === 'open'} onClose={() => setSummary('closed')} onAsk={() => setAsking(true)} />
+        )}
+        {aiOk && (
+          <Drawer opened={asking} onClose={() => setAsking(false)} position={mobile ? 'bottom' : 'right'} size={mobile ? '92%' : 460} title="Assistant" className="pm-ai-drawer">
+            <Chat chatId={askChat} onChat={setAskChat} mail={at} onLeave={() => setAsking(false)} />
+          </Drawer>
+        )}
 
         {m.invite && (
           <div className="pm-reader-block">

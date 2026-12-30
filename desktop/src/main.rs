@@ -3,6 +3,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(debug_assertions)]
+mod copy;
 mod mailapp;
 mod notify;
 mod secret;
@@ -110,9 +112,10 @@ impl Desktop {
             .title("PeltyMail")
             .initialization_script(format!(
                 "window.__PELTYMAIL_DESKTOP__={};",
-                serde_json::json!({"os": OS, "server": self.server.get().and_then(Handle::server)})
+                serde_json::json!({"os": OS, "server": self.server.get().and_then(Handle::server), "private": self.keys.has_pin()})
             ))
-            // the web view keeps its own copy of mails on disk, which the PIN does not cover
+            // the web view keeps its own copy of mails on disk, which the PIN does not cover;
+            // `private` tells the page to keep it in our encrypted database instead
             .incognito(self.keys.has_pin())
             // mails are dragged onto folders and files into the editor by the page itself
             .disable_drag_drop_handler()
@@ -203,6 +206,7 @@ impl Desktop {
         }
         WebviewWindowBuilder::new(&self.app, "lock", WebviewUrl::App("lock.html".into()))
             .title("PeltyMail")
+            .initialization_script(format!("window.__PELTYMAIL_SIX_DIGITS__={};", self.keys.six_digits()))
             .inner_size(420.0, 520.0)
             .resizable(false)
             .maximizable(false)
@@ -241,11 +245,15 @@ impl Desktop {
         if *wrong >= 5 {
             std::thread::sleep(Duration::from_secs(1 << (*wrong - 4).min(5)));
         }
+        let start = std::time::Instant::now();
         let Some(key) = self.keys.open(pin).map_err(|e| format!("{e:#}"))? else {
             *wrong += 1;
             return Err("That PIN is not right".into());
         };
         *wrong = 0;
+        if let Some(w) = self.app.get_webview_window("lock") {
+            let _ = w.eval(format!("window.__decrypted?.({})", start.elapsed().as_millis()));
+        }
         if self.server.get().is_none() {
             self.start_server(key).map_err(|e| format!("{e:#}"))?;
         }
@@ -848,6 +856,11 @@ fn main() {
             stay_awake();
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
+            #[cfg(debug_assertions)]
+            if let Err(e) = copy::installed(&data_dir, &app.config().identifier) {
+                eprintln!("\nNothing was copied: {e:#}\n");
+                std::process::exit(1);
+            }
             let prefs_file = data_dir.join("desktop.json");
             let prefs = std::fs::read_to_string(&prefs_file)
                 .ok()

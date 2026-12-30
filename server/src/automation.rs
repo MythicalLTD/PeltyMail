@@ -567,6 +567,11 @@ fn is_public(ip: std::net::IpAddr) -> bool {
 
 /// HTTP client pinned to the resolved address, refusing internal networks (SSRF) unless allowed.
 pub async fn safe_client(url: &str, allow_private: bool) -> Result<reqwest::Client, String> {
+    safe_builder(url, allow_private).await?.timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())
+}
+
+/// The same without a timeout, for callers with their own.
+pub async fn safe_builder(url: &str, allow_private: bool) -> Result<reqwest::ClientBuilder, String> {
     let u = url::Url::parse(url).map_err(|e| e.to_string())?;
     let host = u.host_str().ok_or("URL has no host")?.to_string();
     let port = u.port_or_known_default().unwrap_or(443);
@@ -575,20 +580,18 @@ pub async fn safe_client(url: &str, allow_private: bool) -> Result<reqwest::Clie
             .await
             .map_err(|e| format!("can't resolve {host}: {e}"))?
             .collect();
-    let addr = *addrs
-        .first()
-        .ok_or_else(|| format!("can't resolve {host}"))?;
+    if addrs.is_empty() {
+        return Err(format!("can't resolve {host}"));
+    }
     if !allow_private && addrs.iter().any(|a| !is_public(a.ip())) {
         return Err(format!(
             "{host} points to a private network address (set PELTYMAIL_WEBHOOK_ALLOW_PRIVATE=true to allow)"
         ));
     }
-    crate::http::builder()
-        .timeout(Duration::from_secs(10))
+    Ok(crate::http::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .resolve(&host, addr)
-        .build()
-        .map_err(|e| e.to_string())
+        // all of them: "localhost" is often two, and a program may listen on one only
+        .resolve_to_addrs(&host, &addrs))
 }
 
 pub fn sign(secret: &str, body: &[u8]) -> String {

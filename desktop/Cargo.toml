@@ -51,6 +51,12 @@ windows = { version = "0.61", features = [
     "UI_Notifications",
 ] }
 
+# opening the vault is slow on purpose, and takes many times longer without this
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
