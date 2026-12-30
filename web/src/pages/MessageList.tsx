@@ -3,6 +3,7 @@ import { Box, Group, Loader, Menu, Portal, Skeleton, Stack, Text, TextInput, Kbd
 import { useDebouncedCallback, useHotkeys } from '@mantine/hooks';
 import {
   IconArchive,
+  IconArrowsMove,
   IconCheck,
   IconInbox,
   IconMail,
@@ -12,6 +13,7 @@ import {
   IconStar,
   IconStarFilled,
   IconTrash,
+  IconWash,
   IconX,
   IconAlertCircle,
   IconClock,
@@ -22,12 +24,14 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { api, type Folder, type Identity, type MailAction, type Summary } from '../lib/api';
 import { addrLabel, encodeFolder, listDate } from '../lib/format';
 import { useConfirmDelete } from '../lib/confirmDelete';
-import { canEmpty, useFolderActions, useMarkInboxesRead } from '../components/FolderActions';
+import { canEmpty, useFolderActions, useMarkInboxesRead, useMarkTabRead } from '../components/FolderActions';
+import { InboxTabs, openCleanUp, openMoveSender, useTabCounts } from '../components/InboxTabs';
+import { categoryLabel, currentTab, type Tab } from '../lib/inbox';
 import { ListMotion } from '../components/ListMotion';
 import { folderLabel } from '../components/Shell';
 import { endMailDrag, startMailDrag } from '../lib/mailDrag';
 import { searchAllMail } from '../components/CommandPalette';
-import { UNIFIED, keys, useAccounts, useIdentities, useMailAction, useMessages, type MessageFilters } from '../hooks/data';
+import { UNIFIED, keys, useAccounts, useIdentities, useMailAction, useMessages, usePrefs, type MessageFilters } from '../hooks/data';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { notifications } from '@mantine/notifications';
 import { ContextMenu, useContextMenu } from '../components/ContextMenu';
@@ -111,7 +115,9 @@ export function MessageList({
   folderInfo?: Folder;
   selectedUid?: number;
   header: (ctx: {
-    total: number;
+    /** Missing when the server only looked at part of the mail. */
+    total: number | undefined;
+    unread: number;
     loading: boolean;
     selecting: boolean;
     refresh: () => void;
@@ -125,7 +131,13 @@ export function MessageList({
   const appName = useAppName();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const filters = useFilters();
+  const { data: prefs } = usePrefs();
+  const inbox = accountId === UNIFIED || folderInfo?.special === 'inbox' || folder.toUpperCase() === 'INBOX';
+  const tab = currentTab(prefs, inbox, params);
+  const category = tab && tab !== 'all' ? tab : undefined;
+  const urlFilters = useFilters();
+  const filters = useMemo(() => (category ? { ...urlFilters, category } : urlFilters), [urlFilters, category]);
+  const { data: tabCounts } = useTabCounts(accountId, !!tab);
   const { data, isLoading, isError, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch, isFetching } = useMessages(accountId, folder, filters);
   const { data: identities } = useIdentities();
   const action = useMailAction(accountId, folder);
@@ -133,6 +145,7 @@ export function MessageList({
   const confirmDelete = useConfirmDelete();
   const folderActions = useFolderActions(accountId);
   const markInboxesRead = useMarkInboxesRead();
+  const markTabRead = useMarkTabRead();
   const { data: accounts = [] } = useAccounts();
   const canWrite = accounts.find((a) => a.id === accountId)?.can_write !== false;
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -149,7 +162,10 @@ export function MessageList({
       ),
     [data],
   );
-  const total = data?.pages[0]?.total ?? 0;
+  const partial = !!data?.pages.some((p) => p.partial);
+  const total = partial ? undefined : (data?.pages[0]?.total ?? 0);
+  // when part of the mail had nothing for this tab, going on is the reader's decision
+  const dry = partial && !!hasNextPage && !data?.pages.at(-1)?.messages.length;
   const unified = accountId === UNIFIED;
   // UIDs repeat between accounts, so the unified inbox needs the account in the key.
   const keyOf = (m: Summary) => (unified ? `${m.account_id}-${m.uid}` : String(m.uid));
@@ -169,10 +185,10 @@ export function MessageList({
   useEffect(() => {
     const el = sentinel.current;
     if (!el) return;
-    const io = new IntersectionObserver((e) => e[0].isIntersecting && hasNextPage && !isFetchingNextPage && fetchNextPage(), { rootMargin: '400px' });
+    const io = new IntersectionObserver((e) => e[0].isIntersecting && hasNextPage && !dry && !isFetchingNextPage && fetchNextPage(), { rootMargin: '400px' });
     io.observe(el);
     return () => io.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, dry]);
 
   // Opening a message on a phone unmounts the list: come back to where you were.
   const listKey = `${accountId}|${folder}|${params}`;
@@ -302,6 +318,8 @@ export function MessageList({
     ctx.open(e);
   };
 
+  const senderOf = (m: Summary) => ({ account_id: unified ? m.account_id! : accountId, address: m.from!.address, name: m.from!.name });
+
   const ctxAction = (a: MailAction) => {
     if (!ctxMsg) return;
     ctx.close();
@@ -381,14 +399,16 @@ export function MessageList({
     }
   };
 
-  const hasUnread = unified ? messages.some((m) => !m.seen) : !!folderInfo?.unread;
+  const unread = category ? (tabCounts?.unread[category] ?? 0) : (folderInfo?.unread ?? 0);
+  const hasUnread = category ? unread > 0 : unified ? messages.some((m) => !m.seen) : !!folderInfo?.unread;
   const markAllRead =
     !hasUnread || !canWrite || filters.q || filters.to || filters.flagged
       ? undefined
-      : () => (unified ? markInboxesRead(accounts) : folderActions.markRead(folderInfo!));
+      : () => (category ? markTabRead(unified ? undefined : accountId, category, categoryLabel(category)) : unified ? markInboxesRead(accounts) : folderActions.markRead(folderInfo!));
 
   const listHeader = header({
     total,
+    unread,
     loading: isLoading,
     selecting: false,
     refresh: () => void refreshMail(),
@@ -396,13 +416,21 @@ export function MessageList({
     markAllRead,
   });
 
+  const setTab = (t: Tab) => {
+    const p = new URLSearchParams(params);
+    t === 'people' ? p.delete('tab') : p.set('tab', t);
+    setParams(p, { replace: true });
+  };
+
   const filterBar = (
+        <>
+        {tab && <InboxTabs tab={tab} counts={tabCounts} onPick={setTab} />}
         <div className="pm-hscroll" style={{ marginTop: 8 }}>
           <Chip active={!filters.unread && !filters.flagged} onClick={() => setFilter(null)}>
             All
           </Chip>
           <Chip active={!!filters.unread} onClick={() => setFilter('unread')}>
-            Unread{folderInfo?.unread ? <span className="pm-num">{folderInfo.unread}</span> : null}
+            Unread{!category && folderInfo?.unread ? <span className="pm-num">{folderInfo.unread}</span> : null}
           </Chip>
           <Chip active={!!filters.flagged} onClick={() => setFilter('flagged')}>
             Starred
@@ -430,6 +458,7 @@ export function MessageList({
             </Chip>
           )}
         </div>
+        </>
   );
 
   // Rows are memoized, so they get one stable object that always calls the latest handlers.
@@ -601,7 +630,7 @@ export function MessageList({
         {!isLoading && !isError && messages.length === 0 && (
           <EmptyState
             icon={anyFilter ? <IconSearch size={28} stroke={1.75} /> : <IconInbox size={28} stroke={1.75} />}
-            title={anyFilter ? 'Nothing matches' : 'All caught up'}
+            title={anyFilter ? 'Nothing matches' : dry ? 'Nothing here lately' : category && category !== 'people' ? `No ${categoryLabel(category).toLowerCase()}` : 'All caught up'}
             text={anyFilter ? 'Try another search or filter.' : 'New mail appears here the moment it arrives.'}
           />
         )}
@@ -631,6 +660,11 @@ export function MessageList({
           </ListMotion>
         )}
         <div ref={sentinel} />
+        {dry && !isFetchingNextPage && (
+          <Group justify="center" p="md">
+            <Chip onClick={() => void fetchNextPage()}>Look further back</Chip>
+          </Group>
+        )}
         {isFetchingNextPage && (
           <Group justify="center" p="md">
             <Loader size="sm" color="gray" />
@@ -680,6 +714,32 @@ export function MessageList({
         >
           Snooze…
         </Menu.Item>
+        {ctxMsg?.from?.address && (
+          <>
+            {inbox && prefs?.inbox_tabs !== false && (
+              <Menu.Item
+                leftSection={<IconArrowsMove size={16} stroke={1.75} />}
+                onClick={() => {
+                  ctx.close();
+                  openMoveSender(senderOf(ctxMsg), ctxMsg.category);
+                }}
+              >
+                Move sender…
+              </Menu.Item>
+            )}
+            {canWrite && (
+              <Menu.Item
+                leftSection={<IconWash size={16} stroke={1.75} />}
+                onClick={() => {
+                  ctx.close();
+                  openCleanUp([senderOf(ctxMsg)]);
+                }}
+              >
+                Clean up this sender…
+              </Menu.Item>
+            )}
+          </>
+        )}
         <Menu.Divider />
         <Menu.Item
           color="red"

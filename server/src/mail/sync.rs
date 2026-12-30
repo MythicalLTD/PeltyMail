@@ -27,6 +27,7 @@ use serde_json::json;
 use tokio::{sync::Notify, task::AbortHandle};
 
 use super::{
+    category,
     imap::{self, Folder, ImapSession},
     parse::{self, Flags, Summary, SummaryInput},
 };
@@ -37,6 +38,7 @@ use crate::{
 };
 
 const LIST_FETCH: &str = "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.65536>)";
+const SORT_FETCH: &str = "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST LIST-POST PRECEDENCE AUTO-SUBMITTED)])";
 /// Messages fetched per IMAP round trip during the initial download.
 const BATCH: usize = 100;
 /// How often every folder is re-checked even without a trigger.
@@ -184,7 +186,7 @@ async fn sync_account(
         return Ok(false);
     };
     if super::is_ews(&acc) {
-        let filter = crate::jmap::ListFilter { text: None, to: None, unread: false, flagged: false };
+        let filter = crate::jmap::ListFilter::default();
         let (total, rows) = super::ews_mail::list(state, &acc, "INBOX", 0, 20, filter, &[]).await?;
         let next = (total, rows.into_iter().map(|m| (m.uid, m.seen, m.flagged)).collect());
         if ews_snapshot.as_ref().is_some_and(|prev| prev != &next) {
@@ -243,8 +245,11 @@ async fn sync_account(
             .await?;
     }
 
+    let contacts = category::known(state, acc.user_id).await?;
     for f in targets {
-        let changed = sync_folder(state, &acc, &mut sess, &f.path, &identities, &mut counter).await?;
+        let sorted = !matches!(f.special, Some("sent" | "junk" | "trash" | "drafts"));
+        let known = sorted.then_some(&contacts);
+        let changed = sync_folder(state, &acc, &mut sess, &f.path, &identities, known, &mut counter).await?;
         if changed {
             state.events.send(
                 acc.user_id,
@@ -296,6 +301,59 @@ async fn clear_progress(state: &AppState, account_id: i32, user_id: Option<i32>)
     }
 }
 
+/// Inbox tab and way to unsubscribe, for the index.
+fn sort(s: &Summary, known: &HashSet<String>) -> (String, Option<String>) {
+    let from = s.from.as_ref().map(|a| a.address.to_lowercase()).unwrap_or_default();
+    (
+        category::classify(s, known.contains(&from)).to_string(),
+        category::Leave::from_headers(&s.headers).way().map(str::to_string),
+    )
+}
+
+/// Sorts messages that were indexed before there were inbox tabs. Only a few headers are fetched.
+async fn sort_older(
+    state: &AppState,
+    acc: &account::Model,
+    sess: &mut ImapSession,
+    folder: &str,
+    known: &HashSet<String>,
+) -> AppResult<bool> {
+    let mut uids: Vec<i64> = MessageIndex::find()
+        .select_only()
+        .column(message_index::Column::Uid)
+        .filter(message_index::Column::AccountId.eq(acc.id))
+        .filter(message_index::Column::Folder.eq(folder))
+        .filter(message_index::Column::Category.is_null())
+        .into_tuple()
+        .all(&state.db)
+        .await?;
+    uids.sort_unstable_by(|a, b| b.cmp(a));
+    for batch in uids.chunks(CHUNK) {
+        let set = batch.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        let fetched: Vec<_> = sess.uid_fetch(&set, SORT_FETCH).await?.try_collect().await?;
+        let mut groups: HashMap<(String, Option<String>), Vec<i64>> = HashMap::new();
+        for f in &fetched {
+            let (Some(uid), Some(raw_header)) = (f.uid, f.header()) else { continue };
+            let s = parse::summary(
+                SummaryInput { uid, raw_header, flags: Flags::default(), size: 0, internal_date: None, text_part: None },
+                &[],
+            );
+            groups.entry(sort(&s, known)).or_default().push(uid as i64);
+        }
+        for ((category, unsubscribe), uids) in groups {
+            MessageIndex::update_many()
+                .col_expr(message_index::Column::Category, Expr::value(category))
+                .col_expr(message_index::Column::Unsubscribe, Expr::value(unsubscribe))
+                .filter(message_index::Column::AccountId.eq(acc.id))
+                .filter(message_index::Column::Folder.eq(folder))
+                .filter(message_index::Column::Uid.is_in(uids))
+                .exec(&state.db)
+                .await?;
+        }
+    }
+    Ok(!uids.is_empty())
+}
+
 /// Syncs one folder. Returns whether anything changed.
 async fn sync_folder(
     state: &AppState,
@@ -303,6 +361,8 @@ async fn sync_folder(
     sess: &mut ImapSession,
     folder: &str,
     identities: &[identity::Model],
+    // contacts of the user; `None` for folders without inbox tabs
+    known_senders: Option<&HashSet<String>>,
     counter: &mut Counter,
 ) -> AppResult<bool> {
     let mbox = imap::select(sess, folder).await?;
@@ -415,6 +475,10 @@ async fn sync_folder(
         }
     }
 
+    if let Some(known) = known_senders {
+        changed |= sort_older(state, acc, sess, folder, known).await?;
+    }
+
     // 3. new messages, newest first, so the top of the list fills in first
     let mut missing: Vec<u32> = server.iter().filter(|u| !known.contains_key(u)).copied().collect();
     missing.sort_unstable_by(|a, b| b.cmp(a));
@@ -442,6 +506,7 @@ async fn sync_folder(
                 identities,
             );
             s.thread_count = 1;
+            let (category, unsubscribe) = known_senders.map(|k| sort(&s, k)).unzip();
             let data = state.cipher.seal(&serde_json::to_string(&s).map_err(anyhow::Error::from)?)?;
             let (search_text, msg_date, has_attachment, from_addr, to_addrs) =
                 super::fts::index_fields(&s);
@@ -458,6 +523,8 @@ async fn sync_folder(
                 has_attachment: Set(has_attachment),
                 from_addr: Set(Some(from_addr).filter(|s| !s.is_empty())),
                 to_addrs: Set(Some(to_addrs).filter(|s| !s.is_empty())),
+                category: Set(category),
+                unsubscribe: Set(unsubscribe.flatten()),
             });
         }
         let n = rows.len() as u64;
@@ -478,6 +545,8 @@ async fn sync_folder(
                         message_index::Column::HasAttachment,
                         message_index::Column::FromAddr,
                         message_index::Column::ToAddrs,
+                        message_index::Column::Category,
+                        message_index::Column::Unsubscribe,
                     ])
                     .to_owned(),
                 )
@@ -544,6 +613,7 @@ pub async fn list(
     size: u32,
     unread: bool,
     flagged: bool,
+    only: Option<Condition>,
 ) -> AppResult<Option<(u32, Vec<Summary>)>> {
     let ready = FolderSync::find()
         .filter(folder_sync::Column::AccountId.eq(acc.id))
@@ -563,6 +633,9 @@ pub async fn list(
     if flagged {
         q = q.filter(message_index::Column::Flagged.eq(true));
     }
+    if let Some(only) = only {
+        q = q.filter(only);
+    }
     let total = q.clone().count(&state.db).await? as u32;
     let rows = q
         .order_by_desc(message_index::Column::Uid)
@@ -576,6 +649,7 @@ pub async fn list(
         let Ok(mut s) = serde_json::from_str::<Summary>(&plain) else { continue };
         s.seen = r.seen;
         s.flagged = r.flagged;
+        s.category = r.category;
         s.thread_count = 1;
         out.push(s);
     }

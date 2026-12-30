@@ -58,6 +58,9 @@ pub struct Summary {
     /// List-Id header value when present (mailing lists / automation rules).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub list_id: Option<String>,
+    /// Inbox tab for the reading user (`mail::category`), where it is known.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub category: Option<String>,
     /// Extra headers kept for automation matching (not shown in the list UI).
     #[serde(skip_serializing, default)]
     pub headers: HashMap<String, String>,
@@ -94,6 +97,8 @@ pub struct Detail {
     pub remote_images: usize,
     pub attachments: Vec<Attachment>,
     pub list_unsubscribe: Option<String>,
+    /// The sender takes a one-click request (RFC 8058).
+    pub list_unsubscribe_post: bool,
     pub bcc: Vec<Addr>,
     /// Set for drafts saved by PeltyMail (used to reopen them in the composer).
     pub draft_id: Option<String>,
@@ -120,6 +125,7 @@ pub struct Detail {
     pub smime: Option<crate::smime::Info>,
 }
 
+#[derive(Default)]
 pub struct Flags {
     pub seen: bool,
     pub flagged: bool,
@@ -399,17 +405,7 @@ pub fn summary(input: SummaryInput<'_>, identities: &[identity_entity::Model]) -
         .next()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let mut headers = HashMap::new();
-    for name in ["List-Id", "List-Unsubscribe", "X-Mailer", "Precedence", "Auto-Submitted", "In-Reply-To", "References"] {
-        if let Some(v) = raw_header_values(input.raw_header, name)
-            .into_iter()
-            .next()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            headers.insert(name.to_ascii_lowercase(), v);
-        }
-    }
+    let headers = kept_headers(input.raw_header);
     Summary {
         preview,
         body_excerpt,
@@ -419,6 +415,7 @@ pub fn summary(input: SummaryInput<'_>, identities: &[identity_entity::Model]) -
         account_id: None,
         folder: None,
         list_id,
+        category: None,
         headers,
         uid: input.uid,
         subject,
@@ -434,6 +431,27 @@ pub fn summary(input: SummaryInput<'_>, identities: &[identity_entity::Model]) -
         has_attachments: attach,
         identity: ident,
     }
+}
+
+/// The headers rules and inbox tabs look at, by lowercase name.
+pub fn kept_headers(raw: &[u8]) -> HashMap<String, String> {
+    [
+        "List-Id",
+        "List-Unsubscribe",
+        "List-Unsubscribe-Post",
+        "List-Post",
+        "X-Mailer",
+        "Precedence",
+        "Auto-Submitted",
+        "In-Reply-To",
+        "References",
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        let v = raw_header_values(raw, name).into_iter().next()?.trim().to_string();
+        (!v.is_empty()).then(|| (name.to_ascii_lowercase(), v))
+    })
+    .collect()
 }
 
 fn header_ids(v: Option<TextList<'_>>) -> Vec<String> {
@@ -552,6 +570,7 @@ pub fn detail(
         remote_images,
         attachments,
         list_unsubscribe,
+        list_unsubscribe_post: summary.headers.contains_key("list-unsubscribe-post"),
         bcc: addrs(msg.bcc()),
         draft_id,
         invite_status: invite

@@ -37,6 +37,7 @@ import { EmptyState } from './components/ui';
 import { IconMail } from '@tabler/icons-react';
 
 // with the editor and the diagrams, only for those who open them
+const NewslettersPage = lazy(() => import('./pages/Newsletters'));
 const AssistantPage = lazy(() => import('./pages/Assistant'));
 const NotesPage = lazy(() => import('./pages/Notes'));
 const PublicNotePage = lazy(() => import('./pages/PublicNote'));
@@ -87,6 +88,7 @@ function Authed() {
             <Route path="/notes/:key" element={<Suspense fallback={<FullLoader />}><NotesPage /></Suspense>} />
             <Route path="/addresses" element={<AddressesPage />} />
             <Route path="/outbox" element={<OutboxPage />} />
+            <Route path="/newsletters" element={<Suspense fallback={<FullLoader />}><NewslettersPage /></Suspense>} />
             <Route path="/snoozed" element={<SnoozedPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/settings/:tab" element={<SettingsPage />} />

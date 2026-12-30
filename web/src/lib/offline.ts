@@ -1,6 +1,7 @@
 //! Encrypted device cache for offline mail (IndexedDB + Web Crypto AES-GCM).
 //! Mail still lives on IMAP/JMAP; this is a per-device sealed copy for reading offline.
 
+import { inTab } from './inbox';
 import {
   api,
   ApiError,
@@ -430,7 +431,12 @@ export async function getListPage(
   try {
     const key = `${accountId}|${folder}|${filterKey(filters)}|${page}`;
     const sealed = await withStore<SealedBlob | undefined>('lists', 'readonly', (s) => s.get(key));
-    return openSealed<MessagePage>(sealed);
+    const saved = await openSealed<MessagePage>(sealed);
+    const { category, ...rest } = (filters ?? {}) as { category?: string };
+    if (saved || !category) return saved;
+    // a tab that was never open: take its mail from the saved copy of the whole folder
+    const all = await getListPage(accountId, folder, rest, page);
+    return all && { ...all, partial: true, messages: inTab(all.messages, category) };
   } catch {
     return null;
   }
@@ -831,7 +837,8 @@ export async function prefetchInbox(
         return;
       }
       try {
-        const detail = await api.get<Detail>(`/accounts/${accountId}/messages/${uid}?folder=${encodeURIComponent(folderPath)}`);
+        // saving a copy is not reading it
+        const detail = await api.get<Detail>(`/accounts/${accountId}/messages/${uid}?folder=${encodeURIComponent(folderPath)}&mark_seen=false`);
         await putDetail(accountId, folderPath, detail);
         bodies += 1;
       } catch (e) {

@@ -55,6 +55,7 @@ import {
 } from '../lib/offline';
 import { currentEndpoint, disablePush } from '../lib/push';
 import { disconnectServer, isDesktopApp, isLocalApp } from '../lib/desktop';
+import { InboxSettings } from '../components/InboxSettings';
 import { DesktopSettings } from '../components/DesktopSettings';
 import { friendlyPasskeyError, passkeysSupported, registerPasskey } from '../lib/webauthn';
 import { keys, useAccounts, useIdentities, useMe, useOAuthProviders, usePrefs } from '../hooks/data';
@@ -372,6 +373,8 @@ function Overview() {
           />
         </Box>
       </RowGroup>
+
+      <InboxSettings />
 
       <RowGroup title="Tracking" footer="Many mails carry a hidden image that reports when you open them, and links that name you. Both are handled on this device. Hidden images stay blocked when you show the other images of a mail.">
         <Box className="pm-settings-switch">

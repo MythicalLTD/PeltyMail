@@ -224,12 +224,7 @@ pub async fn run_rule(
             .all(&state.db)
             .await?;
         if mail::is_jmap(&acc) || mail::is_ews(&acc) {
-            let f = crate::jmap::ListFilter {
-                text: None,
-                to: None,
-                unread: false,
-                flagged: false,
-            };
+            let f = crate::jmap::ListFilter::default();
             let (_, list) = super::mail::live_list(&state, &acc, "INBOX", 0, 500, f, &identities).await?;
             let decisions: Vec<_> = list
                 .iter()

@@ -283,6 +283,19 @@ fn addresses(n: &Node, key: &str) -> Vec<Addr> {
         })
         .collect()
 }
+/// PidTagTransportMessageHeaders, when it was asked for.
+const HEADERS: &str = "0x007D";
+fn transport_headers(n: &Node) -> Option<String> {
+    n.children_named("ExtendedProperty")
+        .find(|p| {
+            // the server leaves out the zeros: 0x7d
+            p.child("ExtendedFieldURI")
+                .and_then(|u| u.attr("PropertyTag"))
+                .and_then(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).ok())
+                == Some(0x7d)
+        })
+        .and_then(|p| p.text_of("Value"))
+}
 fn summary(n: &Node) -> AppResult<(String, Summary)> {
     let f = flags(n);
     Ok((
@@ -315,7 +328,8 @@ fn summary(n: &Node) -> AppResult<(String, Summary)> {
             account_id: None,
             folder: None,
             list_id: None,
-            headers: HashMap::new(),
+            category: None,
+            headers: transport_headers(n).map(|h| crate::mail::parse::kept_headers(h.as_bytes())).unwrap_or_default(),
         },
     ))
 }
@@ -343,6 +357,12 @@ fn restriction(f: &ListFilter<'_>) -> String {
     }
     if let Some(t) = f.text.map(str::trim).filter(|t| !t.is_empty()) {
         parts.push(any_text(t));
+    }
+    if let Some(a) = f.from {
+        parts.push(any(&sender_props(), a));
+    }
+    if let Some(t) = f.before {
+        parts.push(compare("IsLessThan", &field("item:DateTimeReceived"), &super::fmt_utc(t)));
     }
     if let Some(t) = f.to.map(str::trim).filter(|t| !t.is_empty()) {
         // Display names often hide the address; the original headers (0x007D) have it.
@@ -415,18 +435,20 @@ pub async fn list_messages(
         .iter()
         .map(|r| Ok(id(r, "ItemId")?.to_owned()))
         .collect::<AppResult<Vec<_>>>()?;
-    Ok((total, hydrate(c, &ids).await?))
+    Ok((total, hydrate_with(c, &ids, filter.headers).await?))
 }
 
 /// List rows for these items, in the same order.
 pub async fn hydrate(c: &Creds, ids: &[String]) -> AppResult<Vec<(String, Summary)>> {
+    hydrate_with(c, ids, false).await
+}
+
+async fn hydrate_with(c: &Creds, ids: &[String], headers: bool) -> AppResult<Vec<(String, Summary)>> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
     let xml: String = ids.iter().map(|i| item_id_xml(i)).collect();
-    let body = call(
-        c,
-        &get_request(
+    let mut request = get_request(
             &xml,
             &[
                 "item:Subject",
@@ -442,9 +464,11 @@ pub async fn hydrate(c: &Creds, ids: &[String]) -> AppResult<Vec<(String, Summar
                 "message:InternetMessageId",
             ],
             false,
-        ),
-    )
-    .await?;
+        );
+    if headers {
+        request = request.replacen(FLAG, &format!("{FLAG}{}", prop(HEADERS)), 1);
+    }
+    let body = call(c, &request).await?;
     checked(&body, "GetItem", ids.len())?
         .into_iter()
         .map(|m| summary(item(m)?))
@@ -785,7 +809,7 @@ mod tests {
 
     #[test]
     fn filters_become_restrictions() {
-        let f = |text, to, unread, flagged| restriction(&ListFilter { text, to, unread, flagged });
+        let f = |text, to, unread, flagged| restriction(&ListFilter { text, to, unread, flagged, ..Default::default() });
         assert_eq!(f(Some("  "), None, false, false), "");
         let unread = f(None, None, true, false);
         assert!(unread.contains("message:IsRead") && !unread.contains("<t:And>"));

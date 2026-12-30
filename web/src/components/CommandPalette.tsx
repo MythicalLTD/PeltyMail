@@ -93,6 +93,7 @@ export function CommandPalette() {
       { id: 'notes', label: 'Notes', run: () => navigate('/notes') },
       { id: 'new-note', label: 'New note', run: () => navigate('/notes?new=1') },
       { id: 'today-note', label: 'Today’s note', run: () => navigate('/notes?today=1') },
+      { id: 'newsletters', label: 'Newsletters', hint: 'unsubscribe, clean up', run: () => navigate('/newsletters') },
       { id: 'memos', label: 'Memos', run: () => navigate('/memos') },
       { id: 'security', label: 'Security', run: () => navigate('/settings/security') },
       { id: 'search-help', label: 'Search mail…', hint: 'from: to: has:attachment', run: () => navigate(accountId ? `/mail/${accountId}/INBOX?q=` : '/settings') },

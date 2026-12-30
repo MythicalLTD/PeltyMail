@@ -1,3 +1,4 @@
+pub mod category;
 pub mod discover;
 pub mod ews_mail;
 pub mod fts;

@@ -310,6 +310,8 @@ export interface Summary {
   thread_root: string | null;
   thread_count?: number;
   account_id?: number;
+  /** inbox tab, where it is known */
+  category?: string;
   folder?: string;
   list_id?: string | null;
 }
@@ -320,6 +322,10 @@ export interface MessagePage {
   page: number;
   page_size: number;
   has_more: boolean;
+  /** page to ask for next, when it is not simply the following one */
+  next?: number | null;
+  /** total only counts what was looked at */
+  partial?: boolean;
   messages: Summary[];
 }
 
@@ -353,6 +359,8 @@ export interface Detail extends Summary {
   remote_images: number;
   attachments: AttachmentInfo[];
   list_unsubscribe: string | null;
+  /** the sender takes a one-click request (RFC 8058) */
+  list_unsubscribe_post?: boolean;
   bcc: Addr[];
   draft_id: string | null;
   invite?: Invite;
@@ -458,6 +466,8 @@ export interface Prefs {
   block_trackers?: boolean;
   /** take tracking labels out of links; on unless false */
   clean_links?: boolean;
+  /** sort the inbox into tabs; on unless false */
+  inbox_tabs?: boolean;
   /** theme, letters and width of notes, such as "paper-serif-wide" */
   notes_look?: string;
   /** languages of the spelling checker, such as "en,de"; '' = those of the browser, 'off' = none */

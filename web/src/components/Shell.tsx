@@ -36,6 +36,7 @@ import {
   IconCalendar,
   IconAddressBook,
   IconChecklist,
+  IconNews,
   IconNotebook,
   IconNotes,
 } from '@tabler/icons-react';
@@ -682,6 +683,10 @@ export function Sidebar() {
             <IconNotes size={17} stroke={1.6} />
             Memos
           </button>
+          <button className="pm-navitem" data-active={location.pathname === '/newsletters'} onClick={() => navigate('/newsletters')}>
+            <IconNews size={17} stroke={1.6} />
+            Newsletters
+          </button>
           <button className="pm-navitem" data-active={location.pathname === '/outbox'} onClick={() => navigate('/outbox')}>
             <IconClock size={17} stroke={1.6} />
             Scheduled
@@ -1044,6 +1049,7 @@ export function FolderSheet({ opened, onClose }: { opened: boolean; onClose: () 
         ))}
         <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
           <ListRow icon={<IconSparkles size={18} stroke={1.75} />} title="Assistant" chevron={false} onClick={() => go('/assistant')} />
+          <ListRow icon={<IconNews size={18} stroke={1.75} />} title="Newsletters" chevron={false} onClick={() => go('/newsletters')} />
           <ListRow icon={<IconAt size={18} stroke={1.75} />} title="Addresses" chevron={false} onClick={() => go('/addresses')} />
           <ListRow icon={<IconNotes size={18} stroke={1.75} />} title="Memos" chevron={false} onClick={() => go('/memos')} />
         </div>

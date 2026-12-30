@@ -85,6 +85,16 @@ Import your `.p12` or `.pfx` certificate under **Settings → Encryption**, then
 - The subject and the recipients are not encrypted. Drafts of encrypted messages are encrypted for you alone.
 - Encryption needs RSA certificates; P-256 and P-384 certificates can only sign. Whether a certificate was revoked is not checked.
 
+## Smart inbox
+
+The inbox has a tab for mail from **people**, and one each for **newsletters**, **receipts** and **notifications**. **All mail** shows everything together. PeltyMail sorts by the sender, the subject and the mail's headers, without AI and without asking another service. When it is not sure, the mail goes to **People**.
+
+- **Move sender…** in a mail's menu puts a sender in another tab, for the mail you have and for new mail. **Settings → Preferences** lists these choices and can switch the tabs off.
+- **Newsletters** in the sidebar shows who writes to you, how often, and how much of it you read. You can leave several at once. Depending on the sender, PeltyMail sends one request from the server, sends a mail from your address, or gives you the page to finish on.
+- **Clean up** archives a sender's old mail or moves it to Trash. It only touches the inbox and leaves starred mail alone.
+
+Exchange and JMAP mailboxes are sorted while you look at them: the newsletter list covers the newest 1000 mails in the inbox, and the numbers on the tabs count the newest 100 unread ones.
+
 ## Tracking protection
 
 Remote images stay blocked until you press **Show images**. Hidden images that only report that a mail was opened stay blocked even then, and **See who** names who sent them. Links lose labels such as `utm_source` and `fbclid`, and links through Google, Facebook, LinkedIn, Amazon SES and a few others lead straight to the page. This also goes for replies, forwards and printed mail.

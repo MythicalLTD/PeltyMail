@@ -20,6 +20,7 @@ pub mod oauth;
 pub mod passkeys;
 pub mod push;
 pub mod smime;
+pub mod inbox;
 pub mod suite;
 pub mod tasks;
 pub mod transfer;
@@ -300,6 +301,13 @@ pub fn router(state: AppState) -> Router {
             get(suite::list_saved_searches).post(suite::create_saved_search),
         )
         .route("/saved-searches/{id}", delete(suite::delete_saved_search))
+        .route("/inbox/tabs", get(inbox::tabs))
+        .route("/inbox/read", post(inbox::read))
+        .route("/inbox/senders", get(inbox::senders).put(inbox::put_sender))
+        .route("/newsletters", get(inbox::newsletters))
+        .route("/newsletters/unsubscribe", post(inbox::unsubscribe))
+        .route("/newsletters/left", post(inbox::left))
+        .route("/newsletters/clean", post(inbox::clean))
         .route("/labels", get(suite::list_labels).post(suite::create_label))
         .route("/labels/{id}", delete(suite::delete_label))
         .route("/accounts/{id}/labels/apply", post(suite::apply_label))

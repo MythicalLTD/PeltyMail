@@ -595,6 +595,10 @@ pub async fn learn_contacts(state: &AppState, user_id: i32, input: &SendInput) {
             continue;
         };
         let email = mb.email.to_string().to_lowercase();
+        // leaving a mailing list by mail makes nobody a contact
+        if email.split('@').next().is_some_and(|l| l.contains("unsub")) {
+            continue;
+        }
         let name = mb.name.clone().filter(|n| !n.trim().is_empty());
         let existing = Contact::find()
             .filter(contact::Column::UserId.eq(user_id))

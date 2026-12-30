@@ -3,10 +3,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { Anchor, Box, Drawer, Button, Group, Menu, Select, Skeleton, Stack, Text, Textarea, Title, Tooltip, UnstyledButton } from '@mantine/core';
 import { useHotkeys } from '@mantine/hooks';
+import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   IconArchive,
+  IconArrowsMove,
+  IconWash,
   IconDots,
   IconX,
   IconArrowBackUp,
@@ -35,10 +38,10 @@ import {
   IconUsers,
   IconVideo,
 } from '@tabler/icons-react';
-import { api, type Folder, type Summary } from '../lib/api';
+import { api, type Addr, type Folder, type Summary } from '../lib/api';
 import { useBrand } from '../lib/brand';
 import { addrFull, addrLabel, fullDate, humanSize, listDate } from '../lib/format';
-import { useAccounts, useMailAction, useMessage, useThread } from '../hooks/data';
+import { useAccounts, useMailAction, useMessage, usePrefs, useThread } from '../hooks/data';
 import { SnoozeSheet } from '../components/Snooze';
 import { Avatar, Circle, EmptyState } from '../components/ui';
 import { MailFrame, isSimpleHtml } from '../components/MailFrame';
@@ -63,6 +66,7 @@ import {
   type PgpSigStatus,
   verifyClearsigned,
 } from '../lib/pgp';
+import { openCleanUp, openMoveSender, useRefreshInbox } from '../components/InboxTabs';
 import { extractListUnsubscribe, lookalikeWarning, meetingLinksFromText } from '../lib/suiteExtras';
 
 export function Reader({
@@ -84,6 +88,8 @@ export function Reader({
 }) {
   const { data: m, isLoading, error } = useMessage(accountId, folder, uid);
   const { mail: shown, found } = useProtected(m);
+  const { data: prefs } = usePrefs();
+  const sender = (a: Addr) => ({ account_id: accountId, address: a.address, name: a.name });
   const action = useMailAction(accountId, folder);
   const compose = useCompose();
   const confirmDelete = useConfirmDelete();
@@ -268,6 +274,18 @@ export function Reader({
       <Menu.Item disabled={!canWrite} leftSection={<IconBan size={16} />} onClick={() => run('spam')}>
         Mark as spam
       </Menu.Item>
+      {m?.from?.address && (
+        <>
+          {prefs?.inbox_tabs !== false && (
+            <Menu.Item leftSection={<IconArrowsMove size={16} />} onClick={() => openMoveSender(sender(m.from!))}>
+              Move sender…
+            </Menu.Item>
+          )}
+          <Menu.Item disabled={!canWrite} leftSection={<IconWash size={16} />} onClick={() => openCleanUp([sender(m.from!)])}>
+            Clean up this sender…
+          </Menu.Item>
+        </>
+      )}
       <Menu.Divider />
       <Menu.Label>Move to</Menu.Label>
       {folders
@@ -639,7 +657,7 @@ export function Reader({
 
         {m.list_unsubscribe && (
           <div className="pm-reader-block">
-            <Unsubscribe header={m.list_unsubscribe} onMail={(to) => compose({ mode: 'new', accountId, to: [to] })} />
+            <Unsubscribe header={m.list_unsubscribe} oneClick={!!m.list_unsubscribe_post} name={m.from?.name || m.from?.address || 'this list'} mail={{ account_id: accountId, folder, uid: m.uid }} />
           </div>
         )}
       </div>
@@ -803,20 +821,50 @@ function Detail({ label, value }: { label: string; value: string }) {
   );
 }
 
-function Unsubscribe({ header, onMail }: { header: string; onMail: (to: string) => void }) {
-  const http = header.match(/<(https?:[^>]+)>/)?.[1];
-  const mail = header.match(/<mailto:([^>]+)>/)?.[1];
-  if (!http && !mail) return null;
+function Unsubscribe({ header, oneClick, name, mail }: { header: string; oneClick: boolean; name: string; mail: { account_id: number; folder: string; uid: number } }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const refresh = useRefreshInbox();
+  const http = header.match(/<\s*(https?:[^>]+)>/i)?.[1].replace(/\s/g, '');
+  const byMail = /<\s*mailto:[^>]+>/i.test(header);
+  const direct = oneClick && !!http?.startsWith('https:');
+  const [page, setPage] = useState(!direct && !byMail ? http : undefined);
+  if (!http && !byMail) return null;
+  const leave = async () => {
+    setState('busy');
+    try {
+      const r = await api.post<{ done?: string; open?: string }>('/newsletters/unsubscribe', mail);
+      setPage(r.open);
+      setState(r.open ? 'idle' : 'done');
+      refresh();
+    } catch (e) {
+      setState('idle');
+      notifications.show({ color: 'red', title: 'Could not unsubscribe', message: (e as Error).message });
+    }
+  };
+  const ask = () =>
+    modals.openConfirmModal({
+      title: `Unsubscribe from ${name}?`,
+      centered: true,
+      children: (
+        <Text fz={14} c="dimmed">
+          {direct ? 'The server tells the sender to take you off the list.' : 'A mail that asks to take you off the list is sent from your address.'}
+        </Text>
+      ),
+      labels: { confirm: 'Unsubscribe', cancel: 'Cancel' },
+      onConfirm: () => void leave(),
+    });
   return (
     <Text fz={13} c="dimmed">
       Mailing list ·{' '}
-      {http ? (
-        <Anchor href={http} target="_blank" rel="noopener noreferrer" fz={13} c="var(--pm-text)">
-          Unsubscribe
+      {state === 'done' ? (
+        'Unsubscribed. It can take a few days until the mails stop.'
+      ) : page ? (
+        <Anchor href={page} target="_blank" rel="noopener noreferrer" fz={13} c="var(--pm-text)">
+          {direct || byMail ? "Finish on the sender's page" : 'Unsubscribe'}
         </Anchor>
       ) : (
-        <Anchor component="button" fz={13} c="var(--pm-text)" onClick={() => onMail(mail!.split('?')[0])}>
-          Unsubscribe by email
+        <Anchor component="button" fz={13} c="var(--pm-text)" disabled={state === 'busy'} onClick={ask}>
+          {state === 'busy' ? 'Unsubscribing…' : 'Unsubscribe'}
         </Anchor>
       )}
     </Text>

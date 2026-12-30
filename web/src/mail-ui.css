@@ -1861,3 +1861,194 @@ body:has(.pm-phone-mail) {
   .pm-compose-bar > * { flex: 0 1 44px; min-width: 0 !important; border: 0; }
   .pm-compose-bar .mantine-RichTextEditor-control svg { width: 21px; height: 21px; }
 }
+
+/* ---------- inbox tabs: the open one has room for its name, the others show an icon ---------- */
+.pm-itabs {
+  container-type: inline-size;
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+.pm-itab {
+  flex: 1 1 auto;
+  min-width: 40px;
+  height: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pm-control, var(--pm-raised));
+  color: var(--pm-text-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 180ms var(--pm-ease), color 180ms var(--pm-ease), flex-grow 220ms var(--pm-ease);
+}
+.pm-itab > svg {
+  flex-shrink: 0;
+}
+.pm-itab:hover {
+  color: var(--pm-text);
+}
+.pm-itab:focus-visible {
+  outline: 2px solid var(--pm-accent);
+  outline-offset: 2px;
+}
+.pm-itab[aria-selected='true'] {
+  flex-grow: 3;
+  background: var(--pm-nav-icon);
+  color: #fff;
+}
+.pm-itab-label {
+  display: grid;
+  grid-template-columns: 0fr;
+  transition: grid-template-columns 220ms var(--pm-ease);
+}
+.pm-itab-label > span {
+  overflow: hidden;
+  white-space: nowrap;
+}
+.pm-itab[aria-selected='true'] .pm-itab-label {
+  grid-template-columns: 1fr;
+}
+.pm-itab[aria-selected='true'] .pm-itab-label > span {
+  padding-left: 6px;
+}
+.pm-itab-count {
+  margin-left: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+@container (min-width: 640px) {
+  .pm-itab,
+  .pm-itab[aria-selected='true'] {
+    flex: 0 1 auto;
+    padding-inline: 13px;
+  }
+  .pm-itab .pm-itab-label {
+    grid-template-columns: 1fr;
+  }
+  .pm-itab .pm-itab-label > span {
+    padding-left: 6px;
+  }
+}
+@media (max-width: 61.99em) {
+  .pm-itab {
+    height: 42px;
+    border-radius: 13px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-itab,
+  .pm-itab-label {
+    transition: none;
+  }
+}
+
+/* ---------- newsletters ---------- */
+.pm-letters-open {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+.pm-letters-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  /* the same with and without a selection, so the list does not jump */
+  height: 66px;
+  padding: 8px 14px;
+  background: var(--pm-canvas);
+}
+:is(.pm-letters-bar, .pm-letter) .mantine-Checkbox-input {
+  border-radius: 5px;
+  border: 1.5px solid var(--mantine-color-dimmed);
+}
+:is(.pm-letters-bar, .pm-letter) .mantine-Checkbox-input:is(:checked, [data-indeterminate]) {
+  background: var(--pm-nav-icon);
+  border-color: var(--pm-nav-icon);
+}
+:is(.pm-letters-bar, .pm-letter) .mantine-Checkbox-icon {
+  color: #fff;
+}
+.pm-letter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+}
+.pm-letter + .pm-letter {
+  border-top: 1px solid var(--pm-section-stroke);
+}
+.pm-letter[data-picked] {
+  background: color-mix(in srgb, var(--pm-accent) 10%, transparent);
+}
+.pm-letter-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pm-letter-text {
+  display: grid;
+  min-width: 0;
+}
+.pm-letter-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-letter-name {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.pm-letter-sub,
+.pm-letter-state {
+  font-size: 12.5px;
+  color: var(--pm-text-3);
+}
+.pm-letter-state {
+  flex-shrink: 0;
+}
+.pm-letter-state[data-warn] {
+  color: var(--mantine-color-red-text);
+}
+@media (max-width: 61.99em) {
+  .pm-letters-bar {
+    background: var(--pm-sunken);
+  }
+}
+@media (max-width: 36em) {
+  /* the menu has it too */
+  .pm-letter-none,
+  .pm-letter-leave {
+    display: none;
+  }
+  .pm-letter {
+    padding-inline: 12px;
+    gap: 10px;
+  }
+  .pm-letter-text > span.pm-num {
+    white-space: normal;
+  }
+  .pm-letter-state {
+    max-width: 84px;
+    text-align: right;
+  }
+}

@@ -28,7 +28,73 @@ impl MigratorTrait for Migrator {
             Box::new(M0020Notes),
             Box::new(M0021Assistant),
             Box::new(M0022DeviceCache),
+            Box::new(M0023SmartInbox),
         ]
+    }
+}
+
+/// Inbox tabs, and what the user decided about senders.
+struct M0023SmartInbox;
+
+impl MigrationName for M0023SmartInbox {
+    fn name(&self) -> &str {
+        "m0023_smart_inbox"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0023SmartInbox {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for n in ["category", "unsubscribe"] {
+            m.alter_table(Table::alter().table(Alias::new("message_index")).add_column(ColumnDef::new(Alias::new(n)).string()).to_owned())
+                .await?;
+        }
+        m.create_index(
+            Index::create()
+                .name("idx_message_index_category")
+                .table(Alias::new("message_index"))
+                .col(Alias::new("account_id"))
+                .col(Alias::new("folder"))
+                .col(Alias::new("category"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table(Alias::new("mail_senders"))
+                .col(&mut id_col())
+                .col(c("user_id").integer().not_null())
+                .col(c("address").string().not_null())
+                .col(c("category").string())
+                .col(c("unsubscribed_at").big_integer())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("mail_senders"), Alias::new("user_id"))
+                        .to(Alias::new("users"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("idx_mail_senders_user_address")
+                .table(Alias::new("mail_senders"))
+                .col(Alias::new("user_id"))
+                .col(Alias::new("address"))
+                .unique()
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.drop_table(Table::drop().table(Alias::new("mail_senders")).to_owned()).await?;
+        m.drop_index(Index::drop().name("idx_message_index_category").table(Alias::new("message_index")).to_owned()).await?;
+        for n in ["category", "unsubscribe"] {
+            m.alter_table(Table::alter().table(Alias::new("message_index")).drop_column(Alias::new(n)).to_owned()).await?;
+        }
+        Ok(())
     }
 }
 

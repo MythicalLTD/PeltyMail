@@ -87,8 +87,15 @@ export function MailLayout() {
   const title = unified ? 'All inboxes' : toIdentity ? toIdentity.email : toFilter || (folderInfo ? folderLabel(folderInfo) : folder === 'INBOX' ? 'Inbox' : folder);
   const backToList = () => navigate(`/mail/${unified ? 'all' : accountId}/${encodeFolder(folder)}${location.search}`);
 
-  const subtitle = (total: number, loading: boolean) =>
-    loading ? 'Loading…' : `${total.toLocaleString()} message${total === 1 ? '' : 's'}${folderInfo?.unread ? ` · ${folderInfo.unread} unread` : ''}`;
+  // the total is missing where the server only looked at part of the mail
+  const subtitle = (total: number | undefined, loading: boolean, unread: number) =>
+    loading
+      ? 'Loading…'
+      : total === undefined
+        ? unread
+          ? `${unread.toLocaleString()} unread`
+          : 'Nothing unread'
+        : `${total.toLocaleString()} message${total === 1 ? '' : 's'}${unread ? ` · ${unread.toLocaleString()} unread` : ''}`;
 
   // ---------------------------------------------------------------- desktop
   if (desktop) {
@@ -104,7 +111,7 @@ export function MailLayout() {
                 folder={folder}
                 folderInfo={folderInfo}
                 selectedUid={unified ? undefined : uid}
-                header={({ total, loading, refresh, refreshing, markAllRead }) => (
+                header={({ total, unread, loading, refresh, refreshing, markAllRead }) => (
                   <Stack gap={10} className="pm-list-head">
                     <Group justify="space-between" align="center" wrap="nowrap" gap={8}>
                       <div style={{ minWidth: 0, flex: 1 }}>
@@ -112,7 +119,7 @@ export function MailLayout() {
                           {title}
                         </Text>
                         <Text fz={13} c="dimmed" className="pm-num" mt={2}>
-                          {refreshing ? 'Checking for new mail…' : subtitle(total, loading)}
+                          {refreshing ? 'Checking for new mail…' : subtitle(total, loading, unread)}
                         </Text>
                       </div>
                       {markAllRead && (
@@ -167,7 +174,7 @@ export function MailLayout() {
           folder={folder}
           folderInfo={folderInfo}
           sections
-          header={({ total, loading, refresh, refreshing, markAllRead }) => (
+          header={({ total, unread, loading, refresh, refreshing, markAllRead }) => (
             <Stack gap={14} pt={4}>
               {!searching && <AccountSwitcher />}
               {!searching && <PromoCard />}
@@ -180,11 +187,11 @@ export function MailLayout() {
                   <Text fz={13} c="dimmed" className="pm-num">
                     {refreshing
                       ? 'Checking for new mail…'
-                      : searching || search.get('unread') || search.get('flagged') || search.get('to')
+                      : searching || (search.get('unread') && total !== undefined) || search.get('flagged') || search.get('to')
                         ? loading
                           ? 'Loading…'
-                          : `${total.toLocaleString()} message${total === 1 ? '' : 's'}`
-                        : subtitle(total, loading)}
+                          : `${(total ?? 0).toLocaleString()} message${total === 1 ? '' : 's'}`
+                        : subtitle(total, loading, unread)}
                   </Text>
                 </div>
                 {markAllRead && (

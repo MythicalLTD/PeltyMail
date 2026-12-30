@@ -53,6 +53,8 @@ export interface MessageFilters {
   to?: string;
   unread?: boolean;
   flagged?: boolean;
+  /** inbox tab */
+  category?: string;
 }
 
 const INBOX_STUB: Folder[] = [
@@ -369,7 +371,7 @@ export const useThread = (accountId: number, folder: string, uid: number | undef
 
 export function useMessages(accountId: number, folder: string, filters: MessageFilters) {
   const qc = useQueryClient();
-  const filterKey = `${filters.q || ''}|${filters.to || ''}|${filters.unread ? 1 : 0}|${filters.flagged ? 1 : 0}`;
+  const filterKey = `${filters.q || ''}|${filters.to || ''}|${filters.unread ? 1 : 0}|${filters.flagged ? 1 : 0}|${filters.category || ''}`;
   useEffect(() => {
     if (accountId === UNIFIED || accountId <= 0) return;
     let cancelled = false;
@@ -397,6 +399,7 @@ export function useMessages(accountId: number, folder: string, filters: MessageF
       if (filters.to) p.set('to', filters.to);
       if (filters.unread) p.set('unread', 'true');
       if (filters.flagged) p.set('flagged', 'true');
+      if (filters.category) p.set('category', filters.category);
       try {
         const page =
           accountId === UNIFIED
@@ -413,7 +416,7 @@ export function useMessages(accountId: number, folder: string, filters: MessageF
         return cached;
       }
     },
-    getNextPageParam: (last) => (last.has_more ? last.page + 1 : undefined),
+    getNextPageParam: (last) => (last.has_more ? (last.next ?? last.page + 1) : undefined),
     enabled: accountId > 0 || accountId === UNIFIED,
   });
 }
@@ -487,6 +490,7 @@ export function useMailAction(accountId: number, folder: string) {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: keys.folders(accountId) });
+      qc.invalidateQueries({ queryKey: ['messages', accountId, 'tab-counts'] });
     },
   });
 }

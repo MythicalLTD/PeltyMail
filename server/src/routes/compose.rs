@@ -171,6 +171,8 @@ pub struct Prefs {
     pub block_trackers: bool,
     /// take tracking labels out of links
     pub clean_links: bool,
+    /// sort the inbox into tabs
+    pub inbox_tabs: bool,
     /// how notes look: theme, letters and width, such as "paper-serif-wide"
     pub notes_look: String,
     /// languages of the spelling checker, such as "en,de"; "" = those of the browser, "off" = none
@@ -198,6 +200,7 @@ pub struct PrefsInput {
     request_read_receipt: Option<bool>,
     block_trackers: Option<bool>,
     clean_links: Option<bool>,
+    inbox_tabs: Option<bool>,
     notes_look: Option<String>,
     spell_langs: Option<String>,
     spell_words: Option<Vec<String>>,
@@ -298,6 +301,7 @@ async fn user_prefs_raw(state: &AppState, user_id: i32) -> Prefs {
             .unwrap_or(false),
         block_trackers: get("block_trackers").await.is_none_or(|v| v == "1"),
         clean_links: get("clean_links").await.is_none_or(|v| v == "1"),
+        inbox_tabs: get("inbox_tabs").await.is_none_or(|v| v == "1"),
         notes_look: get("notes_look").await.unwrap_or_default(),
         spell_langs: get("spell_langs").await.unwrap_or_default(),
         spell_words: split_list(get("spell_words").await.and_then(|w| state.cipher.open(&w).ok())),
@@ -364,7 +368,7 @@ pub async fn put_prefs(
             .set_setting(&key(user.id, "request_read_receipt"), &flag(r))
             .await?;
     }
-    for (name, on) in [("block_trackers", p.block_trackers), ("clean_links", p.clean_links)] {
+    for (name, on) in [("block_trackers", p.block_trackers), ("clean_links", p.clean_links), ("inbox_tabs", p.inbox_tabs)] {
         if let Some(on) = on {
             state.set_setting(&key(user.id, name), &flag(on)).await?;
         }

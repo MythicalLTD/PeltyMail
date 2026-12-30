@@ -601,11 +601,18 @@ async fn summaries(
         .collect())
 }
 
+#[derive(Clone, Copy, Default)]
 pub struct ListFilter<'a> {
     pub text: Option<&'a str>,
     pub to: Option<&'a str>,
+    /// Sender address.
+    pub from: Option<&'a str>,
+    /// Received before this time (Unix seconds).
+    pub before: Option<i64>,
     pub unread: bool,
     pub flagged: bool,
+    /// Also fill `Summary::headers`. JMAP always does; Exchange sends much more for it.
+    pub headers: bool,
 }
 
 /// (total, newest first)
@@ -626,6 +633,12 @@ pub async fn list(
     }
     if let Some(t) = f.to.map(str::trim).filter(|t| !t.is_empty()) {
         conds.push(json!({"to": t.strip_prefix('*').unwrap_or(t)}));
+    }
+    if let Some(a) = f.from {
+        conds.push(json!({"from": a}));
+    }
+    if let Some(t) = f.before.and_then(|t| chrono::DateTime::from_timestamp(t, 0)) {
+        conds.push(json!({"before": t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)}));
     }
     if f.unread {
         conds.push(json!({"notKeyword": "$seen"}));

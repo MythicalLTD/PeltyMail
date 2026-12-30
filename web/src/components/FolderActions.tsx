@@ -96,6 +96,21 @@ export function useMarkInboxesRead() {
     });
 }
 
+/** Marks one tab of the inbox as read, in one account or in all of them. */
+export function useMarkTabRead() {
+  const qc = useQueryClient();
+  return (accountId: number | undefined, category: string, label: string) =>
+    confirm('Mark all as read?', `Every unread message in ${label} is marked as read.`, 'Mark all as read', false, async () => {
+      try {
+        await api.post('/inbox/read', { account_id: accountId ?? null, category });
+      } catch (e) {
+        notifications.show({ color: 'red', title: 'Not everything could be marked as read', message: (e as Error).message });
+      }
+      void qc.invalidateQueries({ queryKey: ['messages'] });
+      void qc.invalidateQueries({ queryKey: ['folders'] });
+    });
+}
+
 export function useFolderActions(accountId: number) {
   const { data: folders = [] } = useFolders(accountId > 0 ? accountId : undefined);
   const qc = useQueryClient();

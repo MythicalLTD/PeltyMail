@@ -692,6 +692,7 @@ mod tests {
             account_id: None,
             folder: None,
             list_id: None,
+            category: None,
             headers: Default::default(),
         }
     }

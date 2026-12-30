@@ -650,6 +650,32 @@ pub mod message_index {
         pub from_addr: Option<String>,
         #[sea_orm(column_type = "Text", nullable)]
         pub to_addrs: Option<String>,
+        /// Inbox tab (`mail::category`); empty until the message was looked at, and for
+        /// folders that are never sorted (Sent, Junk, Trash, Drafts).
+        pub category: Option<String>,
+        /// How its mailing list can be left: "one_click", "mail" or "page".
+        pub unsubscribe: Option<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// What a user decided about a sender: the inbox tab, and when they unsubscribed.
+pub mod mail_sender {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "mail_senders")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        /// Lowercase.
+        pub address: String,
+        pub category: Option<String>,
+        pub unsubscribed_at: Option<i64>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -1119,6 +1145,7 @@ pub use jmap_id::Entity as JmapId;
 pub use label::Entity as Label;
 pub use memo::Entity as Memo;
 pub use message_assignment::Entity as MessageAssignment;
+pub use mail_sender::Entity as MailSender;
 pub use message_index::Entity as MessageIndex;
 pub use message_label::Entity as MessageLabel;
 pub use message_note::Entity as MessageNote;

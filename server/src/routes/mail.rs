@@ -10,13 +10,14 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::accounts::accessible_account;
+use super::{accounts::accessible_account, inbox::scan};
 use crate::{
     auth::AuthUser,
     entities::{Identity, account, identity},
     error::{AppError, AppResult},
     mail::{
         self,
+        category::{self, Senders},
         imap::{self, ImapSession, quote},
         parse::{self, Flags, SummaryInput},
     },
@@ -82,6 +83,8 @@ pub struct ListQuery {
     /// Group messages of the same conversation into one row.
     #[serde(default)]
     threads: bool,
+    /// One inbox tab (`mail::category`); ignored while searching.
+    category: Option<String>,
 }
 
 fn search_criteria(q: &ListQuery) -> Option<String> {
@@ -141,6 +144,9 @@ pub async fn messages(
     let folder = q.folder.clone().unwrap_or_else(|| "INBOX".into());
     let page = q.page.unwrap_or(0);
     let size = q.page_size.unwrap_or(50).clamp(10, 100);
+    let searching = q.q.as_deref().is_some_and(|t| !t.trim().is_empty())
+        || q.to.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let category = q.category.as_deref().filter(|_| !searching).map(category::parse).transpose()?;
 
     if mail::is_jmap(&acc) || mail::is_ews(&acc) {
         let f = crate::jmap::ListFilter {
@@ -148,9 +154,26 @@ pub async fn messages(
             to: q.to.as_deref(),
             unread: q.unread,
             flagged: q.flagged,
+            ..Default::default()
         };
+        if let Some(category) = category {
+            // not indexed: read on until there is something to show. A page is a block of mail
+            // here, and the total is not known.
+            let senders = Senders::load(&state, user.id).await?;
+            let mut r = scan(&state, &acc, &folder, category, &senders, f, (page, 8, 20), &identities).await?;
+            if q.threads {
+                r.list = group_threads(r.list);
+            }
+            return Ok(Json(json!({
+                "folder": folder, "total": r.list.len(), "page": page, "page_size": size,
+                "has_more": r.next.is_some(), "next": r.next, "partial": true, "messages": r.list,
+            })));
+        }
         let (total, mut list) =
             live_list(&state, &acc, &folder, page, size, f, &identities).await?;
+        if mail::is_jmap(&acc) {
+            Senders::load(&state, user.id).await?.label(&mut list);
+        }
         if q.threads {
             list = group_threads(list);
         }
@@ -161,13 +184,12 @@ pub async fn messages(
 
     // Plain listing (no text / address search): serve from the synced index, and queue a
     // quick background pass so anything new shows up a moment later.
-    let searching = q.q.as_deref().is_some_and(|t| !t.trim().is_empty())
-        || q.to.as_deref().is_some_and(|t| !t.trim().is_empty());
     if !searching {
         if let Some((total, mut list)) =
-            mail::sync::list(&state, &acc, &folder, page, size, q.unread, q.flagged).await?
+            mail::sync::list(&state, &acc, &folder, page, size, q.unread, q.flagged, category.map(|c| category::only(user.id, c))).await?
         {
             state.idle.sync.trigger(acc.id, Some(&folder));
+            Senders::load(&state, user.id).await?.label(&mut list);
             if q.threads {
                 list = group_threads(list);
             }
@@ -243,6 +265,11 @@ pub async fn messages(
         })
         .collect();
     list.sort_by(|a, b| b.uid.cmp(&a.uid));
+    Senders::load(&state, user.id).await?.label(&mut list);
+    if let Some(c) = category {
+        // first sync still running: sort what was fetched
+        list.retain(|m| m.category.as_deref() == Some(c));
+    }
     if q.threads {
         list = group_threads(list);
     }
@@ -253,6 +280,7 @@ pub async fn messages(
         "page": page,
         "page_size": size,
         "has_more": page.saturating_add(1).saturating_mul(size) < total,
+        "partial": category.is_some(),
         "messages": list,
     })))
 }
@@ -835,6 +863,7 @@ pub struct UnifiedQuery {
     flagged: bool,
     #[serde(default)]
     threads: bool,
+    category: Option<String>,
 }
 
 /// Newest INBOX mail of every account, merged by date.
@@ -859,7 +888,16 @@ pub async fn unified(
         unread: q.unread,
         flagged: q.flagged,
         threads: false,
+        category: None,
     };
+    let category = q.category.as_deref().filter(|_| q.q.as_deref().is_none_or(|t| t.trim().is_empty())).map(category::parse).transpose()?;
+    let senders = match category {
+        Some(c) => Some((c, Senders::load(&state, user.id).await?)),
+        None => None,
+    };
+    let senders = senders.as_ref();
+    // totals of accounts that are read live are not known
+    let partial = category.is_some() && accounts.iter().any(|a| mail::is_ews(a) || mail::is_jmap(a));
     let criteria = search_criteria(&lq).unwrap_or_else(|| "ALL".into());
 
     let jobs = accounts.into_iter().map(|acc| {
@@ -875,7 +913,19 @@ pub async fn unified(
                         to: None,
                         unread: lq.unread,
                         flagged: lq.flagged,
+                        ..Default::default()
                     };
+                    if let Some((c, senders)) = senders {
+                        // further down the list, look further back
+                        let r = scan(&state, &acc, "INBOX", c, senders, f, (0, 8 + page, window), &identities).await?;
+                        let mut list = r.list;
+                        for m in list.iter_mut() {
+                            m.account_id = Some(acc.id);
+                        }
+                        // the real total is not known, only that there is more
+                        let total = if r.next.is_some() { list.len().max(window) + 1 } else { list.len() };
+                        return Ok((total, list));
+                    }
                     let (total, mut list) = live_list(
                         &state,
                         &acc,
@@ -890,6 +940,19 @@ pub async fn unified(
                         m.account_id = Some(acc.id);
                     }
                     return Ok((total as usize, list));
+                }
+                if let Some((c, _)) = senders {
+                    let only = Some(category::only(acc.user_id, c));
+                    if let Some((total, mut list)) =
+                        mail::sync::list(&state, &acc, "INBOX", 0, window as u32, lq.unread, lq.flagged, only).await?
+                    {
+                        state.idle.sync.trigger(acc.id, Some("INBOX"));
+                        for m in list.iter_mut() {
+                            m.account_id = Some(acc.id);
+                            m.folder = Some("INBOX".into());
+                        }
+                        return Ok((total as usize, list));
+                    }
                 }
                 let mut sess = open(&state, &acc).await?;
                 imap::select(&mut sess, "INBOX").await?;
@@ -911,6 +974,9 @@ pub async fn unified(
                     list = summaries(&fetched, &identities);
                 }
                 imap::logout(sess).await;
+                if let Some((c, senders)) = senders {
+                    list.retain(|m| senders.category(m) == *c);
+                }
                 for m in list.iter_mut() {
                     m.account_id = Some(acc.id);
                     m.folder = Some("INBOX".into());
@@ -942,6 +1008,7 @@ pub async fn unified(
         "page": page,
         "page_size": size,
         "has_more": page.saturating_add(1).saturating_mul(size) < total as u32,
+        "partial": partial,
         "messages": list,
     })))
 }
