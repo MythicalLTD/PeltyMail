@@ -1,20 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Checkbox, FileButton, Group, Menu, Stack, TagsInput, Text, TextInput, Textarea, UnstyledButton } from '@mantine/core';
+import { Button, Checkbox, FileButton, Group, Menu, Stack, TagsInput, Text, TextInput, UnstyledButton } from '@mantine/core';
 import { useHotkeys, useMediaQuery } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RichTextEditor } from '@mantine/tiptap';
 import { useEditor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import Placeholder from '@tiptap/extension-placeholder';
 import { IconRepeat, IconAlarm, IconArrowUp, IconCheck, IconChevronDown, IconClock, IconDots, IconLock, IconPencil, IconPencilPlus, IconPaperclip, IconTemplate, IconTrash, IconUsers, IconX } from '@tabler/icons-react';
 import { stripHtml, useTemplates } from '../hooks/automation';
 import { api, type ContactInfo, type Detail, type Identity, type SendInput } from '../lib/api';
 import { composeOrigin, enterCompose, leaveCompose, type Leave } from '../lib/composeMotion';
 import { addrFull, escapeHtml, fullDate, htmlToText, humanSize } from '../lib/format';
+import { cleanText } from '../lib/privacy';
 import { keys, useAccounts, useContacts, useIdentities, useMe, usePrefs } from '../hooks/data';
 import { buildPgpMimeEncrypted, encryptText, loadLocalKey, signAndEncrypt, signText } from '../lib/pgp';
 import { mailMerge } from '../lib/suiteExtras';
+import { cleanPaste, insertPictures, mailExtensions, mailHtml, pastedFiles, signatureBlock, speaksOfAttachment, withoutSignature } from '../lib/richText';
+import { FormatMenu, PictureButton, SignatureField, SignatureView, TableTools } from './RichText';
 import { useSmimeCerts } from './Smime';
 import { ListRow, Sheet, SuccessCheck, IdentityMark } from './ui';
 
@@ -102,15 +103,15 @@ const fileToBase64 = (blob: Blob) =>
     r.readAsDataURL(blob);
   });
 
-function quoteBlock(m: Detail) {
+function quoteBlock(m: Detail, tidy: (text: string) => string) {
   const who = m.from ? escapeHtml(addrFull(m.from)) : 'someone';
-  const body = m.text ?? (m.html ? htmlToText(m.html) : '');
+  const body = tidy(m.text ?? (m.html ? htmlToText(m.html) : ''));
   const quoted = escapeHtml(body).split('\n').join('<br>');
   return `<p></p><p>On ${escapeHtml(fullDate(m.date))}, ${who} wrote:</p><blockquote><p>${quoted}</p></blockquote>`;
 }
 
-function forwardBlock(m: Detail) {
-  const body = m.text ?? (m.html ? htmlToText(m.html) : '');
+function forwardBlock(m: Detail, tidy: (text: string) => string) {
+  const body = tidy(m.text ?? (m.html ? htmlToText(m.html) : ''));
   const header = [
     '---------- Forwarded message ----------',
     `From: ${m.from ? addrFull(m.from) : ''}`,
@@ -260,7 +261,9 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   }, [identities, accounts, m]);
 
   const initial = useMemo(() => {
-    if (r) return { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, html: r.html || htmlFromText(r.text) };
+    // links in a quote would tell who first got them
+    const tidy = prefs?.clean_links === false ? (t: string) => t : cleanText;
+    if (r) return { to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, html: r.html ? withoutSignature(r.html) : htmlFromText(r.text) };
     if (!m) {
       const html = opts.bodyHtml || (opts.bodyText ? htmlFromText(opts.bodyText) : '');
       return { to: opts.to ?? [], cc: opts.cc ?? [], bcc: opts.bcc ?? [], subject: opts.subject ?? '', html };
@@ -268,12 +271,12 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     if (opts.mode === 'draft')
       return { to: m.to.map(addrFull), cc: m.cc.map(addrFull), bcc: m.bcc.map(addrFull), subject: m.subject, html: m.html || htmlFromText(m.text || '') };
     const replyTarget = (m.reply_to.length ? m.reply_to : m.from ? [m.from] : []).map(addrFull);
-    if (opts.mode === 'reply') return { to: replyTarget, cc: [], bcc: [], subject: prefixed(m.subject, 'Re'), html: (opts.bodyText ? htmlFromText(opts.bodyText) : '') + quoteBlock(m) };
+    if (opts.mode === 'reply') return { to: replyTarget, cc: [], bcc: [], subject: prefixed(m.subject, 'Re'), html: (opts.bodyText ? htmlFromText(opts.bodyText) : '') + quoteBlock(m, tidy) };
     if (opts.mode === 'replyAll') {
       const others = [...m.to, ...m.cc].filter((a) => !ownAddresses.has(a.address.toLowerCase())).map(addrFull);
-      return { to: replyTarget, cc: others.filter((o) => !replyTarget.includes(o)), bcc: [], subject: prefixed(m.subject, 'Re'), html: quoteBlock(m) };
+      return { to: replyTarget, cc: others.filter((o) => !replyTarget.includes(o)), bcc: [], subject: prefixed(m.subject, 'Re'), html: quoteBlock(m, tidy) };
     }
-    return { to: [], cc: [], bcc: [], subject: prefixed(m.subject, 'Fwd'), html: forwardBlock(m) };
+    return { to: [], cc: [], bcc: [], subject: prefixed(m.subject, 'Fwd'), html: forwardBlock(m, tidy) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -293,6 +296,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   const [sent, setSent] = useState<{ scheduled?: Date } | null>(null);
   const [picker, setPicker] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
+  const [forgot, setForgot] = useState<(() => void) | null>(null);
   const [mergeIds, setMergeIds] = useState<number[]>([]);
   const [mergeFilter, setMergeFilter] = useState('');
   const [customOpen, setCustomOpen] = useState(false);
@@ -345,27 +349,51 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   clear.current.top = mobile ? 80 : 5;
   clear.current.bottom = mobile ? 72 + keyboard : 5;
 
+  // the newest version of the function: the editor keeps the first one it gets
+  const takeFiles = useRef<(files: File[], pos?: number) => void>(() => {});
   const editor = useEditor({
-    editorProps: { scrollThreshold: clear.current, scrollMargin: clear.current },
-    extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true } }), Placeholder.configure({ placeholder: 'Write your message…' })],
+    editorProps: {
+      scrollThreshold: clear.current,
+      scrollMargin: clear.current,
+      transformPastedHTML: (h) => cleanPaste(h),
+      handlePaste: (_, e) => {
+        const list = pastedFiles(e.clipboardData);
+        if (list.length) takeFiles.current(list);
+        return list.length > 0;
+      },
+      handleDrop: (view, e, _slice, moved) => {
+        const list = moved ? [] : [...(e.dataTransfer?.files ?? [])];
+        if (!list.length) return false;
+        e.preventDefault();
+        takeFiles.current(list, view.posAtCoords({ left: e.clientX, top: e.clientY })?.pos);
+        return true;
+      },
+    },
+    extensions: mailExtensions('Write your message…'),
     content: initial.html,
     shouldRerenderOnTransaction: true,
     autofocus: opts.mode === 'new' ? false : 'start',
     onUpdate: () => setEdits((e) => e + 1),
   });
 
-  // forward: bring the original attachments along
+  // forward or go on with a draft: bring the attachments along
+  const [fetching, setFetching] = useState(() => (opts.mode === 'forward' || opts.mode === 'draft') && !!opts.accountId && !!m?.attachments.some((x) => !x.inline));
   useEffect(() => {
-    if (opts.mode !== 'forward' || !m || !opts.accountId) return;
+    if ((opts.mode !== 'forward' && opts.mode !== 'draft') || !m || !opts.accountId) return;
     let cancelled = false;
     (async () => {
       const items: FileItem[] = [];
       for (const a of m.attachments.filter((x) => !x.inline)) {
-        const res = await fetch(`/api/accounts/${opts.accountId}/messages/${m.uid}/attachments/${a.index}?folder=${encodeURIComponent(opts.folder || 'INBOX')}`);
-        if (!res.ok) continue;
+        const res = await fetch(`/api/accounts/${opts.accountId}/messages/${m.uid}/attachments/${a.index}?folder=${encodeURIComponent(opts.folder || 'INBOX')}`).catch(() => null);
+        if (!res?.ok) {
+          if (!cancelled) notifications.show({ color: 'red', message: `“${a.filename}” could not be loaded. Attach it again.` });
+          continue;
+        }
         items.push({ filename: a.filename, content_type: a.content_type, data: await fileToBase64(await res.blob()), size: a.size });
       }
-      if (!cancelled) setFiles((f) => [...items, ...f]);
+      if (cancelled) return;
+      if (items.length) setFiles((f) => [...items, ...f]);
+      setFetching(false);
     })();
     return () => {
       cancelled = true;
@@ -382,16 +410,30 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     setEdits((e) => e + 1);
   }, [to, cc, bcc, subject, identityId, localPart, files, encrypt]);
 
+  const LIMIT = 25 * 1024 * 1024;
+  const used = () => files.reduce((s, f) => s + f.size, 0) + (editor?.getHTML().length ?? 0) * 0.75;
+  const tooBig = () => notifications.show({ message: 'Attachments and pictures are limited to 25 MB in total.' });
   const addFiles = async (list: File[]) => {
-    const total = files.reduce((s, f) => s + f.size, 0) + list.reduce((s, f) => s + f.size, 0);
-    if (total > 25 * 1024 * 1024) {
-      notifications.show({ message: 'Attachments are limited to 25 MB in total.' });
+    if (used() + list.reduce((s, f) => s + f.size, 0) > LIMIT) {
+      tooBig();
       return;
     }
     const items = await Promise.all(
       list.map(async (f) => ({ filename: f.name, content_type: f.type || 'application/octet-stream', data: await fileToBase64(f), size: f.size })),
     );
     setFiles((cur) => [...cur, ...items]);
+  };
+  const addPictures = async (list: File[], pos?: number) => {
+    if (!editor || !list.length) return;
+    const { failed, full } = await insertPictures(editor, list, { pos, room: LIMIT - used() });
+    if (full) tooBig();
+    // for example HEIC photos outside Safari
+    if (failed.length) await addFiles(failed);
+  };
+  takeFiles.current = (list, pos) => {
+    const rest = list.filter((f) => !f.type.startsWith('image/'));
+    void addPictures(list.filter((f) => f.type.startsWith('image/')), pos);
+    if (rest.length) void addFiles(rest);
   };
 
   const fromAddress = identity?.wildcard ? `${localPart.trim()}@${identity.email.slice(2)}` : identity?.email;
@@ -405,10 +447,10 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
 
   const buildBody = (forDraft = false): SendInput | null => {
     if (!identity) return null;
-    const html = editor?.getHTML() ?? '';
-    const sig = forDraft ? '' : identity.signature?.trim();
-    const fullHtml = sig ? `${html}<p>--<br>${escapeHtml(sig).split('\n').join('<br>')}</p>` : html;
-    const text = htmlToText(html) + (sig ? `\n\n-- \n${sig}` : '');
+    const html = mailHtml(editor?.getHTML() ?? '');
+    const sig = signatureBlock(forDraft ? '' : (identity.signature ?? ''));
+    const fullHtml = html + sig.html;
+    const text = htmlToText(html) + sig.text;
     return {
       identity_id: identity.id,
       from_address: identity.wildcard && localPart.trim() ? fromAddress : undefined,
@@ -427,11 +469,12 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     };
   };
 
-  const isEmpty = () => !subject.trim() && to.length === 0 && !(editor?.getText() ?? '').trim() && files.length === 0;
+  const isEmpty = () => !subject.trim() && to.length === 0 && !(editor?.getText() ?? '').trim() && !/<(img|table)\b/.test(editor?.getHTML() ?? '') && files.length === 0;
 
   const saveDraft = async () => {
     const body = buildBody(true);
-    if (!body || isEmpty()) return;
+    // while the old attachments load, saving would lose them
+    if (!body || fetching || isEmpty()) return;
     const version = edits;
     setDraftState('saving');
     try {
@@ -457,12 +500,12 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     const t = setTimeout(saveDraft, 2500);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [edits, sent]);
+  }, [edits, sent, fetching]);
 
   const close = async () => {
     if (leaving.current) return;
     // the draft is on its way before the window goes, so closing never waits for the server
-    const saving = !sent && edits !== savedVersion.current && !isEmpty() ? saveDraft() : null;
+    const saving = !sent && !fetching && edits !== savedVersion.current && !isEmpty() ? saveDraft() : null;
     void leave('close');
     if (saving) {
       await saving;
@@ -479,7 +522,9 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     }
   };
 
-  const send = async (at?: Date) => {
+  const forgotten = () => files.length === 0 && speaksOfAttachment(editor?.getHTML() ?? '', opts.mode === 'new' ? subject : '');
+
+  const send = async (at?: Date, sure = false) => {
     if (!identity) return notifications.show({ message: 'Choose who to send from.' });
     if (identity.wildcard && !localPart.trim()) return notifications.show({ message: 'Type the address to send from.' });
     if (to.length + cc.length + bcc.length === 0) return notifications.show({ message: 'Add at least one recipient.' });
@@ -493,6 +538,12 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     if (!smime && (encrypt || sign) && !loadLocalKey()) {
       return notifications.show({ message: 'Create a PGP key under Settings → Encryption first.' });
     }
+    // PGP here covers the text only: never leave something out without a word
+    if (!smime && (encrypt || sign) && ((encrypt && files.length > 0) || /<img\b/.test(editor?.getHTML() ?? ''))) {
+      return notifications.show({ message: `PGP protects only text here. Remove the ${encrypt && files.length > 0 ? 'attachments' : 'pictures'}, or use S/MIME.` });
+    }
+    if (fetching) return notifications.show({ message: 'The attachments are still loading. Try again in a moment.' });
+    if (!sure && forgotten()) return setForgot(() => () => void send(at, true));
     const body = buildBody()!;
     if (!smime && (encrypt || sign)) {
       try {
@@ -590,12 +641,13 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     });
   };
 
-  const sendMerge = async () => {
+  const sendMerge = async (sure = false) => {
     if (!identity) return notifications.show({ message: 'Choose who to send from.' });
     if (identity.wildcard && !localPart.trim()) return notifications.show({ message: 'Type the address to send from.' });
     if (encrypt || sign) return notifications.show({ message: 'Turn off Encrypt/Sign before mail merge.' });
     const selected = contacts.filter((c) => mergeIds.includes(c.id));
     if (selected.length === 0) return notifications.show({ message: 'Pick at least one contact.' });
+    if (!sure && forgotten()) return setForgot(() => () => void sendMerge(true));
     const base = buildBody();
     if (!base) return;
     setMergeOpen(false);
@@ -664,7 +716,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
     editor?.chain().focus().insertContent(t.body).run();
   };
   const saveTemplate = async () => {
-    const html = editor?.getHTML() ?? '';
+    const html = mailHtml(editor?.getHTML() ?? '');
     const name = subject.trim() || stripHtml(html).slice(0, 40) || 'Untitled';
     try {
       await api.post('/templates', { name, subject, body: html });
@@ -691,11 +743,12 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
           </button>
         )}
       </FileButton>
+      <PictureButton size={21} onFiles={(f) => void addPictures(f)} />
       <RichTextEditor.Bold />
       <RichTextEditor.Italic />
       <RichTextEditor.BulletList />
-      <RichTextEditor.Blockquote />
       <RichTextEditor.Link />
+      <FormatMenu editor={editor} size={21} />
       <Menu position="top-end" width={250}>
         <Menu.Target>
           <button type="button" className="pm-compose-icon" aria-label="More options">
@@ -741,7 +794,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
   );
 
   return (
-    <Sheet opened onClose={close} title={sent || mobile ? undefined : title} size="100%" width={680} closeOnClickOutside={false} withCloseButton={!mobile} className="pm-compose-sheet">
+    <Sheet opened onClose={close} title={sent || mobile ? undefined : title} size="100%" width={750} closeOnClickOutside={false} withCloseButton={!mobile} className="pm-compose-sheet">
       {sent ? (
         <Stack align="center" gap={16} py={48} className="pm-rise">
           <SuccessCheck />
@@ -753,7 +806,18 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
           </Text>
         </Stack>
       ) : (
-        <div className="pm-compose" ref={entered} style={keyboard ? { paddingBottom: keyboard } : undefined}>
+        <div
+          className="pm-compose"
+          ref={entered}
+          style={keyboard ? { paddingBottom: keyboard } : undefined}
+          // files dropped next to the text are attachments
+          onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()}
+          onDrop={(e) => {
+            if (e.defaultPrevented || !e.dataTransfer.files.length) return;
+            e.preventDefault();
+            void addFiles([...e.dataTransfer.files]);
+          }}
+        >
           {mobile && (
             <div className="pm-compose-top">
               <button type="button" className="pm-compose-icon" onClick={() => void close()} aria-label="Close">
@@ -864,6 +928,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
               </div>
             )}
 
+            <TableTools editor={editor} />
             {mobile ? phoneBar : (
             <div className="pm-compose-bar">
               <RichTextEditor.Toolbar sticky={false} className="pm-compose-format">
@@ -871,12 +936,13 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
                   <RichTextEditor.Bold />
                   <RichTextEditor.Italic />
                   <RichTextEditor.BulletList />
-                  <RichTextEditor.Blockquote />
                   <RichTextEditor.Link />
                 </RichTextEditor.ControlsGroup>
               </RichTextEditor.Toolbar>
 
               <div className="pm-compose-tools">
+                <FormatMenu editor={editor} />
+                <PictureButton onFiles={(f) => void addPictures(f)} />
                 <FileButton onChange={(f) => f && addFiles(f)} multiple>
                   {(props) => (
                     <button type="button" className="pm-compose-icon" onClick={props.onClick} aria-label="Attach files" title="Attach files">
@@ -1030,6 +1096,37 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
           </Button>
         </Stack>
       </Sheet>
+      <Sheet opened={!!forgot} onClose={() => setForgot(null)} title="Did you forget the attachment?" size="auto" width={420}>
+        <Stack>
+          <Text fz={14} c="dimmed">
+            Your message mentions an attachment, but nothing is attached.
+          </Text>
+          <FileButton
+            multiple
+            onChange={(f) => {
+              setForgot(null);
+              if (f.length) void addFiles(f);
+            }}
+          >
+            {(props) => (
+              <Button size="lg" fullWidth leftSection={<IconPaperclip size={18} />} onClick={props.onClick}>
+                Attach a file
+              </Button>
+            )}
+          </FileButton>
+          <Button
+            size="lg"
+            fullWidth
+            variant="default"
+            onClick={() => {
+              setForgot(null);
+              forgot?.();
+            }}
+          >
+            Send anyway
+          </Button>
+        </Stack>
+      </Sheet>
       <Sheet opened={remindOpen} onClose={() => setRemindOpen(false)} title="Remind me if nobody replies" size="auto" width={420}>
         <div className="pm-card pm-group" style={{ background: 'var(--pm-sunken)', boxShadow: 'none' }}>
           {[undefined, 1, 3, 7, 14].map((d) => (
@@ -1125,7 +1222,7 @@ function ComposeModal({ opts, onClose, reopen }: { opts: ComposeOptions; onClose
               ))
             )}
           </div>
-          <Button size="lg" fullWidth leftSection={<IconUsers size={18} />} loading={sending} onClick={sendMerge} disabled={mergeIds.length === 0}>
+          <Button size="lg" fullWidth leftSection={<IconUsers size={18} />} loading={sending} onClick={() => void sendMerge()} disabled={mergeIds.length === 0}>
             Send {mergeIds.length || ''} personalized
           </Button>
         </Stack>
@@ -1219,16 +1316,7 @@ function SignatureEditor({ identity }: { identity: Identity }) {
   if (value !== null) {
     return (
       <Stack gap={8} className="pm-compose-sig">
-        <Textarea
-          label={`Signature for ${identity.email}`}
-          description="Added to every message you send from this address"
-          autosize
-          autoFocus
-          minRows={2}
-          maxRows={8}
-          value={value}
-          onChange={(e) => setValue(e.currentTarget.value)}
-        />
+        <SignatureField label={`Signature for ${identity.email}`} description="Added to every message you send from this address" autoFocus value={value} onChange={setValue} />
         <Group gap={8}>
           <Button size="xs" loading={saving} onClick={() => void save()}>
             Save signature
@@ -1241,8 +1329,26 @@ function SignatureEditor({ identity }: { identity: Identity }) {
     );
   }
   return (
-    <button type="button" className="pm-compose-sig pm-sig-edit" onClick={() => setValue(identity.signature ?? '')} title="Edit signature">
-      {identity.signature ? `--\n${identity.signature}` : '+ Add a signature for this address'}
-    </button>
+    <div
+      role="button"
+      tabIndex={0}
+      className="pm-compose-sig pm-sig-edit"
+      title="Edit signature"
+      aria-label="Edit signature"
+      onClickCapture={(e) => {
+        e.preventDefault(); // a link in the signature is not opened
+        setValue(identity.signature ?? '');
+      }}
+      onKeyDown={(e) => e.key === 'Enter' && setValue(identity.signature ?? '')}
+    >
+      {identity.signature ? (
+        <>
+          --
+          <SignatureView value={identity.signature} />
+        </>
+      ) : (
+        '+ Add a signature for this address'
+      )}
+    </div>
   );
 }

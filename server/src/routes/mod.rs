@@ -14,6 +14,7 @@ pub mod keys;
 pub mod mail;
 pub mod mcp;
 pub mod media;
+pub mod notes;
 pub mod oab;
 pub mod oauth;
 pub mod passkeys;
@@ -36,7 +37,7 @@ use serde_json::{Value, json};
 use tower_http::{
     compression::CompressionLayer,
     services::{ServeDir, ServeFile},
-    set_header::SetResponseHeaderLayer,
+    set_header::{SetResponseHeader, SetResponseHeaderLayer},
     trace::TraceLayer,
 };
 
@@ -385,6 +386,25 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/users/{id}/role", put(enterprise::assign_role))
         .route("/admin/users/{id}/avatar", get(media::admin_user_avatar))
         .route("/admin/sso", get(enterprise::sso).put(enterprise::save_sso))
+        // notes
+        .route("/notes", get(notes::list))
+        .route("/notes/export", get(notes::export))
+        .route(
+            "/notes/{key}",
+            put(notes::save).delete(notes::purge).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/notes/{key}/versions", get(notes::versions))
+        .route("/notes/{key}/versions/{id}", get(notes::version))
+        .route("/notes/{key}/public", put(notes::publish))
+        .route(
+            "/notes/files/{key}",
+            get(notes::file)
+                .put(notes::add_file)
+                .delete(notes::delete_file)
+                .layer(DefaultBodyLimit::max(notes::MAX_FILE)),
+        )
+        .route("/public/notes/{token}", get(notes::public_note))
+        .route("/public/notes/{token}/files/{key}", get(notes::public_file))
         // Public schema for ChatGPT Custom GPT Actions (no auth: describes endpoints only).
         .route("/v1/openapi.json", get(openapi_spec))
         .nest("/v1", v1())
@@ -402,10 +422,17 @@ pub fn router(state: AppState) -> Router {
 
     let web_dir = state.cfg.web_dir.clone();
     let index = web_dir.join("index.html");
+    // public notes are for people with the link, not for search engines
+    let public_page = SetResponseHeader::overriding(
+        ServeFile::new(&index),
+        axum::http::HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static("noindex, nofollow"),
+    );
     let spa = ServeDir::new(&web_dir).fallback(ServeFile::new(index));
 
     let app = Router::new()
         .route("/manifest.webmanifest", get(branding::manifest))
+        .route_service("/p/{token}", public_page)
         .nest("/api", api)
         .fallback_service(spa)
         .layer(SetResponseHeaderLayer::if_not_present(

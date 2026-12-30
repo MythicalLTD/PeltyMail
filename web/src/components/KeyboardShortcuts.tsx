@@ -49,6 +49,10 @@ export function KeyboardShortcuts() {
         e.preventDefault();
         navigate('/tasks');
       }
+      if (g && e.key === 'n') {
+        e.preventDefault();
+        navigate('/notes');
+      }
       if (g && e.key === 'm') {
         e.preventDefault();
         navigate('/memos');

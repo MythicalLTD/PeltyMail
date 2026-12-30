@@ -2820,7 +2820,7 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
   padding: 4px;
   border-radius: 999px;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 2px;
   border: 1px solid var(--pm-glass-stroke);
   background: rgba(22, 22, 25, 0.92);
@@ -2937,6 +2937,45 @@ html[data-style='simple'] .pm-settings-pane .pm-card {
 
 .pm-reader-block {
   margin-bottom: 12px;
+}
+
+.pm-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+}
+button.pm-checks {
+  cursor: pointer;
+}
+.pm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 2px 6px;
+  border-radius: 999px;
+  background: var(--pm-nav-active);
+  color: var(--pm-text-3);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.pm-check[data-tone='plain'] {
+  color: var(--pm-text);
+}
+.pm-check[data-tone='good'] {
+  background: color-mix(in srgb, #30d158 14%, transparent);
+  color: var(--mantine-color-teal-text);
+}
+.pm-check[data-tone='bad'] {
+  background: color-mix(in srgb, #ff453a 14%, transparent);
+  color: var(--mantine-color-red-text);
 }
 
 .pm-reader-banner {
@@ -3707,7 +3746,7 @@ html[data-glass='on'] .pm-topbar-glass,
   top: 4px;
   bottom: 4px;
   left: 4px;
-  width: calc((100% - 8px) / 5);
+  width: calc((100% - 8px) / 6);
   border-radius: 14px;
   background: var(--lg-lens);
   box-shadow: var(--lg-edge), 0 3px 10px rgba(0, 0, 0, 0.2);
@@ -4408,4 +4447,233 @@ html.pm-wco[data-style='float'] .pm-desktop-shell {
   .pm-welcome-part {
     transform: translate(var(--x), var(--y)) rotate(var(--turn));
   }
+}
+
+/* ---------- editor: tables, pictures, formatting ---------- */
+.pm-editor .ProseMirror table,
+.pm-sig-view table {
+  border-collapse: collapse;
+  margin: 8px 0;
+  max-width: 100%;
+}
+
+.pm-editor .ProseMirror :is(td, th),
+.pm-sig-view :is(td, th) {
+  position: relative;
+  min-width: 48px;
+  padding: 6px 10px;
+  border: 1px solid var(--pm-text-3);
+  text-align: left;
+  vertical-align: top;
+}
+
+.pm-editor .ProseMirror :is(td, th) > p,
+.pm-sig-view p {
+  margin: 0;
+}
+
+/* no lines when sent: only hinted at here */
+.pm-editor .ProseMirror table[data-plain='true'] :is(td, th) {
+  border: 1px dashed var(--pm-border);
+}
+
+.pm-sig-view table[data-plain='true'] :is(td, th) {
+  border: 0;
+  padding: 0 12px 0 0;
+}
+
+.pm-editor .ProseMirror .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--pm-accent);
+  opacity: 0.18;
+  pointer-events: none;
+}
+
+.pm-editor .ProseMirror img,
+.pm-sig-view img {
+  max-width: 100%;
+  height: auto !important;
+}
+
+.pm-editor .ProseMirror [data-resize-wrapper] {
+  max-width: 100%;
+}
+
+.pm-editor .ProseMirror .ProseMirror-selectednode img {
+  outline: 2px solid var(--pm-accent);
+  outline-offset: 2px;
+}
+
+.pm-editor .ProseMirror [data-resize-handle] {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--pm-surface);
+  border-radius: 999px;
+  background: var(--pm-accent);
+  opacity: 0;
+  z-index: 1;
+}
+
+.pm-editor .ProseMirror [data-resize-handle='bottom-right'] { cursor: nwse-resize; }
+.pm-editor .ProseMirror [data-resize-handle='top-left'] { cursor: nwse-resize; }
+.pm-editor .ProseMirror [data-resize-handle='bottom-left'] { cursor: nesw-resize; }
+.pm-editor .ProseMirror [data-resize-handle='top-right'] { cursor: nesw-resize; }
+
+.pm-editor .ProseMirror .ProseMirror-selectednode [data-resize-handle],
+.pm-editor .ProseMirror [data-resize-container]:hover [data-resize-handle] {
+  opacity: 1;
+}
+
+.pm-format {
+  display: grid;
+  gap: 8px;
+  padding: 4px;
+}
+
+.pm-format-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.pm-format-icons {
+  gap: 2px;
+}
+
+.pm-format-label {
+  width: 48px;
+  font-size: 12px;
+  color: var(--pm-text-3);
+}
+
+.pm-format-chip {
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--pm-sunken);
+  color: var(--pm-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pm-format-chip[data-active] {
+  background: var(--pm-accent);
+  color: #fff;
+}
+
+.pm-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.pm-swatch[data-active] {
+  box-shadow: 0 0 0 2px var(--pm-raised), 0 0 0 4px var(--pm-accent);
+}
+
+.pm-swatch-none {
+  background: linear-gradient(135deg, transparent 46%, #e03131 46% 54%, transparent 54%);
+  box-shadow: inset 0 0 0 1px var(--pm-text-3);
+}
+
+.pm-format-chip:focus-visible,
+.pm-swatch:focus-visible {
+  outline: 2px solid var(--pm-accent);
+  outline-offset: 2px;
+}
+
+.pm-compose-icon[data-active] {
+  background: var(--pm-sunken);
+  color: var(--pm-text);
+}
+
+.pm-table-tools {
+  position: sticky;
+  bottom: 60px;
+  z-index: 2;
+  align-self: center;
+  display: flex;
+  gap: 2px;
+  margin: 8px 0;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--pm-raised);
+  box-shadow: var(--pm-elev-2);
+}
+
+.pm-sig-view {
+  white-space: normal;
+}
+
+.pm-editor .pm-sig-view .ProseMirror {
+  min-height: 0 !important;
+  padding: 0 !important;
+  font-size: 13px !important;
+}
+
+.pm-sig-label {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.pm-sig-desc {
+  font-size: 12px;
+  color: var(--pm-text-2);
+}
+
+.pm-sig-editor {
+  margin-top: 6px;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: var(--pm-sunken) !important;
+}
+
+.pm-sig-editor .mantine-RichTextEditor-content .ProseMirror {
+  min-height: 72px !important;
+  padding: 8px 0 !important;
+}
+
+.pm-sig-editor .ProseMirror p {
+  margin: 0;
+}
+
+.pm-sig-editor .pm-table-tools {
+  position: static;
+}
+
+.pm-sig-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+@media (min-width: 48.0625em) {
+  /* the toolbar stays in sight under a long message, and the title over it */
+  .pm-compose-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    padding-bottom: 10px;
+    background: var(--pm-surface);
+  }
+
+  .pm-compose-sheet .mantine-Modal-header {
+    background: var(--pm-surface) !important;
+  }
+}
+
+.pm-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

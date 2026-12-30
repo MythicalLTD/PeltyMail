@@ -5,6 +5,7 @@ pub mod identity;
 pub mod idle;
 pub mod imap;
 pub mod parse;
+pub mod sender_check;
 pub mod smtp;
 pub mod sync;
 

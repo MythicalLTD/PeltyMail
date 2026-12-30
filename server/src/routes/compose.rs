@@ -167,6 +167,12 @@ pub struct Prefs {
     pub dismissed: Vec<String>,
     /// ask recipients for a read receipt when sending (Disposition-Notification-To)
     pub request_read_receipt: bool,
+    /// take hidden images that report an opened mail out of mails
+    pub block_trackers: bool,
+    /// take tracking labels out of links
+    pub clean_links: bool,
+    /// how notes look: theme, letters and width, such as "paper-serif-wide"
+    pub notes_look: String,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +192,9 @@ pub struct PrefsInput {
     last_account: Option<i32>,
     dismissed: Option<Vec<String>>,
     request_read_receipt: Option<bool>,
+    block_trackers: Option<bool>,
+    clean_links: Option<bool>,
+    notes_look: Option<String>,
 }
 
 const THEMES: &[&str] = &["dark", "light", "auto"];
@@ -281,6 +290,9 @@ async fn user_prefs_raw(state: &AppState, user_id: i32) -> Prefs {
             .await
             .map(|v| v == "1")
             .unwrap_or(false),
+        block_trackers: get("block_trackers").await.is_none_or(|v| v == "1"),
+        clean_links: get("clean_links").await.is_none_or(|v| v == "1"),
+        notes_look: get("notes_look").await.unwrap_or_default(),
     }
 }
 
@@ -343,6 +355,17 @@ pub async fn put_prefs(
         state
             .set_setting(&key(user.id, "request_read_receipt"), &flag(r))
             .await?;
+    }
+    for (name, on) in [("block_trackers", p.block_trackers), ("clean_links", p.clean_links)] {
+        if let Some(on) = on {
+            state.set_setting(&key(user.id, name), &flag(on)).await?;
+        }
+    }
+    if let Some(l) = p.notes_look {
+        if !valid_slug(&l) {
+            return Err(AppError::BadRequest("unknown look".into()));
+        }
+        state.set_setting(&key(user.id, "notes_look"), &l).await?;
     }
     if let Some(t) = p.theme {
         if !THEMES.contains(&t.as_str()) {

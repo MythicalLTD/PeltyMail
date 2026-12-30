@@ -512,3 +512,28 @@ async fn smime_from_import_to_reading() {
     assert_eq!(list.len(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// Pictures in the text are sent as parts, come back in drafts, and are no attachments.
+#[tokio::test]
+async fn pictures_in_the_text() {
+    use super::super::parse::{Flags, detail};
+    let (state, user, _, ident) = setup("http://127.0.0.1:1/ews".into()).await;
+    let one = format!("<img src=\"data:image/png;base64,{}\" width=\"40\">", STANDARD.encode("first picture"));
+    let two = format!("<img alt=\"x\" src=\"data:image/jpeg;base64,{}\">", STANDARD.encode("second picture"));
+    let broken = "<img src=\"data:image/png;base64,A\">";
+    let html = format!("<p>Look</p>{one}<table><tbody><tr><td style=\"border:1px solid #ccc\">{two}</td></tr></tbody></table>{one}{broken}");
+    for (files, draft) in [(json!([]), false), (json!([{"filename": "a.txt", "content_type": "text/plain", "data": STANDARD.encode("in the file")}]), true)] {
+        let input = json!({"identity_id": ident.id, "to": ["bo@example.test"], "subject": "Plan", "text": "Look", "html": html, "attachments": files});
+        let raw = crate::outbox::build(&state, user.id, &serde_json::from_value(input).unwrap(), draft).await.unwrap().message.formatted();
+        let sent = String::from_utf8_lossy(&raw);
+        assert_eq!((sent.matches("Content-ID:").count(), sent.contains("multipart/related")), (2, true));
+        let flags = Flags { seen: true, flagged: false, answered: false, draft };
+        let m = detail(1, &raw, flags, None, std::slice::from_ref(&ident)).unwrap();
+        let back = m.html.unwrap();
+        assert_eq!(back.matches(&STANDARD.encode("first picture")).count(), 2, "{back}");
+        assert!(back.contains(&STANDARD.encode("second picture")) && back.contains("border:1px solid #ccc"));
+        assert_eq!(m.attachments.iter().filter(|a| !a.inline).count(), usize::from(draft));
+        assert_eq!(m.summary.has_attachments, draft);
+    }
+    assert!(crate::outbox::is_rich("<p>Ana</p>") && !crate::outbox::is_rich("Ana <ana@example.test>"));
+}

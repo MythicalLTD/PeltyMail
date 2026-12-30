@@ -61,7 +61,10 @@ export const lockNow = () => api.post('/desktop/lock');
 export const connectServer = (url: string) => api.post('/desktop/server', { url });
 export const makeMailApp = () => api.post('/desktop/mail-app');
 /** Shows the mailboxes on this computer or those of the server. The window opens again. */
-export const showPlace = (local: boolean) => api.post('/desktop/view', { local });
+export async function showPlace(local: boolean) {
+  if (!(await import('./notes').then((n) => n.safeToLeave()))) return;
+  await api.post('/desktop/view', { local });
+}
 /** Signs out of the server and goes back to the mailboxes on this computer. */
 export async function disconnectServer() {
   const { clearOffline } = await import('./offline');

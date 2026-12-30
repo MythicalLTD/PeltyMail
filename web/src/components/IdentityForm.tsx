@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Group, Select, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
+import { Button, Group, Select, Stack, Switch, Text, TextInput } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { notifications } from '@mantine/notifications';
 import { useQueryClient } from '@tanstack/react-query';
@@ -7,6 +7,7 @@ import { IconAsterisk, IconInfoCircle } from '@tabler/icons-react';
 import { api, type Identity } from '../lib/api';
 import { keys, useAccounts } from '../hooks/data';
 import { AvatarEditor } from './AvatarEditor';
+import { SignatureField } from './RichText';
 import { monogram } from './ui';
 
 export function IdentityForm({ identity, onDone }: { identity?: Identity; onDone?: () => void }) {
@@ -91,7 +92,7 @@ export function IdentityForm({ identity, onDone }: { identity?: Identity; onDone
         ) : null}
         <TextInput label="Sender name" placeholder="e.g. Veyrium Labs Support" {...form.getInputProps('name')} />
         <TextInput label="Reply-To (optional)" placeholder="Leave empty to reply to the sender address" {...form.getInputProps('reply_to')} />
-        <Textarea label="Signature" autosize minRows={2} maxRows={8} placeholder={'Best regards,\nNays'} {...form.getInputProps('signature')} />
+        <SignatureField label="Signature" value={form.values.signature} onChange={(v) => form.setFieldValue('signature', v)} />
         <Switch
           label="Receive only"
           description="Tags inbox mail for this address, but it won’t appear when choosing who to send as."

@@ -1018,6 +1018,15 @@ pub(crate) mod tests {
     pub(crate) fn openssl(dir: &Path, args: &str) {
         let out = Command::new("openssl").current_dir(dir).args(args.split(' ')).output().unwrap();
         assert!(out.status.success(), "openssl {args}: {}", String::from_utf8_lossy(&out.stderr));
+        const WINDOWS: bool = cfg!(windows);
+        // on Windows it writes mail as text, which turns every \r\n into \r\r\n
+        let file = args.starts_with("cms ").then(|| args.split_once(" -out ")).flatten();
+        if let (true, Some((_, rest))) = (WINDOWS, file) {
+            let file = dir.join(rest.split(' ').next().unwrap());
+            let bytes = std::fs::read(&file).unwrap();
+            let fixed: Vec<u8> = (0..bytes.len()).filter(|&i| !bytes[i..].starts_with(b"\r\r\n")).map(|i| bytes[i]).collect();
+            std::fs::write(&file, fixed).unwrap();
+        }
     }
 
     pub(crate) fn person(dir: &Path, who: &str, key: &str) {

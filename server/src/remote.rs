@@ -348,6 +348,7 @@ pub async fn disconnect(State(state): State<AppState>, _: AuthUser) -> AppResult
         return Err(AppError::bad("Not connected to a server"));
     };
     state.delete_setting(SETTING).await?;
+    state.delete_setting(crate::desktop::UNSENT_NOTES).await?;
     if let Some(task) = state.remote.notices.lock().unwrap().take() {
         task.abort();
     }

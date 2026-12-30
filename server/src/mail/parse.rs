@@ -112,6 +112,9 @@ pub struct Detail {
     /// True when this message *is* a disposition-notification report (a receipt).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_read_receipt: bool,
+    /// What the receiving server found out about the sender.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_check: Option<super::sender_check::SenderCheck>,
     /// Whether it was signed or encrypted with S/MIME. Everything else here is already decrypted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smime: Option<crate::smime::Info>,
@@ -559,6 +562,7 @@ pub fn detail(
         disposition_notification_to,
         mdn_status: None,
         is_read_receipt,
+        sender_check: super::sender_check::check(raw, summary.from.as_ref().and_then(|f| f.address.rsplit_once('@')).map(|(_, d)| d)),
         smime: None,
         summary,
     })

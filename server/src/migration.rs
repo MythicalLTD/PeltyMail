@@ -25,7 +25,109 @@ impl MigratorTrait for Migrator {
             Box::new(M0017WebmailUrl),
             Box::new(M0018Followups),
             Box::new(M0019SmimeCerts),
+            Box::new(M0020Notes),
         ]
+    }
+}
+
+/// PeltyNotes: notes, their older versions, and the files in them.
+struct M0020Notes;
+
+impl MigrationName for M0020Notes {
+    fn name(&self) -> &str {
+        "m0020_notes"
+    }
+}
+
+#[async_trait]
+impl MigrationTrait for M0020Notes {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let user = |t: &str| {
+            ForeignKey::create()
+                .from(Alias::new(t), Alias::new("user_id"))
+                .to(Alias::new("users"), Alias::new("id"))
+                .on_delete(ForeignKeyAction::Cascade)
+                .to_owned()
+        };
+        m.create_table(
+            Table::create()
+                .table(Alias::new("notes"))
+                .col(&mut id_col())
+                .col(c("user_id").integer().not_null())
+                .col(c("key").string().not_null())
+                .col(c("title").text().not_null())
+                .col(c("folder").text().not_null())
+                .col(c("body").text().not_null())
+                .col(c("pinned").boolean().not_null())
+                .col(c("state").integer().not_null())
+                .col(c("rev").integer().not_null())
+                .col(c("seq").big_integer().not_null())
+                .col(c("public_token").string().null().unique_key())
+                .col(c("public_theme").string().not_null().default(""))
+                .col(c("created_at").big_integer().not_null())
+                .col(c("updated_at").big_integer().not_null())
+                .index(Index::create().col(Alias::new("user_id")).col(Alias::new("key")).unique())
+                .foreign_key(&mut user("notes"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("idx_notes_seq")
+                .table(Alias::new("notes"))
+                .col(Alias::new("user_id"))
+                .col(Alias::new("seq"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table(Alias::new("note_versions"))
+                .col(&mut id_col())
+                .col(c("note_id").integer().not_null())
+                .col(c("title").text().not_null())
+                .col(c("body").text().not_null())
+                .col(c("created_at").big_integer().not_null())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("note_versions"), Alias::new("note_id"))
+                        .to(Alias::new("notes"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("idx_note_versions_note")
+                .table(Alias::new("note_versions"))
+                .col(Alias::new("note_id"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table(Alias::new("note_files"))
+                .col(&mut id_col())
+                .col(c("user_id").integer().not_null())
+                .col(c("key").string().not_null())
+                .col(c("name").text().not_null())
+                .col(c("mime").string().not_null())
+                .col(c("size").big_integer().not_null())
+                .col(c("data").blob().not_null())
+                .col(c("created_at").big_integer().not_null())
+                .index(Index::create().col(Alias::new("user_id")).col(Alias::new("key")).unique())
+                .foreign_key(&mut user("note_files"))
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn down(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for t in ["note_files", "note_versions", "notes"] {
+            m.drop_table(Table::drop().table(Alias::new(t)).to_owned()).await?;
+        }
+        Ok(())
     }
 }
 

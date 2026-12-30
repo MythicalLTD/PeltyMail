@@ -57,6 +57,11 @@ fn identity_out(state: &AppState, i: identity::Model) -> AppResult<IdentityOut> 
 
 fn seal_signature(state: &AppState, signature: Option<String>) -> AppResult<Option<String>> {
     match signature.filter(|s| !s.trim().is_empty()) {
+        Some(s) if s.len() > 1_400_000 => Err(AppError::bad("The signature is too big. Use a smaller picture.")),
+        Some(s) if crate::outbox::is_rich(&s) => {
+            let clean = crate::mail::parse::sanitize_html(&s, Default::default()).0;
+            Ok(Some(state.cipher.seal(&clean)?))
+        }
         Some(s) => Ok(Some(state.cipher.seal(&s)?)),
         None => Ok(None),
     }

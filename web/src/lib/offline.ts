@@ -12,6 +12,7 @@ import {
   type MessagePage,
   type SetupStatus,
 } from './api';
+import { appServer } from './desktop';
 
 const DB_NAME = 'peltymail-offline';
 const DB_VERSION = 2;
@@ -621,6 +622,36 @@ export async function flushComposeQueue(): Promise<{ sent: number; drafts: numbe
     notifyOutbox();
   }
   return { sent, drafts };
+}
+
+// Notes live next to the mail, one sealed record each. Sorted keys make "all notes" one range.
+// The desktop app shows this computer and a server on the same address, so each has its own.
+const PLACE = appServer ?? '';
+const NOTE = `note:${PLACE}:`;
+const NOTES_STATE = `notes-state:${PLACE}`;
+const allNotes = () => IDBKeyRange.bound(NOTE, `${NOTE}\uffff`);
+
+export async function loadNotes<T>(): Promise<{ notes: T[]; state: { seq: number; files: unknown[]; can_publish: boolean } | null }> {
+  const blobs = await withStore<SealedBlob[]>('meta', 'readonly', (s) => s.getAll(allNotes()));
+  const state = await withStore<SealedBlob | undefined>('meta', 'readonly', (s) => s.get(NOTES_STATE));
+  const notes = await Promise.all(blobs.map((b) => openSealed<T>(b)));
+  return { notes: notes.filter((n) => n !== null) as T[], state: await openSealed(state) };
+}
+
+/** `null` deletes a note. */
+export async function storeNotes(list: [string, unknown][], state?: unknown): Promise<void> {
+  const sealed = await Promise.all(list.map(async ([k, v]) => [k, v === null ? null : await seal(v)] as const));
+  const head = state === undefined ? null : await seal(state);
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('meta', 'readwrite');
+    const s = tx.objectStore('meta');
+    for (const [k, v] of sealed) v ? s.put(v, NOTE + k) : s.delete(NOTE + k);
+    if (head) s.put(head, NOTES_STATE);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 /** Wipe the entire offline DB (logout / clear cache). */

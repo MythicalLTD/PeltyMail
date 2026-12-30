@@ -547,6 +547,7 @@ export function useLiveEvents(enabled: boolean) {
           onSyncEvent(data);
           return;
         }
+        if (data.type === 'notes_changed') void import('../lib/notes').then((n) => n.syncNotes());
         if (data.type === 'followups_changed') qc.invalidateQueries({ queryKey: ['followups'] });
         if (data.type === 'outbox_changed') {
           qc.invalidateQueries({ queryKey: ['outbox'] });

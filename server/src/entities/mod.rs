@@ -366,6 +366,88 @@ pub mod snooze {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod note {
+    use sea_orm::entity::prelude::*;
+
+    /// Title, folder and text are sealed.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "notes")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        /// Made by the client, so that notes can be written offline.
+        pub key: String,
+        #[sea_orm(column_type = "Text")]
+        pub title: String,
+        #[sea_orm(column_type = "Text")]
+        pub folder: String,
+        #[sea_orm(column_type = "Text")]
+        pub body: String,
+        pub pinned: bool,
+        /// 0 = normal, 1 = in the trash, 2 = gone (kept without text, so that other devices hear of it)
+        pub state: i32,
+        /// Counts the changes, to notice when two devices changed the same note.
+        pub rev: i32,
+        /// Position in the user's list of changes.
+        pub seq: i64,
+        pub public_token: Option<String>,
+        pub public_theme: String,
+        pub created_at: i64,
+        pub updated_at: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod note_version {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "note_versions")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub note_id: i32,
+        #[sea_orm(column_type = "Text")]
+        pub title: String,
+        #[sea_orm(column_type = "Text")]
+        pub body: String,
+        pub created_at: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod note_file {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "note_files")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub user_id: i32,
+        pub key: String,
+        #[sea_orm(column_type = "Text")]
+        pub name: String,
+        pub mime: String,
+        pub size: i64,
+        /// Sealed.
+        #[sea_orm(column_type = "Blob")]
+        pub data: Vec<u8>,
+        pub created_at: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod smime_cert {
     use sea_orm::entity::prelude::*;
 
@@ -940,6 +1022,9 @@ pub use contact_source::Entity as ContactSource;
 pub use event::Entity as Event;
 pub use folder_sync::Entity as FolderSync;
 pub use followup::Entity as Followup;
+pub use note::Entity as Note;
+pub use note_file::Entity as NoteFile;
+pub use note_version::Entity as NoteVersion;
 pub use smime_cert::Entity as SmimeCert;
 pub use identity::Entity as Identity;
 pub use invite::Entity as Invite;

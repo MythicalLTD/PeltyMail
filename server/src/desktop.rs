@@ -473,9 +473,31 @@ pub fn routes() -> Router<AppState> {
         .route("/desktop/update", get(updates).post(check_updates))
         .route("/desktop/update/install", post(install_update))
         .route("/desktop/lock", post(lock))
+        .route(
+            "/desktop/unsent-notes",
+            get(unsent_notes).put(keep_unsent_notes).layer(DefaultBodyLimit::max(40 * 1024 * 1024)),
+        )
         .route("/desktop/active", post(active))
         .route("/desktop/print", post(print).layer(DefaultBodyLimit::max(40 * 1024 * 1024)))
         .route("/desktop/print/{id}", get(print_page))
+}
+
+/// Notes written while the connected server could not be reached. With a PIN the window forgets
+/// everything when it closes, so they wait here.
+pub const UNSENT_NOTES: &str = "unsent_notes";
+
+async fn unsent_notes(State(state): State<AppState>, _: AuthUser) -> AppResult<Json<Value>> {
+    let kept = state.get_setting(UNSENT_NOTES).await.unwrap_or_default();
+    Ok(Json(serde_json::from_str(&state.cipher.open(&kept)?).unwrap_or_else(|_| json!([]))))
+}
+
+async fn keep_unsent_notes(State(state): State<AppState>, _: AuthUser, Json(notes): Json<Vec<Value>>) -> AppResult<Json<Value>> {
+    if notes.is_empty() {
+        state.delete_setting(UNSENT_NOTES).await?;
+    } else if state.remote.link().is_some() {
+        state.set_setting(UNSENT_NOTES, &state.cipher.seal(&json!(notes).to_string())?).await?;
+    }
+    Ok(Json(json!({"ok": true})))
 }
 
 /// Refuses requests that were not addressed to this server by its own name.
@@ -1051,6 +1073,16 @@ mod tests {
         assert_eq!(http.get(&base).send().await.unwrap().text().await.unwrap(), "page of app");
         assert_eq!(me(&base, &window).await.0, 502);
 
+        // notes written now are kept, sealed, also for the next window
+        let url = |b: &str| format!("{b}/api/desktop/unsent-notes");
+        let r = http.put(url(&base)).header("cookie", &window).json(&json!([{"title": "Later"}])).send().await.unwrap();
+        assert!(r.status().is_success());
+        let window = enter().await;
+        let kept = http.get(url(&base)).header("cookie", &window).send().await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(kept[0]["title"], "Later");
+        assert_eq!(http.get(url(&base)).send().await.unwrap().status(), 401);
+        assert!(h.state.get_setting(UNSENT_NOTES).await.unwrap().starts_with("v1:"));
+
         // back to this computer
         let r = http.delete(format!("{base}/api/desktop/server")).header("cookie", &window).send().await.unwrap();
         assert!(r.status().is_success());
@@ -1065,6 +1097,7 @@ mod tests {
         let window = enter().await;
         assert_eq!(me(&old_origin, &window).await.2["name"], "Ana");
         assert!(desk(&old_origin, &window).await["server"].is_null());
+        assert!(h.state.get_setting(UNSENT_NOTES).await.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

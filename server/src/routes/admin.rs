@@ -43,6 +43,7 @@ pub async fn get_settings(State(state): State<AppState>, AdminUser(me): AdminUse
         "feature_ai": state.get_setting("feature_ai").await.as_deref() == Some("true"),
         "feature_pgp": state.get_setting("feature_pgp").await.as_deref() != Some("false"),
         "feature_shared_mail": state.get_setting("feature_shared_mail").await.as_deref() == Some("true"),
+        "feature_public_notes": state.get_setting("feature_public_notes").await.as_deref() != Some("false"),
         "system_mail_account_id": system_mail_account_id,
         "my_accounts": my_accounts,
         "app_name": brand.app_name,
@@ -73,6 +74,8 @@ pub struct SettingsInput {
     feature_pgp: Option<bool>,
     #[serde(default)]
     feature_shared_mail: Option<bool>,
+    #[serde(default)]
+    feature_public_notes: Option<bool>,
     /// When present in JSON (including null), updates the mailbox used for invites.
     #[serde(default)]
     system_mail_account_id: Option<i32>,
@@ -137,6 +140,7 @@ pub async fn put_settings(
         ("feature_ai", input.feature_ai),
         ("feature_pgp", input.feature_pgp),
         ("feature_shared_mail", input.feature_shared_mail),
+        ("feature_public_notes", input.feature_public_notes),
     ] {
         if let Some(v) = val {
             state

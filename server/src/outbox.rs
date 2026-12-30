@@ -1,7 +1,7 @@
 //! Outgoing mail: building messages, undo-send / scheduled send (the outbox), drafts saved
 //! to the IMAP Drafts folder, and the background scheduler that also wakes snoozed mail.
 
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Utc;
@@ -14,6 +14,7 @@ use lettre::{
         header::{ContentDisposition, ContentTransferEncoding, ContentType},
     },
 };
+use regex::{Captures, Regex};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter,
     QueryOrder, sea_query::Expr,
@@ -90,6 +91,45 @@ pub struct SendInput {
     pub smime_sign: bool,
     #[serde(default)]
     pub smime_encrypt: bool,
+}
+
+/// Signatures are plain text, or HTML when they were made with the editor.
+pub fn is_rich(signature: &str) -> bool {
+    static RICH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*<(p|div|table|img|ul|ol|h[1-6]|blockquote)[\s>]").unwrap());
+    RICH.is_match(signature)
+}
+
+/// Text and HTML. Pictures in the HTML (data: URLs) become parts of the message, because
+/// Gmail and Outlook do not show data: URLs.
+fn html_part(text: &str, source: &str) -> MultiPart {
+    static PICTURE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(<img\b[^>]*?\ssrc=")data:image/(png|jpeg|gif|webp);base64,([a-z0-9+/=\s]+)""#).unwrap()
+    });
+    let mut pictures: Vec<(String, &str, SinglePart)> = vec![];
+    let html = PICTURE.replace_all(source, |c: &Captures| {
+        let (all, start, kind, data) = (&c[0], &c[1], c[2].to_lowercase(), &source[c.get(3).unwrap().range()]);
+        // the same picture twice is sent once
+        if let Some((cid, ..)) = pictures.iter().find(|p| p.1 == data) {
+            return format!("{start}cid:{cid}\"");
+        }
+        let clean: String = data.split_whitespace().collect();
+        let (Ok(bytes), Ok(ct)) = (STANDARD.decode(clean), ContentType::parse(&format!("image/{kind}"))) else {
+            return all.to_string();
+        };
+        let cid = format!("{}@peltymail", uuid::Uuid::new_v4().simple());
+        let name = format!("image{}.{}", pictures.len() + 1, if kind == "jpeg" { "jpg" } else { &kind });
+        let part = LAttachment::new_inline_with_name(cid.clone(), name).body(bytes, ct);
+        let start = format!("{start}cid:{cid}\"");
+        pictures.push((cid, data, part));
+        start
+    });
+    if pictures.is_empty() {
+        return MultiPart::alternative_plain_html(text.to_string(), html.into_owned());
+    }
+    let related = MultiPart::related().singlepart(SinglePart::html(html.into_owned()));
+    let related = pictures.into_iter().fold(related, |r, (_, _, p)| r.singlepart(p));
+    MultiPart::alternative().singlepart(SinglePart::plain(text.to_string())).multipart(related)
 }
 
 enum Part {
@@ -262,7 +302,7 @@ pub async fn build(
     } else {
         let has_html = input.html.as_deref().is_some_and(|h| !h.trim().is_empty());
         let body_part = || match input.html.as_deref().filter(|h| !h.trim().is_empty()) {
-            Some(html) => MultiPart::alternative_plain_html(input.text.clone(), html.to_string()),
+            Some(html) => html_part(&input.text, html),
             None => MultiPart::mixed().singlepart(SinglePart::plain(input.text.clone())),
         };
         let part = if input.attachments.is_empty() {
@@ -421,8 +461,13 @@ fn reply_to(
     let mut plain = format!("{text}\n\n{intro}\n{quoted}");
     let mut html = format!("<p>{}</p><p>{}</p><blockquote><p>{}</p></blockquote>", esc(text), esc(&intro), esc(old));
     if let Some(s) = signature {
-        plain.push_str(&format!("\n-- \n{s}"));
-        html.push_str(&format!("<p>--<br>{}</p>", esc(s)));
+        if is_rich(s) {
+            plain.push_str(&format!("\n-- \n{}", crate::todo::remote::html_to_text(s)));
+            html.push_str(&format!("<p>--</p>{s}"));
+        } else {
+            plain.push_str(&format!("\n-- \n{s}"));
+            html.push_str(&format!("<p>--<br>{}</p>", esc(s)));
+        }
     }
     let mut references = m.references.clone();
     references.extend(m.message_id.clone());

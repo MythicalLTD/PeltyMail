@@ -912,6 +912,7 @@ function AccessDetail({ settings, onChanged }: { settings?: AdminSettings; onCha
         feature_ai: patch.feature_ai ?? settings?.feature_ai ?? false,
         feature_pgp: patch.feature_pgp ?? settings?.feature_pgp ?? true,
         feature_shared_mail: patch.feature_shared_mail ?? settings?.feature_shared_mail ?? false,
+        feature_public_notes: patch.feature_public_notes ?? settings?.feature_public_notes ?? true,
         set_system_mail: !!patch.set_system_mail,
         system_mail_account_id: patch.set_system_mail
           ? patch.system_mail_account_id ?? null
@@ -969,6 +970,7 @@ function AccessDetail({ settings, onChanged }: { settings?: AdminSettings; onCha
 
         <RowGroup title="Suite features" footer="Turn product areas on or off for everyone on this server. Install as a PWA from the browser for a desktop/home-screen app.">
           <ListRow title="Calendar" chevron={false} right={<Switch checked={settings?.feature_calendar !== false} onChange={(e) => save({ feature_calendar: e.currentTarget.checked })} />} />
+          <ListRow title="Public notes" subtitle="People can put a note on a page that anyone with the link can read" chevron={false} right={<Switch checked={settings?.feature_public_notes !== false} onChange={(e) => save({ feature_public_notes: e.currentTarget.checked })} />} />
           <ListRow title="PGP encryption" chevron={false} right={<Switch checked={settings?.feature_pgp !== false} onChange={(e) => save({ feature_pgp: e.currentTarget.checked })} />} />
           <ListRow title="AI assist" chevron={false} right={<Switch checked={!!settings?.feature_ai} onChange={(e) => save({ feature_ai: e.currentTarget.checked })} />} />
           <ListRow title="Shared mailboxes" chevron={false} right={<Switch checked={!!settings?.feature_shared_mail} onChange={(e) => save({ feature_shared_mail: e.currentTarget.checked })} />} />

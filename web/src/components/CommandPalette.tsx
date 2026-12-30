@@ -1,3 +1,4 @@
+import { getNotes } from '../lib/notes';
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, TextInput, Stack, Text, UnstyledButton } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
@@ -88,6 +89,9 @@ export function CommandPalette() {
       { id: 'calendar', label: 'Calendar', run: () => navigate('/calendar') },
       { id: 'contacts', label: 'Contacts', run: () => navigate('/contacts') },
       { id: 'tasks', label: 'Tasks', run: () => navigate('/tasks') },
+      { id: 'notes', label: 'Notes', run: () => navigate('/notes') },
+      { id: 'new-note', label: 'New note', run: () => navigate('/notes?new=1') },
+      { id: 'today-note', label: 'Today’s note', run: () => navigate('/notes?today=1') },
       { id: 'memos', label: 'Memos', run: () => navigate('/memos') },
       { id: 'security', label: 'Security', run: () => navigate('/settings/security') },
       { id: 'search-help', label: 'Search mail…', hint: 'from: to: has:attachment', run: () => navigate(accountId ? `/mail/${accountId}/INBOX?q=` : '/settings') },
@@ -113,6 +117,11 @@ export function CommandPalette() {
       });
     }
     const needle = q.trim().toLowerCase();
+    if (needle) {
+      for (const n of getNotes().notes.values()) {
+        if (!n.trashed) base.push({ id: `note-${n.key}`, label: n.title, hint: 'Note', run: () => navigate(`/notes/${n.key}`) });
+      }
+    }
     return needle ? base.filter((i) => `${i.label} ${i.hint ?? ''}`.toLowerCase().includes(needle)) : base;
   }, [q, folders, accountId, compose, navigate, saved]);
 

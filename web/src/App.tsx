@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 import {
   useAccounts,
@@ -34,6 +35,10 @@ import { ServerProblem } from './components/ServerConnect';
 import { ConnectAppPage } from './pages/ConnectApp';
 import { EmptyState } from './components/ui';
 import { IconMail } from '@tabler/icons-react';
+
+// with the editor and the diagrams, only for those who open them
+const NotesPage = lazy(() => import('./pages/Notes'));
+const PublicNotePage = lazy(() => import('./pages/PublicNote'));
 
 function Home() {
   const { data: accounts, isLoading } = useAccounts();
@@ -75,6 +80,8 @@ function Authed() {
             <Route path="/contacts" element={<ContactsPage />} />
             <Route path="/tasks" element={<TasksPage />} />
             <Route path="/memos" element={<MemosPage />} />
+            <Route path="/notes" element={<Suspense fallback={<FullLoader />}><NotesPage /></Suspense>} />
+            <Route path="/notes/:key" element={<Suspense fallback={<FullLoader />}><NotesPage /></Suspense>} />
             <Route path="/addresses" element={<AddressesPage />} />
             <Route path="/outbox" element={<OutboxPage />} />
             <Route path="/snoozed" element={<SnoozedPage />} />
@@ -123,6 +130,9 @@ function Screens() {
 
 export function App() {
   useBrand();
+  const { pathname } = useLocation();
+  // the same page for everyone, signed in or not
+  if (pathname.startsWith('/p/')) return <Suspense fallback={<FullLoader />}><PublicNotePage token={pathname.split('/')[2] ?? ''} /></Suspense>;
   return (
     <>
       <Backdrop />

@@ -260,6 +260,7 @@ function Overview() {
   };
 
   const logout = async () => {
+    if (!(await import('../lib/notes').then((n) => n.safeToClear()))) return;
     if (isDesktopApp) return disconnectServer().catch((e: Error) => notifications.show({ message: e.message }));
     await api.post('/auth/logout').catch(() => {});
     const { clearOffline } = await import('../lib/offline');
@@ -368,6 +369,24 @@ function Overview() {
               refetchPrefs();
             }}
           />
+        </Box>
+      </RowGroup>
+
+      <RowGroup title="Tracking" footer="Many mails carry a hidden image that reports when you open them, and links that name you. Both are handled on this device. Hidden images stay blocked when you show the other images of a mail.">
+        <Box className="pm-settings-switch">
+          {([['block_trackers', 'Block trackers'], ['clean_links', 'Clean links']] as const).map(([name, label]) => (
+            <Switch
+              key={name}
+              size="md"
+              label={label}
+              mb={name === 'block_trackers' ? 'sm' : 0}
+              checked={prefs?.[name] !== false}
+              onChange={async (e) => {
+                await api.put('/prefs', { [name]: e.currentTarget.checked });
+                refetchPrefs();
+              }}
+            />
+          ))}
         </Box>
       </RowGroup>
 
@@ -799,8 +818,10 @@ function OfflinePage() {
       labels: { confirm: 'Clear', cancel: 'Cancel' },
       confirmProps: { color: 'red' },
       onConfirm: async () => {
+        if (!(await import('../lib/notes').then((n) => n.safeToClear()))) return;
         await clearOffline();
         if (me?.id) await ensureOfflineUser(me.id).catch(() => {});
+        void import('../lib/notes').then((n) => n.reloadNotes());
         setStats({ details: 0, lists: 0, folders: 0, lastPrefetchAt: null });
         notifications.show({ message: 'Offline cache cleared' });
       },

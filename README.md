@@ -84,6 +84,18 @@ Import your `.p12` or `.pfx` certificate under **Settings → Encryption**, then
 - The subject and the recipients are not encrypted. Drafts of encrypted messages are encrypted for you alone.
 - Encryption needs RSA certificates; P-256 and P-384 certificates can only sign. Whether a certificate was revoked is not checked.
 
+## Tracking protection
+
+Remote images stay blocked until you press **Show images**. Hidden images that only report that a mail was opened stay blocked even then, and **See who** names who sent them. Links lose labels such as `utm_source` and `fbclid`, and links through Google, Facebook, LinkedIn, Amazon SES and a few others lead straight to the page. This also goes for replies, forwards and printed mail.
+
+Some newsletters use links that only their own counter can resolve. Those still work, and **See who** says how many there are. Everything happens on your device. Both parts can be switched off in **Settings → Tracking**.
+
+## Sender checks
+
+Every received mail shows whether **DKIM**, **SPF** and **DMARC** passed, failed or are missing, and whether it was encrypted on its way (**TLS**). Click the badges for an explanation. A warning appears when the check failed, or when the sender's name shows a different address.
+
+The checks are done by the server that receives your mail, and PeltyMail reads what it wrote into the `Authentication-Results` header. Results that name another server are ignored. Badges are green only for large providers that are known to remove forged results. If you run your own mail server, let it add this header (for example with OpenDMARC or Rspamd) and remove those that come from outside.
+
 ## Updates
 
 Release installs update themselves: **Admin → Server** shows the running version, lets you pick the **stable** or **nightly** channel, check now, install & restart, roll back to the previous version, and turn on automatic installs (with a check interval and an optional install hour).
@@ -134,6 +146,18 @@ Existing mailboxes and logins without a mailbox can be added under **Calendar �
 | Exchange Server (EWS) | Tasks folder | Notes folder |
 
 Changes made in PeltyMail are written to the remote first; **Sync** pulls the remote list and removes items deleted elsewhere. For CalDAV, enter the URL of a calendar collection that supports tasks or journal entries. Google and Microsoft mailboxes linked before this release need **Reconnect** under Settings → Accounts to grant task access. Google Tasks has no priorities, and both providers keep due dates as whole days. Adding an Exchange mailbox with calendar sync on also creates its task and memo lists.
+
+## PeltyNotes
+
+**Notes** is a Markdown notebook inside PeltyMail: folders, `[[links]]` between notes with a list of what links back, `#tags`, search, a graph, tasks, callouts, tables, footnotes, pictures and files, [Mermaid](https://mermaid.js.org) diagrams, `$formulas$` and colored code. It works in the browser, on phones and in the desktop app.
+
+- **Writing.** Type `/` for blocks, `[[` to link a note and `#` for a tag. `Ctrl/Cmd + O` opens or creates a note. Eight themes, three kinds of letters and three widths are in the menu.
+- **Daily notes and templates.** Notes in a folder named `Templates` can be inserted into others, with `{{date}}`, `{{time}}` and `{{title}}` filled in. One named `Daily` there is the start of every daily note.
+- **Boards, tasks and slides.** A board shows headings as columns and tasks as cards. **Tasks** collects the open tasks of all notes, sorted by dates written as `📅 2027-01-31` or `due:2027-01-31`. **Present** shows a note as slides, divided by `---`.
+- **Offline.** Notes are kept encrypted on the device, so reading, searching and writing work without a connection. Changes made in two places are merged; if they touch the same lines, both versions are kept. Adding files needs a connection.
+- **Storage.** Titles, folders, texts and files are encrypted in the database with the server's key. Older versions are kept while you write.
+- **Obsidian.** Import takes Markdown files, a zip or a whole vault, and export gives a zip that Obsidian opens. Boards of its Kanban plugin work too. Other plugins and canvas files are not supported.
+- **Public notes.** A note can get a page that anyone with its secret link can read, with its own theme. Other notes stay private, even when they are linked. Properties and `%% comments %%` are left out. Turning it off ends the link. Administrators can turn public notes off under **Admin → Access**. They need a server: notes that are only on your computer cannot be public.
 
 ## Administrative roles and SSO
 

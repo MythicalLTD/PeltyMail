@@ -1,3 +1,4 @@
+import { saveAsNote } from '../lib/mailNote';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { Anchor, Box, Button, Group, Menu, Select, Skeleton, Stack, Text, Textarea, Title, Tooltip, UnstyledButton } from '@mantine/core';
@@ -20,7 +21,6 @@ import {
   IconMailOpened,
   IconPhoto,
   IconPrinter,
-  IconShieldLock,
   IconStar,
   IconStarFilled,
   IconTrash,
@@ -44,6 +44,8 @@ import { Avatar, Circle, EmptyState } from '../components/ui';
 import { MailFrame, isSimpleHtml } from '../components/MailFrame';
 import { Markdown } from '../components/Markdown';
 import { SmimeBanner } from '../components/Smime';
+import { PrivacyBanner, useProtected } from '../components/Privacy';
+import { SenderBadges, SenderWarning } from '../components/SenderCheck';
 import { InviteCard } from '../components/InviteCard';
 import { useCompose, whenLabel } from '../components/Compose';
 import { folderLabel } from '../components/Shell';
@@ -78,6 +80,7 @@ export function Reader({
   onGone: () => void;
 }) {
   const { data: m, isLoading, error } = useMessage(accountId, folder, uid);
+  const { mail: shown, found } = useProtected(m);
   const action = useMailAction(accountId, folder);
   const compose = useCompose();
   const confirmDelete = useConfirmDelete();
@@ -233,7 +236,7 @@ export function Reader({
     }
   };
 
-  const print = () => m && printMessage(m, { allowRemote: remote, text: plain });
+  const print = () => shown && printMessage(shown, { allowRemote: remote, text: plain });
   // the browser's own print would put the whole app on paper
   useHotkeys([['mod+P', print]]);
 
@@ -355,6 +358,7 @@ export function Reader({
             <Menu.Item disabled={!canWrite} onClick={() => setSnoozing(true)}>Snooze</Menu.Item>
             <Menu.Item disabled={!canWrite} onClick={() => run(m.seen ? 'unread' : 'read')}>{m.seen ? 'Mark unread' : 'Mark read'}</Menu.Item>
             <Menu.Item disabled={!canWrite} onClick={() => run(m.flagged ? 'unflag' : 'flag')}>{m.flagged ? 'Unstar' : 'Star'}</Menu.Item>
+            <Menu.Item onClick={() => shown && void saveAsNote(shown, (key) => navigate(`/notes/${key}`))}>Save as note</Menu.Item>
             <Menu.Item onClick={summarize}>Summarize with AI</Menu.Item>
             {moveItems}
           </Menu.Dropdown>
@@ -395,6 +399,7 @@ export function Reader({
   }
 
   const files = m.attachments.filter((a) => !a.inline);
+  const incoming = !isDraft && folders.find((f) => f.path === folder)?.special !== 'sent' && m.from?.address.toLowerCase() !== account?.email.toLowerCase();
   const toLine = m.to.map((t) => t.name || t.address).join(', ') || 'undisclosed';
 
   return (
@@ -447,7 +452,10 @@ export function Reader({
           <Title order={2} className="pm-reader-subject">
             {m.subject || '(no subject)'}
           </Title>
+          {incoming && <SenderBadges m={m} />}
         </header>
+
+        {incoming && <SenderWarning m={m} />}
 
         {m.invite && (
           <div className="pm-reader-block">
@@ -512,19 +520,7 @@ export function Reader({
           </div>
         )}
 
-        {m.html && m.remote_images > 0 && !remote && (
-          <Group justify="space-between" wrap="nowrap" gap="sm" className="pm-reader-banner">
-            <Group gap={10} wrap="nowrap">
-              <IconShieldLock size={18} stroke={1.6} color="var(--pm-text-3)" />
-              <Text fz={13} c="dimmed">
-                {m.remote_images} remote image{m.remote_images === 1 ? '' : 's'} blocked
-              </Text>
-            </Group>
-            <button type="button" className="pm-reader-details" onClick={() => setRemote(true)}>
-              Show
-            </button>
-          </Group>
-        )}
+        {found && !plain && <PrivacyBanner found={found} remote={remote} onShow={() => setRemote(true)} />}
 
         {lookalikeBanner && (
           <Group justify="space-between" wrap="nowrap" gap="sm" className="pm-reader-banner" data-warn>
@@ -579,13 +575,13 @@ export function Reader({
           </div>
         )}
 
-        {plain ? null : m.html ? (
-          <div className="pm-reader-frame" data-adapted={isSimpleHtml(m.html) || undefined}>
-            <MailFrame html={m.html} allowRemote={remote} />
+        {plain ? null : shown?.html ? (
+          <div className="pm-reader-frame" data-adapted={isSimpleHtml(shown.html) || undefined}>
+            <MailFrame html={shown.html} allowRemote={remote} />
           </div>
         ) : (
           <div className="pm-reader-frame pm-reader-text">
-            {m.text ? <Markdown source={m.text} className="pm-text-body" /> : <Text className="pm-text-body">(empty message)</Text>}
+            {shown?.text ? <Markdown source={shown.text} className="pm-text-body" /> : <Text className="pm-text-body">(empty message)</Text>}
           </div>
         )}
 
@@ -736,7 +732,8 @@ function TeamPanel({ accountId, folder, uid }: { accountId: number; folder: stri
 
 function ThreadItem({ accountId, item }: { accountId: number; item: Summary }) {
   const [open, setOpen] = useState(false);
-  const { data: d, isLoading } = useMessage(accountId, item.folder || 'INBOX', open ? item.uid : undefined);
+  const { data, isLoading } = useMessage(accountId, item.folder || 'INBOX', open ? item.uid : undefined);
+  const { mail: d } = useProtected(data);
   return (
     <div className="pm-reader-thread-item" data-open={open || undefined}>
       <UnstyledButton onClick={() => setOpen((o) => !o)} className="pm-reader-thread-row">

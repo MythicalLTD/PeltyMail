@@ -69,15 +69,20 @@ export function htmlToText(html: string): string {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('br').forEach((b) => b.replaceWith('\n'));
   doc.querySelectorAll('p, div, li, h1, h2, h3, h4, blockquote').forEach((el) => el.append('\n'));
+  doc.querySelectorAll('a[href]').forEach((a) => {
+    const href = a.getAttribute('href');
+    if (href && href !== a.textContent && !href.startsWith('mailto:')) a.append(` (${href})`);
+  });
+  doc.querySelectorAll('tr').forEach((r) => {
+    // cells of one row stay on one line; a single cell is only layout
+    if (r.cells.length > 1 && !r.querySelector('table')) r.textContent = [...r.cells].map((c) => c.textContent?.trim().replace(/\s*\n\s*/g, ' ')).join('\t');
+    r.append('\n');
+  });
   doc.querySelectorAll('blockquote').forEach((q) => {
     q.textContent = (q.textContent || '')
       .split('\n')
       .map((l) => (l ? `> ${l}` : '>'))
       .join('\n');
-  });
-  doc.querySelectorAll('a[href]').forEach((a) => {
-    const href = a.getAttribute('href');
-    if (href && href !== a.textContent && !href.startsWith('mailto:')) a.append(` (${href})`);
   });
   return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
 }

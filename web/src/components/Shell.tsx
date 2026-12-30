@@ -35,6 +35,7 @@ import {
   IconCalendar,
   IconAddressBook,
   IconChecklist,
+  IconNotebook,
   IconNotes,
 } from '@tabler/icons-react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -536,6 +537,7 @@ function UserMenu() {
   const { setColorScheme } = useMantineColorScheme();
   const scheme = useComputedColorScheme('dark');
   const logout = async () => {
+    if (!(await import('../lib/notes').then((n) => n.safeToClear()))) return;
     if (isDesktopApp) return disconnectServer().catch((e: Error) => notifications.show({ message: e.message }));
     await api.post('/auth/logout').catch(() => {});
     const { clearOffline } = await import('../lib/offline');
@@ -667,6 +669,10 @@ export function Sidebar() {
             <IconChecklist size={17} stroke={1.6} />
             Tasks
           </button>
+          <button className="pm-navitem" data-active={location.pathname.startsWith('/notes')} onClick={() => navigate('/notes')}>
+            <IconNotebook size={17} stroke={1.6} />
+            Notes
+          </button>
           <button className="pm-navitem" data-active={location.pathname === '/memos'} onClick={() => navigate('/memos')}>
             <IconNotes size={17} stroke={1.6} />
             Memos
@@ -735,6 +741,7 @@ export function TabBar() {
     { key: 'calendar', label: 'Calendar', icon: IconCalendar, active: path.startsWith('/calendar'), go: () => navigate('/calendar') },
     { key: 'contacts', label: 'Contacts', icon: IconAddressBook, active: path.startsWith('/contacts'), go: () => navigate('/contacts') },
     { key: 'tasks', label: 'Tasks', icon: IconChecklist, active: path.startsWith('/tasks'), go: () => navigate('/tasks') },
+    { key: 'notes', label: 'Notes', icon: IconNotebook, active: path.startsWith('/notes'), go: () => navigate('/notes') },
   ];
   return (
     <nav className="pm-tabbar2" aria-label="Main" style={{ ['--pm-tab-i' as string]: Math.max(0, tabs.findIndex((t) => t.active)) }}>

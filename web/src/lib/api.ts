@@ -150,6 +150,7 @@ export interface AdminSettings {
   feature_ai?: boolean;
   feature_pgp?: boolean;
   feature_shared_mail?: boolean;
+  feature_public_notes?: boolean;
   system_mail_account_id: number | null;
   my_accounts: { id: number; name: string; email: string }[];
   app_name: string;
@@ -329,6 +330,18 @@ export interface AttachmentInfo {
   inline: boolean;
 }
 
+export interface SenderCheck {
+  verdict: 'verified' | 'failed' | 'unknown';
+  by: string;
+  /** a provider known to remove results that a sender wrote into the mail */
+  reliable: boolean;
+  dkim?: { result: string; domain?: string };
+  spf?: { result: string; domain?: string };
+  dmarc?: { result: string; domain?: string };
+  /** encrypted on its way to that server */
+  tls?: boolean;
+}
+
 export interface Detail extends Summary {
   reply_to: Addr[];
   message_id: string | null;
@@ -346,6 +359,8 @@ export interface Detail extends Summary {
   disposition_notification_to?: string | null;
   mdn_status?: string | null;
   is_read_receipt?: boolean;
+  /** what the receiving server found out about the sender */
+  sender_check?: SenderCheck;
   /** signed or encrypted with S/MIME; the rest is already decrypted */
   smime?: SmimeInfo;
 }
@@ -438,6 +453,12 @@ export interface Prefs {
   dismissed: string[];
   /** opt-in Disposition-Notification-To on send */
   request_read_receipt?: boolean;
+  /** take out hidden images that report an opened mail; on unless false */
+  block_trackers?: boolean;
+  /** take tracking labels out of links; on unless false */
+  clean_links?: boolean;
+  /** theme, letters and width of notes, such as "paper-serif-wide" */
+  notes_look?: string;
 }
 
 export interface PasskeyInfo {
