@@ -842,6 +842,34 @@ fn gcm(cipher: &[u8], key: &[u8], params: &Node, data: &[u8], mac: &[u8], aad: &
     }
 }
 
+/// RSA-PSS with any salt length: ring only takes one as long as the hash, but older OpenSSL
+/// versions use the longest that fits.
+fn check_pss(spki: &[u8], digest: &[u8], params: &Node, data: &[u8], sig: &[u8]) -> Option<bool> {
+    use rsa::{Pss, traits::PublicKeyParts};
+    let params = params.kids();
+    let param = |tag: u8| params.iter().find(|n| n.tag == tag).and_then(|n| n.kids().first().copied());
+    // both default to SHA-1, which we do not accept
+    let hashed_with = param(0xa0)?.kids().first()?.body;
+    let mask = param(0xa1)?.kids().get(1)?.kids().first()?.body;
+    if hashed_with != digest || mask != digest {
+        return None;
+    }
+    let salt = match param(0xa2) {
+        Some(n) if n.body.len() <= 2 => n.body.iter().fold(0usize, |l, b| l << 8 | *b as usize),
+        Some(_) => return None,
+        None => 20,
+    };
+    let key = rsa::PublicKey::from_public_key_der(spki).ok().filter(|k| k.size() >= 256)?;
+    let sum = hash(digest, data)?;
+    let ok = match digest {
+        SHA256 => key.verify(Pss::<sha2::Sha256>::new_with_salt(salt), &sum, sig),
+        SHA384 => key.verify(Pss::<sha2::Sha384>::new_with_salt(salt), &sum, sig),
+        SHA512 => key.verify(Pss::<sha2::Sha512>::new_with_salt(salt), &sum, sig),
+        _ => return None,
+    };
+    Some(ok.is_ok())
+}
+
 /// None: this kind of signature cannot be checked.
 fn check_signature(cert: &Cert, digest: &[u8], alg: &Node, data: &[u8], sig: &[u8]) -> Option<bool> {
     use webpki::ring as v;
@@ -849,11 +877,10 @@ fn check_signature(cert: &Cert, digest: &[u8], alg: &Node, data: &[u8], sig: &[u
     let leaf = webpki::EndEntityCert::try_from(&der).ok()?;
     let spki = Node::parse(&cert.spki)?;
     let key = spki.kids().first()?.kids().first()?.body.to_vec();
-    let pss = alg.kids().first()?.body == RSA_PSS;
+    if alg.kids().first()?.body == RSA_PSS {
+        return check_pss(&cert.spki, digest, alg.kids().get(1)?, data, sig);
+    }
     let try_these: &[&dyn SignatureVerificationAlgorithm] = match (&key[..], digest) {
-        (RSA, SHA256) if pss => &[v::RSA_PSS_2048_8192_SHA256_LEGACY_KEY],
-        (RSA, SHA384) if pss => &[v::RSA_PSS_2048_8192_SHA384_LEGACY_KEY],
-        (RSA, SHA512) if pss => &[v::RSA_PSS_2048_8192_SHA512_LEGACY_KEY],
         (RSA, SHA256) => &[v::RSA_PKCS1_2048_8192_SHA256],
         (RSA, SHA384) => &[v::RSA_PKCS1_2048_8192_SHA384],
         (RSA, SHA512) => &[v::RSA_PKCS1_2048_8192_SHA512],
@@ -1030,8 +1057,13 @@ pub(crate) mod tests {
         let load = |who: &str| Own::from_p12(&std::fs::read(d.join(format!("{who}.p12"))).unwrap(), "secret").unwrap();
         let (ana, bo, eve, max) = (load("ana"), load("bo"), load("eve"), load("max"));
         // the way old Windows versions export
-        openssl(d, "pkcs12 -export -legacy -inkey ana.key -in ana.pem -passout pass:secret -out old.p12");
+        openssl(d, "pkcs12 -export -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -inkey ana.key -in ana.pem -passout pass:secret -out old.p12");
         assert_eq!(load("old").cert.fingerprint(), ana.cert.fingerprint());
+        // still older, with RC2; not every openssl can write it
+        let rc2 = "pkcs12 -export -legacy -inkey ana.key -in ana.pem -passout pass:secret -out rc2.p12";
+        if Command::new("openssl").current_dir(d).args(rc2.split(' ')).output().unwrap().status.success() {
+            assert_eq!(load("rc2").cert.fingerprint(), ana.cert.fingerprint());
+        }
         assert!(Own::from_p12(&std::fs::read(d.join("ana.p12")).unwrap(), "wrong").is_err());
         assert_eq!(ana.cert.emails, ["ana@example.test"]);
         assert_eq!((ana.cert.name.as_str(), ana.cert.issuer_name.as_str()), ("ana", "Test-CA"));
@@ -1079,9 +1111,15 @@ pub(crate) mod tests {
 
         // openssl's, read by us: with unknown lengths (BER), old and new ciphers, signed inside
         openssl(d, "cms -sign -in entity -signer ana.pem -inkey ana.key -nodetach -outform SMIME -out opaque");
-        openssl(d, "cms -sign -in entity -signer ana.pem -inkey ana.key -keyopt rsa_padding_mode:pss -out detached");
+        openssl(d, "cms -sign -in entity -signer ana.pem -inkey ana.key -keyopt rsa_padding_mode:pss -keyopt rsa_pss_saltlen:digest -out detached");
+        openssl(d, "cms -sign -in entity -signer ana.pem -inkey ana.key -keyopt rsa_padding_mode:pss -keyopt rsa_pss_saltlen:max -out salted");
         let from = |f: &str| [b"From: Ana <ana@example.test>\r\n".to_vec(), std::fs::read(d.join(f)).unwrap()].concat();
-        for f in ["opaque", "detached"] {
+        for f in ["opaque", "detached", "salted"] {
+            let forged = String::from_utf8(from(f)).unwrap().replace("Secret", "Public");
+            if f != "opaque" {
+                let info = open(forged.as_bytes(), None, &[], &known).unwrap().1;
+                assert_eq!(info.signature.unwrap().verdict, Verdict::Changed, "{f}");
+            }
             let (opened, info) = open(&from(f), None, &[], &known).unwrap();
             assert_eq!(info.signature.unwrap().verdict, Verdict::Valid, "{f}");
             assert_eq!(words(&opened), "Secret words");
